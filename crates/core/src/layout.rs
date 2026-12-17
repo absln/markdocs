@@ -142,6 +142,35 @@ fn no_line_start(c: char) -> bool {
     matches!(c, '，' | '。' | '、' | '；' | '：' | '！' | '？' | '）' | '」' | '』' | '】' | '》' | '”' | '’' | ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '%')
 }
 
+/// 行尾禁则：这些字符不能留在行尾（避头尾的另一半）。
+///
+/// 开括号、开引号留在行尾，读者会以为这一行还没写完、内容在后面丢了。
+fn no_line_end(c: char) -> bool {
+    matches!(
+        c,
+        '（' | '「' | '『' | '【' | '《' | '〈' | '“' | '‘' | '(' | '[' | '{'
+    )
+}
+
+/// 断点落在「不能放行尾」的字符后面时，把它一起推到下一行。
+///
+/// `brk` 是原断点，`line_from` 是这一行的起点。推过去会让上一行变短，
+/// 但绝不能推到行首之前——那样就没有进展、排版会死循环。
+fn pull_off_line_end(text: &str, line_from: usize, brk: usize) -> usize {
+    let Some(last) = text[line_from..brk].chars().next_back() else {
+        return brk;
+    };
+    if !no_line_end(last) {
+        return brk;
+    }
+    let moved = brk - last.len_utf8();
+    if moved > line_from {
+        moved
+    } else {
+        brk
+    }
+}
+
 /// 一行里的一个片段：文本段或者一个行内对象。
 ///
 /// 图片在文本里是 `U+FFFC`，shape 的时候不能把它当字形排进去，
@@ -1216,6 +1245,13 @@ pub fn layout_block_ex(
                 i
             };
             let brk = if brk <= line_from { i } else { brk };
+            // 避尾：开括号/开引号别留在行尾，跟后面的内容一起落到下一行
+            // （代码块是原样展示，不参与中文排版规则）
+            let brk = if is_code {
+                brk
+            } else {
+                pull_off_line_end(&block.text, line_from, brk)
+            };
             // 整行都放不下一个字符：不换行，硬撑，保证有进展
             if brk == line_from {
                 if text_from == i {
@@ -2050,6 +2086,37 @@ mod tests {
         let b = Block::new(1, BlockKind::Paragraph, text);
         let l = layout_block(&b, &m, &[]);
         assert!(l.width <= m.max_width + 0.001, "width = {}", l.width);
+    }
+
+    #[test]
+    fn open_bracket_never_ends_a_line() {
+        // 版心刚好放得下「10 个汉字 + 一个（」，再下一个字就溢出：
+        // 断点会落在「（」后面，避尾要把「（」推到下一行
+        let m = Metrics {
+            max_width: 17.0 * 11.0,
+            ..Metrics::default()
+        };
+        let b = Block::new(1, BlockKind::Paragraph, "零一二三四五六七八九（十一）");
+        let l = layout_block(&b, &m, &[]);
+        assert!(l.lines.len() >= 2, "应当折行");
+        for line in &l.lines {
+            let seg = &b.text[line.start..line.end];
+            let last = seg.chars().next_back().unwrap();
+            assert!(!no_line_end(last), "行尾不能是 {last:?}：{seg}");
+        }
+        // 第二行以开括号开头（它只是行尾禁则，不是行首禁则）
+        let second = &b.text[l.lines[1].start..l.lines[1].end];
+        assert!(second.starts_with('（'), "第二行 = {second}");
+    }
+
+    #[test]
+    fn pull_off_line_end_keeps_progress() {
+        // 整行只有一个「（」：推不动就原样返回，不能推到行首之前（否则死循环）
+        assert_eq!(pull_off_line_end("（abc", 0, "（".len()), "（".len());
+        // 正常情况：把「（」推给下一行
+        assert_eq!(pull_off_line_end("ab（cd", 0, "ab（".len()), "ab".len());
+        // 行尾不是禁则字符：不动
+        assert_eq!(pull_off_line_end("abcd", 0, 3), 3);
     }
 
     #[test]
