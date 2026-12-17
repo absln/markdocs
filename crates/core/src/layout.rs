@@ -40,6 +40,8 @@ pub struct Metrics {
     pub continuation_indent: f32,
     /// 真实度量；为 None 时退回内置的近似字宽
     pub measure: Option<MeasureFn>,
+    /// 中西文之间自动留空隙（盘古之白），默认开
+    pub pangu: bool,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -51,6 +53,7 @@ impl std::fmt::Debug for Metrics {
             .field("block_gap", &self.block_gap)
             .field("continuation_indent", &self.continuation_indent)
             .field("measure", &self.measure.is_some())
+            .field("pangu", &self.pangu)
             .finish()
     }
 }
@@ -64,6 +67,7 @@ impl Default for Metrics {
             block_gap: 14.0,
             continuation_indent: 0.0,
             measure: None,
+            pangu: true,
         }
     }
 }
@@ -104,6 +108,31 @@ impl Metrics {
         base * style.width_factor()
     }
 
+    /// 中西文之间自动留的那点空隙（盘古之白）。`prev` 是同一行里紧挨着的上一个字。
+    ///
+    /// 只在中/日/韩文字与拉丁字母数字直接相接时给，标点、空格、代码里一律不给——
+    /// 那些位置本来就有视觉间隔，再加一层会显得字距散开。
+    pub fn gap(&self, prev: Option<char>, c: char, style: Style) -> f32 {
+        if !self.pangu || style.code {
+            return 0.0;
+        }
+        let Some(p) = prev else { return 0.0 };
+        if p == crate::model::OBJ_CHAR || c == crate::model::OBJ_CHAR {
+            return 0.0;
+        }
+        if is_ideograph(p) != is_ideograph(c) && (is_latin_word(p) || is_latin_word(c)) {
+            self.font_size * PANGU_GAP
+        } else {
+            0.0
+        }
+    }
+
+    /// 带间距的推进宽度：**所有**量字宽、量光标位置的地方都必须用这一个，
+    /// 否则光标会和字画在不同的位置（见 `layout.rs` 里 x_of / wrap / 表格量宽）。
+    pub fn advance(&self, prev: Option<char>, c: char, style: Style, scale: f32) -> f32 {
+        self.char_width(c, style, scale) + self.gap(prev, c, style) * scale
+    }
+
     /// 标题的字号缩放
     pub fn scale_for(kind: BlockKind) -> f32 {
         match kind {
@@ -116,6 +145,29 @@ impl Metrics {
             _ => 1.0,
         }
     }
+}
+
+/// 盘古之白的空隙大小（em 的多少）。0.16em 在 17px 字号下约 2.7px：
+/// 看得出来「分开了」，又不至于像多了个空格。
+const PANGU_GAP: f32 = 0.16;
+
+/// 汉字/假名/谚文：这些字和拉丁字母挨着时，中间该有半个空格的距离
+fn is_ideograph(c: char) -> bool {
+    matches!(c as u32,
+        0x3040..=0x30FF |      // 平假名 + 片假名
+        0x3400..=0x4DBF |      // 扩展 A
+        0x4E00..=0x9FFF |      // 基本汉字
+        0xAC00..=0xD7AF |      // 谚文音节
+        0xF900..=0xFAFF |      // 兼容汉字
+        0x3005..=0x3007 |      // 々 〆 〇
+        0x30FB..=0x30FC
+    )
+}
+
+/// 「词里的字」：字母和数字。标点、符号不算——那些位置不加空隙
+fn is_latin_word(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(c as u32, 0x00C0..=0x024F) // 带音标的拉丁字母
 }
 
 fn is_wide(c: char) -> bool {
@@ -396,9 +448,11 @@ impl TableLayout {
         };
         let mut acc = 0.0f32;
         let mut plain = line.start;
+        let mut pv: Option<char> = None;
         for span in &line.spans {
             for ch in span.text.chars() {
-                let w = metrics.char_width(ch, span.style, 1.0);
+                let w = metrics.advance(pv, ch, span.style, 1.0);
+                pv = Some(ch);
                 if acc + w * 0.5 > inner {
                     let src = cell.src_of.get(plain).copied().unwrap_or(plain);
                     return cell_start + src;
@@ -454,12 +508,14 @@ fn caret_in_lines(cell: &CellLayout, plain_off: usize, metrics: &Metrics) -> (us
     for (i, line) in cell.lines.iter().enumerate() {
         let mut acc = 0.0f32;
         let mut at = line.start;
+        let mut pv: Option<char> = None;
         for span in &line.spans {
             for ch in span.text.chars() {
                 if at + ch.len_utf8() > plain_off {
                     return (i, acc);
                 }
-                acc += metrics.char_width(ch, span.style, 1.0);
+                acc += metrics.advance(pv, ch, span.style, 1.0);
+                pv = Some(ch);
                 at += ch.len_utf8();
             }
         }
@@ -506,6 +562,7 @@ impl ParaLayout {
         };
         let mut x = 0.0f32;
         let mut i = 0usize;
+        let mut pv: Option<char> = None;
         for ch in block.text.chars() {
             let next = i + ch.len_utf8();
             if next > byte {
@@ -519,10 +576,12 @@ impl ParaLayout {
                         .unwrap_or((metrics.max_width, metrics.max_width * 0.5));
                     x += metrics.max_width.min(iw) + OBJ_HGAP;
                     i = next;
+                    pv = Some(ch);
                     continue;
                 }
             }
-            x += metrics.char_width(ch, style, scale);
+            x += metrics.advance(pv, ch, style, scale);
+            pv = Some(ch);
             i = next;
         }
         x
@@ -626,17 +685,15 @@ fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
         })
         .collect();
     let cell_width = |spans: &[CellSpan]| -> f32 {
-        spans
-            .iter()
-            .flat_map(|s| s.text.chars())
-            .map(|c| c)
-            .zip(
-                spans
-                    .iter()
-                    .flat_map(|s| s.text.chars().map(move |_| s.style)),
-            )
-            .map(|(c, st)| metrics.char_width(c, st, 1.0))
-            .sum()
+        let mut sum = 0.0f32;
+        let mut pv: Option<char> = None;
+        for s in spans {
+            for c in s.text.chars() {
+                sum += metrics.advance(pv, c, s.style, 1.0);
+                pv = Some(c);
+            }
+        }
+        sum
     };
     let mut widths = vec![0.0f32; cols];
     for (c, w) in widths.iter_mut().enumerate() {
@@ -836,9 +893,11 @@ fn wrap_cell(spans: &[CellSpan], avail: f32, metrics: &Metrics) -> Vec<CellLine>
     let mut cur_w = 0.0f32;
     // 已经排进 `cur` 的纯文本字节数：下一行从这开始
     let mut plain_at = 0usize;
+    let mut pv: Option<char> = None;
     for span in spans {
         for ch in span.text.chars() {
-            let w = metrics.char_width(ch, span.style, 1.0);
+            let w = metrics.advance(pv, ch, span.style, 1.0);
+            pv = Some(ch);
             // 行首再宽也放（否则宽字符会死循环），非行首超了才换行
             if cur_w + w > avail && cur_w > 0.0 {
                 cur.w = cur_w;
@@ -947,10 +1006,15 @@ pub fn layout_block_ex(
     let mut ghost_at: Vec<(usize, f32)> = ghost
         .iter()
         .map(|(pos, s)| {
-            let w: f32 = s
-                .chars()
-                .map(|c| metrics.char_width(c, char_style, scale))
-                .sum();
+            let w: f32 = {
+            let mut sum = 0.0f32;
+            let mut pv: Option<char> = None;
+            for c in s.chars() {
+                sum += metrics.advance(pv, c, char_style, scale);
+                pv = Some(c);
+            }
+            sum
+        };
             (*pos, w)
         })
         .collect();
@@ -1061,6 +1125,8 @@ pub fn layout_block_ex(
 
     let bytes = block.text.as_bytes();
     let mut i = 0usize;
+    // 同一行里紧挨着的上一个字：中西文自动间距（盘古之白）靠它判断要不要留空隙
+    let mut prev_c: Option<char> = None;
     while i < bytes.len() {
         // 该位置的幽灵标记宽度先计入
         while ghost_i < ghost_at.len() && ghost_at[ghost_i].0 <= i {
@@ -1092,6 +1158,7 @@ pub fn layout_block_ex(
             text_from = i + 1;
             text_x = cont;
             line_h = lh;
+            prev_c = None;
             i += 1;
             continue;
         }
@@ -1136,6 +1203,7 @@ pub fn layout_block_ex(
                 line_from = i;
                 text_from = i;
                 text_x = x;
+                prev_c = None;
                 continue;
             }
         }
@@ -1194,12 +1262,21 @@ pub fn layout_block_ex(
                 line_from = i;
                 text_from = i;
                 text_x = x;
+                prev_c = None;
                 continue;
             }
         }
 
-        let w = metrics.char_width(c, style, scale);
+        let gap = metrics.gap(prev_c, c, style) * scale;
+        let w = metrics.char_width(c, style, scale) + gap;
         let next = i + c.len_utf8();
+        // 空隙靠「断开文本片段」落到实处：各片段在自己的 x 处起画，
+        // 片段的 x 已经把空隙算进去了，画出来就是一段空白。不断开的话字形会紧挨着。
+        if gap > 0.0 && text_from < i {
+            close_text(&mut pieces, text_from, i, text_x);
+            text_from = i;
+            text_x = x;
+        }
 
         // 行内代码/链接等不可断，这里只做保守处理：超限时才断
         let overflow = x + w > width_limit && i > line_from;
@@ -1212,28 +1289,28 @@ pub fn layout_block_ex(
                 x += w;
                 i = next;
                 max_line_w = max_line_w.max(x);
+                prev_c = Some(c);
                 continue;
             }
             // 断点选择：中文可以在任意字之间断，只有断在拉丁单词中间时才回退到上一个空格。
             // 这条很关键——否则一段中文里只要出现一个英文单词，整行都会退到那个空格处，
             // 屏幕上看就是"每段第一行短一大截"。
             let width_of = |a: usize, b: usize| -> f32 {
-                block
-                    .text
-                    .get(a..b)
-                    .map(|s| {
-                        s.char_indices()
-                            .map(|(k, ch)| {
-                                let st = if is_code {
-                                    char_style
-                                } else {
-                                    block.style_at(a + k)
-                                };
-                                metrics.char_width(ch, st, scale)
-                            })
-                            .sum()
-                    })
-                    .unwrap_or(0.0)
+                let Some(s) = block.text.get(a..b) else {
+                    return 0.0;
+                };
+                let mut pv = block.text[..a].chars().next_back();
+                let mut sum = 0.0f32;
+                for (k, ch) in s.char_indices() {
+                    let st = if is_code {
+                        char_style
+                    } else {
+                        block.style_at(a + k)
+                    };
+                    sum += metrics.advance(pv, ch, st, scale);
+                    pv = Some(ch);
+                }
+                sum
             };
             let prev = block.text[..i].chars().next_back();
             let in_latin_word =
@@ -1260,6 +1337,7 @@ pub fn layout_block_ex(
                 x += w;
                 i = next;
                 max_line_w = max_line_w.max(x);
+                prev_c = Some(c);
                 continue;
             }
             // 断点可能回退到更早的位置：行宽按实际断点重算，回退掉的尾巴算进下一行的起点
@@ -1279,6 +1357,7 @@ pub fn layout_block_ex(
             text_from = brk;
             text_x = cont;
             line_h = lh;
+            prev_c = Some(c);
             continue;
         }
 
@@ -1287,6 +1366,7 @@ pub fn layout_block_ex(
         }
         x += w;
         max_line_w = max_line_w.max(x);
+        prev_c = Some(c);
         i = next;
     }
 
@@ -1764,6 +1844,110 @@ impl LayoutCache {
 mod tests {
     use super::*;
     use crate::model::BlockKind;
+
+    #[test]
+    fn pangu_gap_only_between_cjk_and_latin() {
+        let m = Metrics {
+            max_width: 900.0,
+            ..Metrics::default()
+        };
+        let p = Style::PLAIN;
+        let w = |a: char, b: char| m.advance(Some(a), b, p, 1.0) - m.char_width(b, p, 1.0);
+        // 汉字 ↔ 拉丁字母/数字：两向都要有
+        assert!((w('中', 'A') - m.font_size * PANGU_GAP).abs() < 0.01);
+        assert!((w('A', '中') - m.font_size * PANGU_GAP).abs() < 0.01);
+        assert!((w('文', '2') - m.font_size * PANGU_GAP).abs() < 0.01);
+        // 汉字 ↔ 汉字、拉丁 ↔ 拉丁、汉字 ↔ 标点：都不加
+        assert_eq!(w('中', '文'), 0.0);
+        assert_eq!(w('A', 'B'), 0.0);
+        assert_eq!(w('中', ','), 0.0);
+        assert_eq!(w(' ', '中'), 0.0);
+        // 行首没有前一个字
+        assert_eq!(m.gap(None, 'A', p), 0.0);
+        // 关掉开关就一律没有
+        let off = Metrics {
+            pangu: false,
+            ..Metrics::default()
+        };
+        assert_eq!(off.gap(Some('中'), 'A', p), 0.0);
+        // 代码样式里不加（代码是原样对齐的）
+        let code = Style {
+            code: true,
+            ..Style::PLAIN
+        };
+        assert_eq!(m.gap(Some('中'), 'A', code), 0.0);
+    }
+
+    #[test]
+    fn pangu_caret_positions_round_trip() {
+        // 关键回归：加了空隙之后，每个字节位置「算 x」和「按 x 找字节」必须仍然对得上，
+        // 否则点字、拖选区、上下移都会偏。
+        let m = Metrics {
+            max_width: 120.0,
+            ..Metrics::default()
+        };
+        let text = "中文和 English 混排 测试 123 结束，再来一遍 abc 变 DEF 的句子";
+        let block = Block::new(1, BlockKind::Paragraph, text);
+        let l = layout_block(&block, &m, &[]);
+        assert!(l.lines.len() > 1, "这段在 120px 宽里必须折行");
+        for (li, line) in l.lines.iter().enumerate() {
+            let mut b = line.start;
+            let mut prev_x = -1.0f32;
+            while b <= line.end {
+                let x = l.x_of(b, &block, &m);
+                assert!(x >= prev_x - 0.01, "x 必须单调：{b} {x} < {prev_x}");
+                prev_x = x;
+                // 右键头跨过折行点读到的是下一行行首，跳过这种边界
+                if b >= line.end {
+                    break;
+                }
+                let next = b + block.text[b..].chars().next().unwrap().len_utf8();
+                // 取 30% 位置而不是正中：正中是两个字节的等距点，取近谁都不算错
+                let mid = l.x_of(b, &block, &m) * 0.7 + l.x_of(next, &block, &m) * 0.3;
+                let base = l.x_of(line.start, &block, &m);
+                let hit = l.byte_at_x(li, mid - base, &block, &m);
+                assert_eq!(
+                    hit, b,
+                    "行 {li} 第 {b} 字节处点中 {hit}（start={} end={} x_b={} x_next={} mid={} base={}）",
+                    line.start, line.end,
+                    l.x_of(b, &block, &m),
+                    l.x_of(next, &block, &m),
+                    mid, base
+                );
+                b = next;
+            }
+        }
+    }
+
+    #[test]
+    fn pangu_splits_pieces_at_boundary() {
+        // 空隙要靠片段断开落地：中英交界处应当多出一个 Piece::Text
+        let m = Metrics {
+            max_width: 900.0,
+            ..Metrics::default()
+        };
+        let block = Block::new(1, BlockKind::Paragraph, "中文English混排");
+        let l = layout_block(&block, &m, &[]);
+        let texts: Vec<(usize, usize)> = l.lines[0]
+            .pieces
+            .iter()
+            .filter_map(|p| match *p {
+                Piece::Text { start, end, .. } => Some((start, end)),
+                _ => None,
+            })
+            .collect();
+        // 断成 3 段：中文 / English / 混排（后两段之间也断）
+        assert_eq!(texts.len(), 3, "实际 {texts:?}");
+        assert_eq!(texts[0].0, 0);
+        // 关掉开关就整行一段
+        let off = Metrics {
+            max_width: 900.0,
+            pangu: false,
+            ..Metrics::default()
+        };
+        let l2 = layout_block(&block, &off, &[]);
+        assert_eq!(l2.lines[0].pieces.len(), 1);
+    }
 
     #[test]
     fn set_font_size_relayouts_and_grows_heights() {

@@ -5477,6 +5477,8 @@ fn build_editor(
         block_gap: 14.0,
         continuation_indent: CONT_INDENT,
         measure: None,
+        // 中西文自动间距默认开；`MARKDOCS_PANGU=0` 可关（对拍照时更容易看差别）
+        pangu: std::env::var("MARKDOCS_PANGU").map(|v| v != "0").unwrap_or(true),
     }
     .with_measure(move |c| {
         // 字宽只在 FONT_SIZE 下量过一次，之后按当前字号线性缩放：
