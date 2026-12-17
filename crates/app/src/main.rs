@@ -6,6 +6,7 @@
 //!
 //! 这样拆的意义：排版正确性不依赖窗口，能在 CI 里跑；视图层换掉不影响编辑内核。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -29,6 +30,133 @@ use markdocs_core::model::{Block, BlockKind, Document, Style as MdStyle};
 use markdocs_core::offsets;
 
 const FONT_SIZE: f32 = 17.0;
+
+/// 整套配色。视图层每一处 `rgb(…)` 都从这里取，换主题只改这一张表。
+///
+/// 用 `u32` 而不是 `Rgba`：`Rgba` 不是 `const fn` 友好的，`u32` 还能直接喂给 `rgb()`。
+#[derive(Clone, Copy)]
+struct Theme {
+    /// 页面底色
+    page: u32,
+    /// 正文
+    text: u32,
+    /// 幽灵标记（`**`、`## ` 那些）
+    ghost: u32,
+    /// 强调色：链接、光标、勾选框、当前选中大纲行
+    accent: u32,
+    /// 代码块底色
+    code_bg: u32,
+    /// 行内代码底色
+    inline_code_bg: u32,
+    /// 代码正文色
+    code_text: u32,
+    /// 代码词法着色
+    tok_kw: u32,
+    tok_str: u32,
+    tok_comment: u32,
+    tok_number: u32,
+    tok_type: u32,
+    /// 选区
+    selection: u32,
+    /// 查找：全部命中 / 当前命中
+    hit: u32,
+    hit_cur: u32,
+    /// 已完成任务项的灰字、状态栏次要文字
+    muted: u32,
+    /// 未勾选框的边
+    check_border: u32,
+    /// 表格
+    table_header_bg: u32,
+    table_line: u32,
+    table_line_soft: u32,
+    /// 大纲侧栏
+    outline_bg: u32,
+    outline_text: u32,
+    status_sep: u32,
+    /// 未保存标记
+    dirty: u32,
+    /// 弹层的遮罩
+    mask: u32,
+    /// 彩色底上的前景（勾选的白勾）
+    on_accent: u32,
+    /// 强调色 hover
+    accent_hover: u32,
+    /// 危险操作（不保存）
+    danger: u32,
+}
+
+const LIGHT: Theme = Theme {
+    page: 0xfaf9f7,
+    text: 0x2b2b2b,
+    ghost: 0xa8adb5,
+    accent: 0x1a73e8,
+    code_bg: 0xf2f1ee,
+    inline_code_bg: 0xf0efe9,
+    code_text: 0x24292f,
+    tok_kw: 0x0b5394,
+    tok_str: 0xa31515,
+    tok_comment: 0x6a737d,
+    tok_number: 0x098658,
+    tok_type: 0x267f99,
+    selection: 0x9ecbff80,
+    hit: 0xffe58f80,
+    hit_cur: 0xffb74d99,
+    muted: 0x9aa0a6,
+    check_border: 0xb9bec5,
+    table_header_bg: 0xf4f3ef,
+    table_line: 0xd8d5cd,
+    table_line_soft: 0xebe9e3,
+    outline_bg: 0xf6f5f2,
+    outline_text: 0x4a4a4a,
+    status_sep: 0xe8e6e1,
+    dirty: 0xd9822b,
+    mask: 0x00000033,
+    on_accent: 0xffffff,
+    accent_hover: 0x1667d0,
+    danger: 0xb03060,
+};
+
+const DARK: Theme = Theme {
+    page: 0x1e1f22,
+    text: 0xd8d8d6,
+    ghost: 0x64696f,
+    accent: 0x5aa9ff,
+    code_bg: 0x25272b,
+    inline_code_bg: 0x2e3135,
+    code_text: 0xd3d3d1,
+    tok_kw: 0x7aa6e0,
+    tok_str: 0xd98a7a,
+    tok_comment: 0x7a828b,
+    tok_number: 0x8fc98a,
+    tok_type: 0x6fb3c0,
+    selection: 0x2f5f9e99,
+    hit: 0x6a5a1a99,
+    hit_cur: 0xc07f00b3,
+    muted: 0x818890,
+    check_border: 0x5c6166,
+    table_header_bg: 0x2a2d31,
+    table_line: 0x3d4249,
+    table_line_soft: 0x2d3034,
+    outline_bg: 0x232529,
+    outline_text: 0xb9bec5,
+    status_sep: 0x33373c,
+    dirty: 0xe0a050,
+    mask: 0x00000080,
+    on_accent: 0x0f1114,
+    accent_hover: 0x458fe0,
+    danger: 0xe06a8a,
+};
+
+static DARK_MODE: AtomicBool = AtomicBool::new(false);
+
+/// 当前主题。渲染路径上到处都要取色，用全局开关比把 `Theme` 传进每个函数省事得多。
+fn th() -> &'static Theme {
+    if DARK_MODE.load(Ordering::Relaxed) {
+        &DARK
+    } else {
+        &LIGHT
+    }
+}
 const LINE_RATIO: f32 = 1.75;
 const CONTENT_WIDTH: f32 = 760.0;
 const MARGIN: f32 = 48.0;
@@ -66,6 +194,7 @@ actions!(
         LineStart,
         LineEnd,
         ToggleOutline,
+        ToggleTheme,
     ]
 );
 
@@ -207,6 +336,14 @@ impl MarkDocs {
     fn toggle_outline(&mut self, _: &ToggleOutline, _: &mut Window, cx: &mut Context<Self>) {
         self.outline = !self.outline;
         // 宽度变了没关系：下一帧 prepaint 会 set_max_width，按新宽度整体重排
+        cx.notify();
+    }
+
+    /// 明暗主题切换：只翻一个全局开关，所有颜色下一次绘制就跟着变（排版完全不受影响）。
+    fn toggle_theme(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<Self>) {
+        let dark = !DARK_MODE.load(Ordering::Relaxed);
+        DARK_MODE.store(dark, Ordering::Relaxed);
+        self.status = Some(if dark { "深色主题" } else { "浅色主题" }.to_string());
         cx.notify();
     }
 
@@ -1065,7 +1202,6 @@ impl Element for DocElement {
         });
 
         let content_x = bounds.left() + plan_content_left(bounds, outline_open);
-        let text_style = window.text_style();
         // 图片解码在 prepaint 里做：这里能改 view，缓存也挂在 view 上
         let mut images: Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>)> = Vec::new();
         for (dx, top, w, h, url) in plan.images {
@@ -1095,14 +1231,14 @@ impl Element for DocElement {
                     bounds.origin,
                     size(px(OUTLINE_W), bounds.size.height),
                 ),
-                rgb(0xf6f5f2),
+                rgb(th().outline_bg),
             ));
             bgs.push(fill(
                 Bounds::new(
                     point(bounds.left() + px(OUTLINE_W) - px(1.0), bounds.top()),
                     size(px(1.0), bounds.size.height),
                 ),
-                rgb(0xe8e6e1),
+                rgb(th().status_sep),
             ));
             let headings = view.update(cx, |v, _| v.outline_rows());
             let active_block = plan.caret.as_ref().map(|c| c.block).unwrap_or(usize::MAX);
@@ -1112,9 +1248,9 @@ impl Element for DocElement {
                 let depth = (*level).clamp(1, 3) as f32;
                 let px_size = px(FONT_SIZE - 2.0 - (depth - 1.0) * 1.5);
                 let color = if *idx == active_block {
-                    rgb(0x1a73e8)
+                    rgb(th().accent)
                 } else {
-                    rgb(0x4a4a4a)
+                    rgb(th().outline_text)
                 };
                 let run = TextRun {
                     len: text.len(),
@@ -1150,7 +1286,7 @@ impl Element for DocElement {
                         point(content_x - px(12.0), bounds.top() + px(br.top)),
                         size(col_right - content_x + px(20.0), px(h)),
                     ),
-                    rgb(0xf2f1ee),
+                    rgb(th().code_bg),
                 ));
             }
 
@@ -1164,15 +1300,15 @@ impl Element for DocElement {
                         point(content_x, bounds.top() + px(br.top)),
                         size(px(table_w), px(row_h)),
                     ),
-                    rgb(0xf4f3ef),
+                    rgb(th().table_header_bg),
                 ));
                 // 横线：每行顶部一条，最后补一条底线
                 for r in 0..=t.geo.rows {
                     let y = bounds.top() + px(br.top + r as f32 * row_h);
                     let color = if r == 0 || r == t.geo.rows {
-                        rgb(0xd8d5cd)
+                        rgb(th().table_line)
                     } else {
-                        rgb(0xebe9e3)
+                        rgb(th().table_line_soft)
                     };
                     bgs.push(fill(
                         Bounds::new(point(content_x, y), size(px(table_w), px(1.0))),
@@ -1187,7 +1323,7 @@ impl Element for DocElement {
                             point(content_x + px(*x), bounds.top() + px(br.top)),
                             size(px(1.0), px(row_h * t.geo.rows as f32)),
                         ),
-                        rgb(0xebe9e3),
+                        rgb(th().table_line_soft),
                     ));
                 }
                 for r in 0..t.geo.rows {
@@ -1212,7 +1348,7 @@ impl Element for DocElement {
                         let run = TextRun {
                             len: text.len(),
                             font: f,
-                            color: rgb(0x2b2b2b).into(),
+                            color: rgb(th().text).into(),
                             background_color: None,
                             underline: None,
                             strikethrough: None,
@@ -1248,7 +1384,7 @@ impl Element for DocElement {
                             point(content_x + px(cx) - px(1.0), cy),
                             size(px(2.0), px(row_h)),
                         );
-                        caret_quad = Some(fill(cb_bounds, rgb(0x1a73e8)));
+                        caret_quad = Some(fill(cb_bounds, rgb(th().accent)));
                         caret_bounds = Some(cb_bounds);
                     }
                 }
@@ -1272,7 +1408,7 @@ impl Element for DocElement {
                                 px(row_h * (r1 - r0 + 1) as f32),
                             ),
                         ),
-                        rgb(0x9ecbff80),
+                        rgb(th().selection),
                     ));
                 }
                 continue;
@@ -1341,9 +1477,10 @@ impl Element for DocElement {
                                     body_font,
                                     // 已完成的任务项整行灰掉，和勾选框一起表达「做完了」
                                     if matches!(br.kind, BlockKind::Task(true)) {
-                                        rgb(0x9aa0a6).into()
+                                        rgb(th().muted).into()
                                     } else {
-                                        text_style.color
+                                        // 不用 window.text_style()：那是窗口默认色，深色主题下还是黑的
+                                        rgb(th().text).into()
                                     },
                                     font_px,
                                     &link_spans,
@@ -1383,7 +1520,7 @@ impl Element for DocElement {
                                     content_x + px(x),
                                     bounds.top() + px(line_top),
                                     caret_h,
-                                    rgb(0x9ecbff80),
+                                    rgb(th().selection),
                                 );
                             }
                         }
@@ -1415,9 +1552,9 @@ impl Element for DocElement {
                                     bounds.top() + px(line_top),
                                     caret_h,
                                     if *is_cur {
-                                        rgb(0xffb74d99)
+                                        rgb(th().hit_cur)
                                     } else {
-                                        rgb(0xffe58f80)
+                                        rgb(th().hit)
                                     },
                                 );
                             }
@@ -1455,7 +1592,7 @@ impl Element for DocElement {
                             size(px(2.0), px(caret_h)),
                         );
                         caret_bounds = Some(b);
-                        caret_quad = Some(fill(b, rgb(0x1a73e8)));
+                        caret_quad = Some(fill(b, rgb(th().accent)));
                     }
                 }
 
@@ -1468,7 +1605,7 @@ impl Element for DocElement {
                         let run = TextRun {
                             len: m.len(),
                             font: base_font.clone(),
-                            color: rgb(0x9aa0a6).into(),
+                            color: rgb(th().muted).into(),
                             background_color: None,
                             underline: None,
                             strikethrough: None,
@@ -1488,18 +1625,18 @@ impl Element for DocElement {
                             quad(
                                 rect,
                                 px(3.0),
-                                rgb(0x1a73e8),
+                                rgb(th().accent),
                                 px(1.0),
-                                rgb(0x1a73e8),
+                                rgb(th().accent),
                                 BorderStyle::Solid,
                             )
                         } else {
                             quad(
                                 rect,
                                 px(3.0),
-                                rgb(0xffffff),
+                                rgb(th().on_accent),
                                 px(1.5),
-                                rgb(0xb9bec5),
+                                rgb(th().check_border),
                                 BorderStyle::Solid,
                             )
                         });
@@ -1508,7 +1645,7 @@ impl Element for DocElement {
                             let run = TextRun {
                                 len: "✓".len(),
                                 font: base_font.clone(),
-                                color: rgb(0xffffff).into(),
+                                color: rgb(th().on_accent).into(),
                                 background_color: None,
                                 underline: None,
                                 strikethrough: None,
@@ -1613,7 +1750,7 @@ impl Element for DocElement {
                         window.paint_image(rect, rect, gpui::Corners::default(), img, 0, false);
                 }
                 // 加载失败也要占位，否则整块空白看起来像排版错乱
-                None => window.paint_quad(fill(rect, rgb(0xefeeea))),
+                None => window.paint_quad(fill(rect, rgb(th().code_bg))),
             }
         }
 
@@ -1692,7 +1829,7 @@ fn build_runs(
             FontStyle::Normal
         };
         // 幽灵标记用灰字，和正文区分开
-        let c = if seg.ghost { rgb(0xa8adb5).into() } else { color };
+        let c = if seg.ghost { rgb(th().ghost).into() } else { color };
         // 一个样式段可能横跨链接边界，按链接再切一刀
         let mut p = s;
         while p < e {
@@ -1716,7 +1853,7 @@ fn build_runs(
                 .max(p + 1)
                 .min(e);
             let lc: gpui::Hsla = if link.is_some() {
-                rgb(0x1a73e8).into()
+                rgb(th().accent).into()
             } else {
                 c
             };
@@ -1725,7 +1862,7 @@ fn build_runs(
                 font: f.clone(),
                 color: lc,
                 background_color: if seg.style.code && !seg.ghost {
-                    Some(rgb(0xf0efe9).into())
+                    Some(rgb(th().inline_code_bg).into())
                 } else {
                     None
                 },
@@ -1757,11 +1894,11 @@ fn build_runs(
 fn code_color(t: markdocs_core::CodeToken) -> gpui::Hsla {
     use markdocs_core::CodeToken::*;
     match t {
-        Keyword => rgb(0x0b5394).into(),
-        Str => rgb(0xa31515).into(),
-        Comment => rgb(0x6a737d).into(),
-        Number => rgb(0x098658).into(),
-        Type => rgb(0x267f99).into(),
+        Keyword => rgb(th().tok_kw).into(),
+        Str => rgb(th().tok_str).into(),
+        Comment => rgb(th().tok_comment).into(),
+        Number => rgb(th().tok_number).into(),
+        Type => rgb(th().tok_type).into(),
     }
 }
 
@@ -1770,7 +1907,7 @@ fn build_code_runs(
     range: Range<usize>,
     base_font: &gpui::Font,
 ) -> Vec<TextRun> {
-    let default_color: gpui::Hsla = rgb(0x24292f).into();
+    let default_color: gpui::Hsla = rgb(th().code_text).into();
     let mut runs: Vec<TextRun> = Vec::new();
     let push = |runs: &mut Vec<TextRun>, a: usize, b: usize, color: gpui::Hsla| {
         if b <= a {
@@ -2128,18 +2265,18 @@ impl Render for MarkDocs {
             self.status.clone().unwrap_or_else(|| "Ctrl+S 保存".to_string())
         };
         let status_color = if self.search_open {
-            rgb(0x1a73e8)
+            rgb(th().accent)
         } else if self.is_dirty() {
-            rgb(0xd9822b)
+            rgb(th().dirty)
         } else {
-            rgb(0x9aa0a6)
+            rgb(th().muted)
         };
         div()
             .track_focus(&self.focus_handle(cx))
             .key_context("MarkDocs")
             .cursor(CursorStyle::IBeam)
             .size_full()
-            .bg(rgb(0xfaf9f7))
+            .bg(rgb(th().page))
             .text_size(px(FONT_SIZE))
             .line_height(px(FONT_SIZE * LINE_RATIO))
             .font_family("Microsoft YaHei")
@@ -2166,6 +2303,7 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::line_start))
             .on_action(cx.listener(Self::line_end))
             .on_action(cx.listener(Self::toggle_outline))
+            .on_action(cx.listener(Self::toggle_theme))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -2195,9 +2333,9 @@ impl Render for MarkDocs {
                             .px_3()
                             .py_1()
                             // 通栏不透明：正文末尾超出可视区的那截由这条状态栏盖住
-                            .bg(rgb(0xfaf9f7))
+                            .bg(rgb(th().page))
                             .border_t_1()
-                            .border_color(rgb(0xe8e6e1))
+                            .border_color(rgb(th().status_sep))
                             .child(
                                 div()
                                     .text_sm()
@@ -2220,13 +2358,13 @@ impl Render for MarkDocs {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(gpui::rgba(0x00000033))
+                    .bg(rgb(th().mask))
                     .child(
                         div()
                             .w(px(380.0))
                             .p_5()
                             .rounded(px(10.0))
-                            .bg(rgb(0xffffff))
+                            .bg(rgb(th().on_accent))
                             .shadow_lg()
                             .flex()
                             .flex_col()
@@ -2235,13 +2373,13 @@ impl Render for MarkDocs {
                                 div()
                                     .text_lg()
                                     .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(rgb(0x2b2b2b))
+                                    .text_color(rgb(th().text))
                                     .child("有未保存的改动"),
                             )
                             .child(
                                 div()
                                     .text_sm()
-                                    .text_color(rgb(0x6b6f76))
+                                    .text_color(rgb(th().muted))
                                     .child(format!("{file_name} 还没保存，关闭会丢掉刚才的修改。")),
                             )
                             .child(
@@ -2257,8 +2395,8 @@ impl Render for MarkDocs {
                                             .rounded(px(6.0))
                                             .cursor_pointer()
                                             .text_sm()
-                                            .text_color(rgb(0x3c4043))
-                                            .hover(|s| s.bg(rgb(0xf1f0ee)))
+                                            .text_color(rgb(th().text))
+                                            .hover(|s| s.bg(rgb(th().code_bg)))
                                             .child("取消")
                                             .on_click(cx.listener(Self::confirm_cancel)),
                                     )
@@ -2270,8 +2408,8 @@ impl Render for MarkDocs {
                                             .rounded(px(6.0))
                                             .cursor_pointer()
                                             .text_sm()
-                                            .text_color(rgb(0xb03060))
-                                            .hover(|s| s.bg(rgb(0xfdf1f4)))
+                                            .text_color(rgb(th().danger))
+                                            .hover(|s| s.bg(rgb(th().code_bg)))
                                             .child("不保存")
                                             .on_click(cx.listener(Self::confirm_discard)),
                                     )
@@ -2283,9 +2421,9 @@ impl Render for MarkDocs {
                                             .rounded(px(6.0))
                                             .cursor_pointer()
                                             .text_sm()
-                                            .text_color(rgb(0xffffff))
-                                            .bg(rgb(0x1a73e8))
-                                            .hover(|s| s.bg(rgb(0x1667d0)))
+                                            .text_color(rgb(th().on_accent))
+                                            .bg(rgb(th().accent))
+                                            .hover(|s| s.bg(rgb(th().accent_hover)))
                                             .child("保存并关闭")
                                             .on_click(cx.listener(Self::confirm_save_and_close)),
                                     ),
@@ -2446,6 +2584,10 @@ fn sample_document() -> String {
 }
 
 fn main() {
+    // 截图/演示用：MARKDOCS_DARK=1 直接以深色主题启动
+    if std::env::var("MARKDOCS_DARK").map(|v| v != "0").unwrap_or(false) {
+        DARK_MODE.store(true, Ordering::Relaxed);
+    }
     application().run(|cx: &mut App| {
         load_cjk_font(cx);
 
@@ -2487,6 +2629,7 @@ fn main() {
             KeyBinding::new("home", LineStart, None),
             KeyBinding::new("end", LineEnd, None),
             KeyBinding::new("ctrl-shift-o", ToggleOutline, None),
+            KeyBinding::new("ctrl-t", ToggleTheme, None),
         ]);
 
         let bounds = Bounds::centered(None, size(px(700.0), px(462.0)), cx);
@@ -2668,7 +2811,7 @@ mod tests {
             &disp,
             0..disp.text.len(),
             &font,
-            rgb(0x2b2b2b).into(),
+            rgb(th().text).into(),
             px(17.0),
             &spans,
             false,
@@ -2677,7 +2820,7 @@ mod tests {
         let mut acc = 0usize;
         let mut linked = Vec::new();
         for r in &runs {
-            if r.color == rgb(0x1a73e8).into() {
+            if r.color == rgb(th().accent).into() {
                 linked.push(acc..acc + r.len);
             }
             acc += r.len;

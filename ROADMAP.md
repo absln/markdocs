@@ -52,7 +52,7 @@
 
 11. ~~**大纲侧栏**~~ ✅ 左侧 220px 抽屉（`Ctrl+Shift+O` 开关），只列标题、按级别缩进与字号；点一行跳到那块并把块顶滚到视口顶。全在 app 层：侧栏开着时正文可用宽度减 220 并重新居中，排版缓存靠 `set_max_width` 自动失效；命中用固定行高直接算（`outline_row_index` 有单测），不存状态。
     未做：侧栏自己滚动、折叠子树、按关键词过滤、拖拽重排章节。
-12. **主题与字号（2 天）**：抽 `Theme` 结构体（正文/标题/代码/链接/选区/背景），明暗两套；`Ctrl+滚轮` 改 `FONT_SIZE` 并重建 metrics（要重测字宽，代价可接受）。
+12. ~~**主题**~~ ✅ 配色收进 `Theme`（26 个字段，`LIGHT` / `DARK` 两张常量表），渲染统一走 `th()` 取色，`Ctrl+T` 翻转全局 `AtomicBool` 即刻换肤，`MARKDOCS_DARK=1` 深色启动。字号未做：`FONT_SIZE` 是常量、散落在绘制路径里，改成可变要先把字号串进每个绘制函数并重测字宽，单开一项。
 13. **最近打开 + 拖拽打开（2 天）**：`%APPDATA%\MarkDocs\recent.json`；`on_drop` 收 `ExternalPaths`。
 14. **多标签（3 天）**：`Document` 实例化多个 `MarkDocs`，需要一个 `TabBar`；关窗确认逻辑要提升到「有任一脏标签」。
 15. **导出 HTML / PDF（2 天）**：HTML 直接由 `serialize_document` 走一遍简单模板；PDF 建议走系统打印（`PrintWindow` 不行，需要 WebView 或 `pdfium`，先做 HTML）。
