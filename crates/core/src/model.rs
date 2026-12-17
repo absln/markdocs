@@ -327,6 +327,12 @@ pub struct Block {
     pub runs: Vec<Run>,
     /// 稳定 id：布局缓存、视图 diff、undo 都靠它定位块
     pub id: u64,
+    /// 嵌套层数（0 = 顶格）。列表项、被列表包着的段落靠它缩进；
+    /// 解析时按行首空格折算，`Enter` 换行时子项继承父项。
+    ///
+    /// 这是**排版属性**而不是文本的一部分：Markdown 文本里的缩进仍然留在
+    /// `source`/写回结果里，这里只是让渲染和它对齐。
+    pub indent: u8,
     /// 原始 Markdown 行（ImportSource）。未编辑的块序列化时原样写回，
     /// 从而保留用户原有的缩进、`*` 还是 `-`、链接写法等细节。
     /// 一旦编辑即置空，改由 `kind + runs` 重新生成。
@@ -367,6 +373,7 @@ impl Block {
             text,
             runs,
             id,
+            indent: 0,
             source: None,
             image: None,
             images: Vec::new(),

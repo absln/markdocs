@@ -15,6 +15,10 @@ use crate::model::{Block, BlockKind, Style};
 pub const OBJ_VGAP: f32 = 10.0;
 /// 行内图片与前后文字的水平间隙
 pub const OBJ_HGAP: f32 = 6.0;
+/// 列表每嵌套一级右移多少像素（视图层画符号/勾选框要用同一个值对齐）。
+/// 18 是量出来的：再宽（22 以上）四级列表就像一排很宽的楼梯，
+/// 再窄（14 以下）层级和续行缩进混在一起分不清。
+pub const NEST_STEP: f32 = 18.0;
 
 /// 真实字形宽度来源：给一个字符，返回它在当前字号下的推进宽度。
 /// 视图层用平台上真实的 shaping 结果填进来（见 `markdocs-app`），
@@ -545,7 +549,17 @@ pub fn layout_block_ex(
 ) -> ParaLayout {
     let scale = Metrics::scale_for(block.kind);
     let lh = metrics.line_height() * scale;
-    let width_limit = metrics.max_width;
+    // 嵌套缩进：列表项、被列表包着的段落整体右移，可排宽度同步收窄。
+    // 代码块和标题不缩进——代码缩进会破坏可读性，标题缩进看起来像正文续行。
+    let nest = if matches!(
+        block.kind,
+        BlockKind::Bullet | BlockKind::Ordered(_) | BlockKind::Task(_) | BlockKind::Paragraph
+    ) {
+        block.indent as f32 * NEST_STEP
+    } else {
+        0.0
+    };
+    let width_limit = (metrics.max_width - nest).max(metrics.max_width * 0.25);
     let is_code = matches!(block.kind, BlockKind::CodeFence(_));
     // 代码块头部：一行高的条带，放语言标签和折叠按钮。
     // 它必须计入块高，否则绘制时会挤在第一行代码上。
@@ -563,7 +577,7 @@ pub fn layout_block_ex(
     let cont = if is_code || matches!(block.kind, BlockKind::Heading(_)) {
         0.0
     } else {
-        metrics.continuation_indent * scale
+        metrics.continuation_indent * scale + nest
     };
 
     // ```mermaid 的代码块：认得出就画成图，认不出（别的图种、写坏了）
@@ -611,8 +625,8 @@ pub fn layout_block_ex(
     let mut pieces: Vec<Piece> = Vec::new();
     let mut line_from = 0usize;
     let mut text_from = 0usize;
-    let mut text_x = 0.0f32;
-    let mut x = 0.0f32;
+    let mut text_x = nest;
+    let mut x = nest;
     let mut line_h = lh;
     let mut ghost_i = 0usize;
     let mut max_line_w = 0.0f32;
@@ -1393,6 +1407,45 @@ mod tests {
         while cache.warm(&blocks, u64::MAX) {}
         let back: f64 = (0..blocks.len()).map(|i| cache.height_of(i)).sum();
         assert!((back - before).abs() < 0.5, "before={before} back={back}");
+    }
+
+    #[test]
+    fn nested_item_starts_after_the_nest_step_and_wraps_narrower() {
+        // 缩进一级：首行起点右移 NEST_STEP，可排宽度同步变窄
+        let m = Metrics {
+            max_width: 200.0,
+            ..Metrics::default()
+        };
+        let mut flat = Block::new(1, BlockKind::Bullet, "一段足够长的列表项文字用来触发折行");
+        let mut deep = flat.clone();
+        deep.indent = 2;
+        flat.indent = 0;
+        let lf = layout_block(&flat, &m, &[]);
+        let ld = layout_block(&deep, &m, &[]);
+        let first_x = |l: &ParaLayout| {
+            l.lines
+                .iter()
+                .flat_map(|line| line.pieces.iter())
+                .filter_map(|p| match p {
+                    Piece::Text { x, .. } => Some(*x),
+                    _ => None,
+                })
+                .fold(f32::INFINITY, f32::min)
+        };
+        assert!((first_x(&lf) - 0.0).abs() < 0.01, "顶格首行应从 0 开始");
+        assert!(
+            (first_x(&ld) - NEST_STEP * 2.0).abs() < 0.01,
+            "缩进两级应右移 {}，实际 {}",
+            NEST_STEP * 2.0,
+            first_x(&ld)
+        );
+        // 宽度变窄 ⇒ 折行更多、总高更高（内容一样）
+        assert!(
+            ld.lines.len() > lf.lines.len(),
+            "flat={} deep={}",
+            lf.lines.len(),
+            ld.lines.len()
+        );
     }
 
     #[test]

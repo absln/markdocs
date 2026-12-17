@@ -112,7 +112,8 @@ impl Editor {
             } else {
                 None
             };
-            b.source = Some(raw);
+            b.source = Some(raw.clone());
+            b.indent = inline::indent_level(&raw);
             doc.blocks.push(b);
         }
         if doc.blocks.is_empty() {
@@ -468,6 +469,9 @@ impl Editor {
             b.runs = head_runs;
             // 空条目退出列表时，当前块自己也要降级成普通段落
             b.kind = cur_kind;
+            if escaped {
+                b.indent = 0;
+            }
             b.normalize_runs();
             b.touch();
         }
@@ -524,6 +528,13 @@ impl Editor {
         };
         let new_id = self.doc.alloc_id();
         let mut new_block = Block::new(new_id, next_kind, tail);
+        // 新条目继承父项的层级；空条目退出列表时层级归零（否则退出来一个
+        // 缩进的普通段落，看着像没退）
+        new_block.indent = if escaped {
+            0
+        } else {
+            self.doc.blocks[idx].indent
+        };
         new_block.images = tail_images;
         new_block.links = tail_links;
         new_block.runs = tail_runs;
@@ -675,7 +686,46 @@ impl Editor {
             self.insert_text("\t");
             return;
         }
+        // 列表项上的 Tab 是「降一级」而不是插 4 个空格：列表符号在渲染层被
+        // 前缀吃掉，插进去的空格在界面上完全看不见，按下去像没反应。
+        // 层级是排版属性，改它才是所见即所得。
+        if self.nestable().is_some() {
+            self.set_indent(self.doc.blocks[self.caret.block].indent + 1);
+            return;
+        }
         self.insert_text("    ");
+    }
+
+    /// 这一块能不能调层级：列表项，或已经在缩进里的段落（列表的续段）。
+    fn nestable(&self) -> Option<u8> {
+        let b = self.doc.blocks.get(self.caret.block)?;
+        match b.kind {
+            BlockKind::Bullet | BlockKind::Ordered(_) | BlockKind::Task(_) => Some(b.indent),
+            BlockKind::Paragraph if b.indent > 0 => Some(b.indent),
+            _ => None,
+        }
+    }
+
+    /// 改一块的嵌套层数（夹在 0..=6）。文本一个字节都不动，纯结构编辑。
+    fn set_indent(&mut self, level: u8) {
+        let idx = self.caret.block;
+        let level = level.min(6);
+        let caret_before = self.caret;
+        let before = self.doc.blocks[idx].clone();
+        if before.indent == level {
+            return;
+        }
+        let block = &mut self.doc.blocks[idx];
+        block.indent = level;
+        block.touch();
+        self.last_edit = None;
+        self.layout.sync_len(self.doc.blocks.len());
+        self.push_undo(Undo::Structure {
+            start: idx,
+            before: vec![before],
+            caret: caret_before,
+        });
+        self.touch(idx);
     }
 
     /// 勾选 / 取消勾选任务列表项。
@@ -707,6 +757,13 @@ impl Editor {
 
     /// Shift+Tab：块首最多吃掉 4 个前导空格。
     pub fn outdent(&mut self) {
+        // 列表里降过级的项：Shift+Tab 先退一层，退到底了才去吃前导空格
+        if let Some(level) = self.nestable() {
+            if level > 0 {
+                self.set_indent(level - 1);
+                return;
+            }
+        }
         let idx = self.caret.block;
         let b = &self.doc.blocks[idx];
         let n = b.text.chars().take_while(|c| *c == ' ').count().min(4);
@@ -987,6 +1044,59 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::model::Lang;
+
+    /// 解析时行首缩进要落到块的 `indent` 上（排版和符号绘制都靠它）
+    #[test]
+    fn parsed_indent_lands_on_the_block() {
+        let e = Editor::from_markdown("- a\n  - b\n    - c\n");
+        let levels: Vec<u8> = e.doc.blocks.iter().map(|b| b.indent).collect();
+        assert_eq!(levels, vec![0, 1, 2]);
+    }
+
+    /// 列表项里的 Tab 是「降一级」：改层级、不碰文本，Shift+Tab 对称退回
+    #[test]
+    fn tab_nests_list_items_without_touching_text() {
+        let mut e = Editor::from_markdown("- 父项\n");
+        e.set_caret(0, 1);
+        let text = e.doc.blocks[0].text.clone();
+        e.indent();
+        assert_eq!(e.doc.blocks[0].indent, 1);
+        assert_eq!(e.doc.blocks[0].text, text, "文本一个字节都不该动");
+        e.indent();
+        assert_eq!(e.doc.blocks[0].indent, 2);
+        e.outdent();
+        assert_eq!(e.doc.blocks[0].indent, 1);
+        // 撤销：三次层级改动各占一步，连着撤回去就回到顶格
+        e.undo();
+        assert_eq!(e.doc.blocks[0].indent, 2);
+        e.undo();
+        assert_eq!(e.doc.blocks[0].indent, 1);
+        e.undo();
+        assert_eq!(e.doc.blocks[0].indent, 0);
+    }
+
+    /// 正文段落没缩进时按 Tab 仍然是插空格（用户可能要写缩进代码/表格以外的排版）
+    #[test]
+    fn tab_still_inserts_spaces_in_plain_paragraphs() {
+        let mut e = Editor::from_markdown("正文\n");
+        e.set_caret(0, 0);
+        e.indent();
+        assert_eq!(e.doc.blocks[0].text, "    正文");
+        assert_eq!(e.doc.blocks[0].indent, 0);
+    }
+
+    /// 缩进列表项末尾回车：新条目继承层级；空条目回车退出时层级归零
+    #[test]
+    fn enter_inherits_indent_and_escape_clears_it() {
+        let mut e = Editor::from_markdown("- a\n  - b\n");
+        e.set_caret(1, 1);
+        e.enter();
+        assert_eq!(e.doc.blocks[2].indent, 1, "新条目跟着父项缩进");
+        // 空条目再回车：退出列表，缩进也一并清掉
+        e.enter();
+        assert_eq!(e.doc.blocks[2].kind, BlockKind::Paragraph);
+        assert_eq!(e.doc.blocks[2].indent, 0);
+    }
 
     /// 输入法组合中（拼音还没上屏）：拼音不进文档，但标记照旧占位，
     /// 这样上屏那一刻排版不会横向跳。

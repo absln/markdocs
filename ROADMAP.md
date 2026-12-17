@@ -26,6 +26,7 @@
 | Mermaid 流程图（自研分层布局） | `core/mermaid.rs`、`core/layout.rs`、`app/main.rs` | 10 项单测 + `markdocs-mermaid.png`、`markdocs-mermaid-lr.png`、`markdocs-mermaid-dark.png` |
 | 打开 Word / PDF / HTML（转 Markdown） | `core/import.rs`、`app/main.rs` | 8 项单测 + `markdocs-import-docx.png`、`markdocs-import-html.png`、`markdocs-import-pdf.png` |
 | 中文输入法组合态（拼音占位、下划线、Esc 取消） | `core/editor.rs`、`app/main.rs` | 2 项单测 + `markdocs-ime.png`、`markdocs-ime-esc.png` |
+| 列表嵌套缩进（层级进模型、Tab 改层级、写回保留） | `core/model.rs`、`core/inline.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 7 项单测 + `markdocs-nested.png`、`markdocs-nested-tasks.png` |
 | 增量排版（首屏 + 每帧 1 ms 补齐，改宽度不再全排） | `core/layout.rs`、`core/editor.rs`、`app/main.rs` | 4 项单测 + `bench` 对比 + `markdocs-bigfile.png`、`markdocs-bigfile-goto.png` |
 
 按「用户每天都会用到」→「偶尔用到」排序。每项都写清落点，避免又变成纸上分析。
@@ -48,7 +49,7 @@
    `BlockKind::Table` 的 `text` 存 TSV（`\t` 分格、`\n` 分行），网格只是视图——光标、选区、撤销全部复用正文那一套；`TableLayout::cell_at` / `caret_x` / `byte_at` 负责一维字节与二维位置的双向换算，`Tab` 插 `\t`、`Enter` 插 `\n`、块首退格不合并。
    还没做：单元格内行内样式（`**粗体**` 照原样显示）、单元格折行、单元格内 `⇥` 跳格后自动补行、跨单元格选区的逐行高亮。
 
-7. ~~**任务列表 `- [ ]` / `- [x]`**~~ ✅ `BlockKind::Task(bool)`，勾选框由绘图层画、坐标矩形每帧记进 `task_boxes` 供点击命中；翻转只改 kind 一位，撤销复用 `Undo::Structure`；已完成整行灰掉。未做：拖动重排、多级嵌套的任务缩进（缩进目前只是文本空格）。
+7. ~~**任务列表 `- [ ]` / `- [x]`**~~ ✅ `BlockKind::Task(bool)`，勾选框由绘图层画、坐标矩形每帧记进 `task_boxes` 供点击命中；翻转只改 kind 一位，撤销复用 `Undo::Structure`；已完成整行灰掉。未做：拖动重排；**多级嵌套的缩进已支持**（见 P3 末尾「列表嵌套缩进」）。
 
 8. ~~**引用式链接与自动链接**~~ ✅ `InlineLink` 多了 `kind`（`Inline` / `Reference(标签)` / `Bare`），序列化按原写法吐回；`collect_defs` 先扫全篇定义（标签小写），解析时 `[文字][标签]` 才认得出来，查不到的原样留文字；裸地址在词首起算、吃到空白或中文标点为止。定义行是 `BlockKind::LinkDef`：高度 0、不绘制、原文留 `source` 一字节不差写回，写回时两侧不补空行。顺带修掉一个老 bug：`build_runs` 只在「当前位置正好是链接起点」时才切 run，普通段落整段被吞，链接永远不会染色（界面表现为黑字、不报错）。
    未做：地址里的 `"标题"` 部分、`mailto:` / `www.` 识别、定义行本身的编辑（目前只能在源码其它编辑器里改）。
@@ -90,6 +91,13 @@
     转换全在 `crates/core/src/import.rs`（纯函数 + 8 项单测，读文件由视图层做）：docx 自己解 zip 扫 `word/document.xml`，`w:pStyle` 认标题、run 级 `w:b`/`w:i` 按「已开着哪些」同步写标记、`numbering.xml` 的 `numFmt` 区分项目符号与有序编号、`w:tbl` 出 GFM 表、`a:blip` 顺 rels 把图片抽到 `<名字>.assets/`；PDF 只取文本层，按形态猜段落与标题、`•` 换 `- `；HTML 自己切标签做块级/行内映射与实体还原。
     踩到的坑：`parse_attrs` 把属性名小写化，Word 的 `w:abstractNumId` / `r:embed` 全成小写后一个都查不到（编号全退化成无序、图片一张都抽不出来）；`<w:b/>` 是自闭合标签，不能靠结束标签关粗体，要按 run 复位；启动路径以前直接 `read_to_string`，二进制读不出就退回示例文档，按 Ctrl+S 会把示例文档写回原文件——改成与 `open_path` 共用 `load_source`。
     未做：`w:styles.xml` 的样式继承（默认字号/字体）、页眉页脚/批注/文本框、OMML 公式、脚注、中文编号格式（一律输出 `1. 2.`）、单元格内行内样式；PDF 无字号信息所以标题一律 `##`、表格拍平成行、粗斜体丢失；HTML 不跑 CSS（`display:none` 的内容也会被转出来）。
+
+21. ~~**列表嵌套缩进**~~ ✅ `split_prefix` 里那句 `let _ = indent_len;` 终于接上了：行首每 2 空格算一级（`Tab` 算 2 空格，封顶 6 级），层数进 `Block::indent`。
+    排版在 `layout_block_ex` 里把行起点、续行缩进、可排宽度一起按 `18px × 层数` 调整，所以末级正文会真的多折行；视图层用同一个 `NEST_STEP` 平移列表符号、有序编号和任务勾选框——两个常量分开写必然漂。
+    关键判断：缩进是**排版属性**，不进文本。Markdown 文本里的空格留在 `source`、写回一字节不动，只有编辑过（`source` 已丢）的块才按 `indent` 重新长空格，`roundtrip` 跑 `demo-nested.md` 只报「插入的那一行」变化。
+    `Tab`/`Shift+Tab` 在列表项上改层级（`Undo::Structure`，能一步步撤），正文段落没缩进时仍是插 4 空格——否则用户拿 Tab 排表格/代码就没路了。
+    回车新建条目继承父项层级，空条目回车退出列表时层级归零，不然退出后留个缩进的普通段落，看着像没退。
+    未做：引用不做嵌套（`> > x` 仍是一层）；`indent` 不写进 `ui.txt` 之外的状态（无需持久化——它是文档的一部分，靠 Markdown 里的空格表达）。
 ## 工程债 / 风险清单
 
 | 项 | 影响 | 处理 |

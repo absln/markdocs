@@ -22,7 +22,10 @@ fn main() {
         b.runs = inl.runs;
         b.images = inl.images;
         b.links = inl.links;
-        b.source = Some(raw);
+        b.source = Some(raw.clone());
+        // 和 `Editor::from_markdown` 保持同一套：缩进算进块里，
+        // 否则「编辑过的嵌套项」写回时会被拍平，看不出是缩进丢了还是本来没有
+        b.indent = inline::indent_level(&raw);
         doc.blocks.push(b);
     }
 

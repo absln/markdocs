@@ -510,6 +510,19 @@ pub fn serialize_block(block: &Block) -> String {
     }
     let mut s = block_prefix(block.kind);
     s.push_str(&serialize_inline(block));
+    // 缩进是排版属性，写回时要还原成行首空格（每级 2 个），否则存一次盘
+    // 嵌套结构就被拍平了。代码块/标题/分隔线不会有缩进，这里统一挡掉。
+    if block.indent > 0 {
+        match block.kind {
+            BlockKind::Bullet
+            | BlockKind::Ordered(_)
+            | BlockKind::Task(_)
+            | BlockKind::Paragraph => {
+                s = format!("{}{s}", "  ".repeat(block.indent as usize));
+            }
+            _ => {}
+        }
+    }
     s
 }
 
@@ -1084,7 +1097,6 @@ where
 
 fn split_prefix(line: &str) -> (BlockKind, &str) {
     let t = line.trim_start();
-    let indent_len = line.len() - t.len();
 
     if let Some(rest) = t.strip_prefix("###### ") {
         return (BlockKind::Heading(6), rest);
@@ -1119,8 +1131,21 @@ fn split_prefix(line: &str) -> (BlockKind, &str) {
             return (BlockKind::Ordered(n), &t[digit_end + 2..]);
         }
     }
-    let _ = indent_len;
     (BlockKind::Paragraph, t)
+}
+
+/// 行首缩进折算成嵌套层数：每 2 个空格算一级（4 空格缩进因此落在第 2 级，
+/// 层级更疏但顺序不变），一个 `Tab` 算 2 个空格。最多 6 级——再深就没地方放正文了。
+pub fn indent_level(line: &str) -> u8 {
+    let mut cols = 0usize;
+    for c in line.chars() {
+        match c {
+            ' ' => cols += 1,
+            '\t' => cols += 2,
+            _ => break,
+        }
+    }
+    (cols / 2).min(6) as u8
 }
 
 #[cfg(test)]
@@ -1641,6 +1666,27 @@ mod table_tests {
     fn nested_list_item_is_not_treated_as_indented_code() {
         let v = parse_document("- a\n    - b\n");
         assert!(v.iter().all(|(k, _, _)| !matches!(k, BlockKind::CodeFence(_))));
+    }
+
+    #[test]
+    fn indent_level_counts_two_spaces_per_level() {
+        assert_eq!(indent_level("- a"), 0);
+        assert_eq!(indent_level("  - a"), 1);
+        assert_eq!(indent_level("    - a"), 2);
+        assert_eq!(indent_level("\t- a"), 1);
+        assert_eq!(indent_level("                              - a"), 6);
+        assert_eq!(indent_level("普通段落"), 0);
+    }
+
+    #[test]
+    fn edited_nested_item_writes_its_indent_back() {
+        // 改过正文的块 source 没了，缩进得从 `indent` 重新长出来
+        let mut doc = crate::model::Document::default();
+        let id = doc.alloc_id();
+        let mut b = crate::model::Block::new(id, BlockKind::Bullet, "子项");
+        b.indent = 2;
+        doc.blocks.push(b);
+        assert_eq!(serialize_document(&doc), "    - 子项\n");
     }
 
     #[test]

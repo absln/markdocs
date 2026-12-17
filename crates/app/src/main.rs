@@ -1444,6 +1444,8 @@ struct BlockRef {
     idx: usize,
     top: f32,
     kind: BlockKind,
+    /// 嵌套层数：列表符号、勾选框要跟着正文一起右移（排版在 core 里做）
+    indent: u8,
     text: String,
     runs: Vec<markdocs_core::model::Run>,
     /// 行内链接（源字节区间 + 目标）
@@ -1488,7 +1490,7 @@ struct DocElement {
 struct PrepaintState {
     /// (行顶 y, 版心内 x 偏移, 已 shape 的一段, 块类型)
     lines: Vec<(f32, f32, ShapedLine, BlockKind)>,
-    markers: Vec<(f32, ShapedLine)>,
+    markers: Vec<(f32, ShapedLine, f32)>,
     bgs: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
@@ -1691,6 +1693,7 @@ impl Element for DocElement {
                     idx,
                     top: block_top,
                     kind: block.kind,
+                    indent: block.indent,
                     text: block.text,
                     runs: block.runs,
                     links: block.links,
@@ -1745,7 +1748,7 @@ impl Element for DocElement {
             images.push((dx, top, w, h, data));
         }
         let mut lines = Vec::new();
-        let mut markers: Vec<(f32, ShapedLine)> = Vec::new();
+        let mut markers: Vec<(f32, ShapedLine, f32)> = Vec::new();
         let mut bgs: Vec<PaintQuad> = Vec::new();
         let mut caret_quad = None;
         let mut caret_bounds = None;
@@ -2351,6 +2354,8 @@ impl Element for DocElement {
                 }
 
                 if li == 0 && !is_code {
+                    // 整块相对版心再右移「嵌套层数 × NEST_STEP」，和正文同一个位移
+                    let nest = br.indent as f32 * markdocs_core::layout::NEST_STEP;
                     if let Some(m) = marker_text(br.kind) {
                         let run = TextRun {
                             len: m.len(),
@@ -2363,12 +2368,12 @@ impl Element for DocElement {
                         let sm = window
                             .text_system()
                             .shape_line(SharedString::from(m), font_px, &[run], None);
-                        markers.push((line_top, sm));
+                        markers.push((line_top, sm, nest));
                     }
                     // 任务列表：勾选框画在列表符号那一列，方形 + 已完成时打勾
                     if let BlockKind::Task(done) = br.kind {
                         let size_px = px(CHECK_SIZE);
-                        let left = content_x - px(fs() * 1.6);
+                        let left = content_x - px(fs() * 1.6) + px(nest);
                         let top = bounds.top() + px(line_top) + px((br.lh - CHECK_SIZE) * 0.5);
                         let rect = Bounds::new(point(left, top), size(size_px, size_px));
                         check_quads.push(if done {
@@ -2535,10 +2540,10 @@ impl Element for DocElement {
             );
         }
 
-        for (top, marker) in prepaint.markers.drain(..) {
+        for (top, marker, nest) in prepaint.markers.drain(..) {
             let lh = px(fs() * LINE_RATIO);
             let _ = marker.paint(
-                point(content_x - px(fs() * 1.5), bounds.top() + px(top)),
+                point(content_x - px(fs() * 1.5) + px(nest), bounds.top() + px(top)),
                 lh,
                 TextAlign::Left,
                 None,
@@ -3630,7 +3635,9 @@ fn build_editor(
         } else {
             None
         };
-        b.source = Some(raw);
+        b.source = Some(raw.clone());
+        // 嵌套层数：和 core 的 `from_markdown` 保持一致，漏了它界面就平级
+        b.indent = inline::indent_level(&raw);
         // 行内图片：读文件头拿尺寸，排版才能留出正确的高度
         if !inl.images.is_empty() {
             b.images = inl
@@ -3906,6 +3913,13 @@ fn main() {
                                 editor.set_caret(b, at);
                             }
                         }
+                    }
+                }
+                // 调试入口：MARKDOCS_SCROLL="像素" 直接滚一段。滚轮/滚动条都
+                // 抢不到前台，要截「第二屏、第三屏」只能这样取证。
+                if let Ok(spec) = std::env::var("MARKDOCS_SCROLL") {
+                    if let Ok(v) = spec.trim().parse::<f64>() {
+                        editor.scroll_by(v);
                     }
                 }
                 let view = cx.new(|cx| MarkDocs {
@@ -4241,6 +4255,7 @@ mod tests {
             idx: 0,
             top: 0.0,
             kind: BlockKind::Paragraph,
+            indent: 0,
             text: text.to_string(),
             runs: vec![markdocs_core::model::Run {
                 len: text.len(),
@@ -4305,6 +4320,7 @@ mod tests {
             idx: 0,
             top: 0.0,
             kind: BlockKind::Paragraph,
+            indent: 0,
             text: text.to_string(),
             runs: vec![markdocs_core::model::Run {
                 len: text.len(),
