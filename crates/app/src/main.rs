@@ -473,6 +473,14 @@ impl MarkDocs {
             cx.notify();
             return;
         }
+        // 菜单下拉 / 导出面板 / 关于：Esc 先收最上层的浮层，别顺手把查找也关了
+        if self.open_menu.is_some() || self.export_panel_open || self.about_open {
+            self.open_menu = None;
+            self.export_panel_open = false;
+            self.about_open = false;
+            cx.notify();
+            return;
+        }
         // 大纲过滤输入态：Esc 退出输入、保留过滤词；再按一次清空
         if self.outline_filter_on {
             self.outline_filter_on = false;
