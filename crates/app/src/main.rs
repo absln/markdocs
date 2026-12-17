@@ -4752,12 +4752,14 @@ impl Render for MarkDocs {
             })
             // 关于：版本号 + 常用快捷键一览，点空白或「关闭」收起
             .child(if self.about_open && !self.pending_close {
-                let shortcuts: [(&str, &str); 14] = [
+                let shortcuts: [(&str, &str); 16] = [
                     ("保存", "Ctrl+S"),
                     ("另存为", "Ctrl+Shift+S"),
+                    ("重命名（含改引用）", "Ctrl+Shift+M"),
                     ("查找", "Ctrl+F"),
                     ("查找替换", "Ctrl+H"),
                     ("快速打开", "Ctrl+P"),
+                    ("反向链接", "Ctrl+Shift+I"),
                     ("切换标签", "Ctrl+Tab"),
                     ("新建 / 关闭标签", "Ctrl+N / Ctrl+W"),
                     ("项目导航", "Ctrl+Shift+N"),
