@@ -416,6 +416,12 @@ impl MarkDocs {
     }
 
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        // 输入法组合中按 Esc：先只取消这一串拼音（不能顺手把查找面板也关了）
+        if self.editor.composition.is_some() {
+            self.editor.composition = None;
+            cx.notify();
+            return;
+        }
         self.search_open = false;
         self.search_hits.clear();
         self.search_cur = 0;
@@ -1444,6 +1450,9 @@ struct BlockRef {
     lines: Vec<LineRef>,
     /// 光标块要显示的语法标记（源字节位置 → 标记文本），其他块为空
     ghost: Vec<(usize, String)>,
+    /// 输入法还在组合中的串（源字节位置 → 拼音/候选字）。
+    /// 它不在文档里，但要占宽度、要画出来，否则拼音会压在后面的文字上。
+    ime: Option<(usize, String)>,
     lh: f32,
     /// 块顶到首行的头部高度（代码块的语言条，其他块为 0）
     header: f32,
@@ -1572,7 +1581,7 @@ impl Element for DocElement {
                 let lh = fs() * LINE_RATIO * Metrics::scale_for(block.kind);
                 // 光标所在块要把 `**` `## ` 之类标记算进排版，才能和屏幕完全对上
                 let mut ghost = if idx == active {
-                    v.editor.active_ghost()
+                    v.editor.caret_ghost()
                 } else {
                     Vec::new()
                 };
@@ -1589,13 +1598,32 @@ impl Element for DocElement {
                         }
                     }
                 }
+                // 组合中的拼音也算进排版宽度：不这么做，拼音会直接压在后面的文字上。
+                // 它只加宽度（layout_ghost），显示串里另有一段带下划线的真字符。
+                let ime = if idx == active {
+                    v.editor
+                        .composition
+                        .as_ref()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| (v.editor.caret.byte, s.clone()))
+                } else {
+                    None
+                };
+                let layout_ghost = if let Some((at, s)) = &ime {
+                    let mut g = ghost.clone();
+                    g.push((*at, s.clone()));
+                    g.sort_by_key(|(p, _)| *p);
+                    g
+                } else {
+                    ghost.clone()
+                };
                 let layout = if idx == active {
                     // 光标在公式块里：按源码排版（`render_math = false`），
                     // 否则画出来的是公式、没有字可动
                     Arc::new(markdocs_core::layout::layout_block_ex(
                         &block,
                         v.editor.layout.metrics(),
-                        &ghost,
+                        &layout_ghost,
                         false,
                     ))
                 } else {
@@ -1666,6 +1694,7 @@ impl Element for DocElement {
                     footnotes: block.footnotes.clone(),
                     lines,
                     ghost,
+                    ime,
                     lh,
                     header: layout.header,
                     folded: matches!(block.kind, BlockKind::CodeFence(_)) && layout.lines.is_empty(),
@@ -2303,6 +2332,8 @@ impl Element for DocElement {
                             }
                         }
                         let cx = cx.unwrap_or(0.0);
+                        // 组合串已经作为显示串的一段参与排版（`ime` seg），
+                        // 这里的光标位置天然就在拼音末尾，不用再手动偏移
                         let b = Bounds::new(
                             point(content_x + px(cx), bounds.top() + px(line_top)),
                             size(px(2.0), px(caret_h)),
@@ -2554,8 +2585,14 @@ fn build_runs(
         } else {
             FontStyle::Normal
         };
-        // 幽灵标记用灰字，和正文区分开
-        let c = if seg.ghost { rgb(th().ghost).into() } else { color };
+        // 幽灵标记用灰字，和正文区分开；组合串用强调色 + 下划线表示「还没上屏」
+        let c: gpui::Hsla = if seg.ime {
+            rgb(th().accent).into()
+        } else if seg.ghost {
+            rgb(th().ghost).into()
+        } else {
+            color
+        };
         // 一个样式段可能横跨链接边界，按链接再切一刀
         let mut p = s;
         while p < e {
@@ -2592,7 +2629,7 @@ fn build_runs(
                 } else {
                     None
                 },
-                underline: if seg.style.code || link.is_some() {
+                underline: if seg.style.code || link.is_some() || seg.ime {
                     Some(UnderlineStyle {
                         color: Some(lc),
                         thickness: px(1.0),
@@ -2714,6 +2751,8 @@ struct Seg {
     end: usize,
     style: MdStyle,
     ghost: bool,
+    /// 输入法组合串：画正文色 + 强调色下划线（「还没上屏」的视觉约定）
+    ime: bool,
 }
 
 impl BlockDisplay {
@@ -2732,7 +2771,7 @@ impl BlockDisplay {
 
 fn push_seg(segs: &mut Vec<Seg>, start: usize, end: usize, style: MdStyle, ghost: bool) {
     if let Some(last) = segs.last_mut() {
-        if last.end == start && last.style == style && last.ghost == ghost {
+        if last.end == start && last.style == style && last.ghost == ghost && !last.ime {
             last.end = end;
             return;
         }
@@ -2742,6 +2781,7 @@ fn push_seg(segs: &mut Vec<Seg>, start: usize, end: usize, style: MdStyle, ghost
         end,
         style,
         ghost,
+        ime: false,
     });
 }
 
@@ -2752,15 +2792,31 @@ fn build_display(br: &BlockRef) -> BlockDisplay {
     let mut before = vec![0usize; n + 1];
     let mut after = vec![0usize; n + 1];
     let mut gi = 0usize;
+    let mut ime_done = false;
     let mut off = 0usize;
     loop {
         before[off] = out.len();
-        while gi < br.ghost.len() && br.ghost[gi].0 == off {
+        while gi < br.ghost.len() && br.ghost[gi].0 <= off {
             let start = out.len();
             out.push_str(&br.ghost[gi].1);
             let end = out.len();
             push_seg(&mut segs, start, end, MdStyle::PLAIN, true);
             gi += 1;
+        }
+        // 组合串紧跟在幽灵标记后面（`**粗体**|拼音` 这种顺序才和光标对得上）
+        if let Some((at, s)) = &br.ime {
+            if !ime_done && *at <= off {
+                let start = out.len();
+                out.push_str(s);
+                segs.push(Seg {
+                    start,
+                    end: out.len(),
+                    style: MdStyle::PLAIN,
+                    ghost: false,
+                    ime: true,
+                });
+                ime_done = true;
+            }
         }
         after[off] = out.len();
         if off >= n {
@@ -2929,7 +2985,10 @@ impl EntityInputHandler for MarkDocs {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        self.last_caret
+        // 候选窗贴着光标左沿（宽度只给 2px），别让它按整行盒子居中跑到一边去
+        self.last_caret.map(|b| {
+            Bounds::new(b.origin, size(px(2.0), b.size.height))
+        })
     }
 
     fn character_index_for_point(
@@ -3905,6 +3964,22 @@ fn main() {
                         }
                     });
                 }
+                // 调试入口：MARKDOCS_IME="zhong" 启动即进入输入法组合态。
+                // 本机没法真的敲拼音（物理按键进不来、也调不动系统输入法），
+                // 组合态长什么样只能靠这个入口截图。
+                if let Ok(spec) = std::env::var("MARKDOCS_IME") {
+                    if !spec.is_empty() {
+                        view.update(cx, |v, cx| {
+                            v.editor.compose(&spec);
+                            cx.notify();
+                        });
+                    }
+                }
+                // 调试入口：MARKDOCS_ESC=1 启动后按一次 Esc。
+                // 抢不到前台就没法真按键，组合态的「Esc 只取消拼音」只能这样验。
+                if std::env::var("MARKDOCS_ESC").map(|v| v == "1").unwrap_or(false) {
+                    view.update(cx, |v, cx| v.escape(&Escape, window, cx));
+                }
                 // 调试入口：MARKDOCS_ZOOM="+3" / "-2" / "0" 启动后就走一遍缩放动作
                 // （Ctrl+= 这类键位在本机抢不到前台，只能这样验「改字号后真的重排了」）
                 if let Ok(spec) = std::env::var("MARKDOCS_ZOOM") {
@@ -4155,6 +4230,7 @@ mod tests {
             footnotes: Vec::new(),
             lines: Vec::new(),
             ghost: Vec::new(),
+            ime: None,
             lh: 29.75,
             header: 0.0,
             folded: false,
@@ -4193,6 +4269,59 @@ mod tests {
         }
         assert_eq!(linked, vec![3..9], "链接区间要自成一段");
         assert_eq!(acc, disp.text.len(), "run 长度必须铺满整行");
+    }
+
+    /// 输入法组合串要真的进显示串（才能占宽度、把后文推开），
+    /// 而且排在幽灵标记之后、光标之前。
+    #[test]
+    fn ime_text_joins_the_display_string() {
+        let text = "ab";
+        let br = BlockRef {
+            idx: 0,
+            top: 0.0,
+            kind: BlockKind::Paragraph,
+            text: text.to_string(),
+            runs: vec![markdocs_core::model::Run {
+                len: text.len(),
+                style: markdocs_core::model::Style::PLAIN,
+            }],
+            links: Vec::new(),
+            footnotes: Vec::new(),
+            lines: Vec::new(),
+            ghost: vec![(1, "**".to_string())],
+            ime: Some((1, "zh".to_string())),
+            lh: 29.75,
+            header: 0.0,
+            folded: false,
+            fence_info: None,
+            math: None,
+            diagram: None,
+            table: None,
+        };
+        let disp = build_display(&br);
+        assert_eq!(disp.text, "a**zhb", "顺序应是 标记 → 拼音 → 后文");
+        assert_eq!(disp.caret_index(1), 5, "光标要落在拼音末尾，不是标记后面");
+        let seg = disp.segs.iter().find(|s| s.ime).expect("组合串要自成一段");
+        assert_eq!(&disp.text[seg.start..seg.end], "zh");
+        assert!(!seg.ghost, "组合串不是幽灵标记：它要用正文色 + 下划线");
+
+        // 再渲染一遍 run：组合串那段必须带下划线且是强调色
+        let font = font("Microsoft YaHei");
+        let runs = build_runs(
+            &disp,
+            0..disp.text.len(),
+            &font,
+            rgb(th().text).into(),
+            px(17.0),
+            &[],
+            false,
+        );
+        let ime_run = runs
+            .iter()
+            .find(|r| r.underline.is_some() && !r.font.weight.eq(&FontWeight::BOLD))
+            .expect("组合串要有下划线");
+        assert_eq!(ime_run.len, 2);
+        assert_eq!(ime_run.color, rgb(th().accent).into());
     }
 }
 

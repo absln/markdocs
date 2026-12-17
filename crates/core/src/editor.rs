@@ -113,6 +113,16 @@ impl Editor {
         }
     }
 
+    /// 光标块的标记，**不管有没有输入法组合串**。
+    /// 组合期间排版还得按"标记占位"算，否则上屏那一刻标记重新出现、
+    /// 整行文字横向跳一下；拼音本身不在文档里，不会参与语法解析。
+    pub fn caret_ghost(&self) -> Vec<(usize, String)> {
+        match self.doc.blocks.get(self.caret.block) {
+            Some(b) => inline::ghost_markers(b),
+            None => Vec::new(),
+        }
+    }
+
     /// 光标所在块带幽灵标记时的排版（只算一块，不进缓存）
     pub fn active_layout(&self) -> Option<ParaLayout> {
         let b = self.doc.blocks.get(self.caret.block)?;
@@ -923,6 +933,41 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::model::Lang;
+
+    /// 输入法组合中（拼音还没上屏）：拼音不进文档，但标记照旧占位，
+    /// 这样上屏那一刻排版不会横向跳。
+    #[test]
+    fn composing_keeps_ghost_but_does_not_touch_text() {
+        let mut e = Editor::from_markdown("**粗** 尾\n");
+        e.set_caret(0, 3);
+        let before = e.doc.blocks[0].text.clone();
+        e.compose("zhong");
+        assert_eq!(e.doc.blocks[0].text, before, "组合串不该写进文档");
+        assert_eq!(e.composition.as_deref(), Some("zhong"));
+        assert!(
+            e.active_ghost().is_empty(),
+            "旧接口在组合期间不给标记"
+        );
+        assert!(
+            !e.caret_ghost().is_empty(),
+            "排版用的标记得留着，否则上屏瞬间整行会跳"
+        );
+        // 清空 = 取消组合
+        e.compose("");
+        assert!(e.composition.is_none());
+    }
+
+    /// 上屏：组合串插到光标处并清掉组合态。
+    #[test]
+    fn commit_composition_inserts_text_at_caret() {
+        let mut e = Editor::from_markdown("ab\n");
+        e.set_caret(0, 1);
+        e.compose("中");
+        e.commit_composition();
+        assert_eq!(e.doc.blocks[0].text, "a中b");
+        assert!(e.composition.is_none(), "上屏后不该还留着组合态");
+        assert_eq!(e.caret, Caret { block: 0, byte: 4 }, "光标应停在插入的字后面");
+    }
 
     #[test]
     fn typing_a_word_is_one_undo_step() {

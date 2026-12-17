@@ -23,8 +23,9 @@
 | 字号可调 + 主题/字号持久化 | `core/layout.rs`、`app/main.rs` | 单测（缓存重建 + ui.txt 往返）+ `markdocs-font.png` |
 | 代码块语言标签条 + 折叠 | `core/model.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 5 项单测 + `markdocs-code-fold.png`、`markdocs-code-lang.png` |
 | 行间公式（自研盒模型） | `core/math.rs`、`core/inline.rs`、`core/layout.rs`、`core/export.rs`、`app/main.rs` | 9 项单测 + `markdocs-math.png`、`markdocs-math-dark.png` |
-| Mermaid 流程图（自研分层布局） | `core/mermaid.rs`、`core/layout.rs`、`app/main.rs` | 10 项单测 + `markdocs-mermaid.png`、`markdocs-mermaid-lr.png`、`markdocs-mermaid-dark.png` || 打开 Word / PDF / HTML（转 Markdown） | `core/import.rs`、`app/main.rs` | 8 项单测 + `markdocs-import-docx.png`、`markdocs-import-html.png`、`markdocs-import-pdf.png` |
+| Mermaid 流程图（自研分层布局） | `core/mermaid.rs`、`core/layout.rs`、`app/main.rs` | 10 项单测 + `markdocs-mermaid.png`、`markdocs-mermaid-lr.png`、`markdocs-mermaid-dark.png` |
 | 打开 Word / PDF / HTML（转 Markdown） | `core/import.rs`、`app/main.rs` | 8 项单测 + `markdocs-import-docx.png`、`markdocs-import-html.png`、`markdocs-import-pdf.png` |
+| 中文输入法组合态（拼音占位、下划线、Esc 取消） | `core/editor.rs`、`app/main.rs` | 2 项单测 + `markdocs-ime.png`、`markdocs-ime-esc.png` |
 
 按「用户每天都会用到」→「偶尔用到」排序。每项都写清落点，避免又变成纸上分析。
 
@@ -37,7 +38,8 @@
 2. ~~**列表与引用的编辑语义**~~ ✅ 回车延续 `- ` / `1. `（编号 +1）/ `> `，空条目回车退出成段落；标题回车后接段落；代码块里回车只插换行。
 3. ~~**撤销粒度收敛**~~ ✅ `last_edit` + 600ms 时间窗 + 位置相接；插入按落点、退格按起点对齐。回车/切块立即断开。
 4. ~~**智能 Home / End**~~ ✅ 先折行两端，再按一次到段落两端。
-5. **中文 IME 收尾**（未做）：候选窗跟随、组合态不参与语法显形、`Esc` 取消组合。
+5. ~~**中文 IME 收尾**~~ ✅ 组合串存 `Editor.composition`，不进文档、不进撤销、不写盘；显示上它是 `BlockRef.ime` + `Seg.ime` 的**真排版片段**（后文被推开，而不是叠在字上），正文色 + 强调色下划线、光标贴串尾；`caret_ghost()` 在组合期间照旧给标记占位，上屏瞬间整行不跳；`Esc` 只取消拼音、不关查找；`bounds_for_range` 改成光标左沿 2px（候选窗跟随）。
+   未做：组合串不参与折行（超长拼音会向右溢出）、候选窗位置有一帧延迟（用上一帧 prepaint 的光标矩形）。
 
 ### P1 · 结构类语法（约 12–15 人日）
 

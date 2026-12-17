@@ -87,10 +87,11 @@ cargo run -p markdocs-app                        # 不带文件：有历史记�
 cargo test -p markdocs-core
 cargo run --release --example bench -p markdocs-core
 
-# 五个验证用的小工具
+# 六个验证用的小工具
 cargo run -p markdocs-core --example roundtrip -- README.md   # 改一块再写回，看哪些行变了
 cargo run -p markdocs-core --example lines -- "一段文字" 604    # 看这段在给定宽度下怎么断行
 cargo run -p markdocs-core --example pieces -- demo-inline.md 2 # 看某块每行的片段（文本/图片）和 x 偏移
+cargo run -p markdocs-core --example blocks -- demo-ime.md      # 打出每一块的序号（MARKDOCS_CARET 该填几）
 cargo run -p markdocs-core --example mathdump                  # 把公式排版的每个字形/横线坐标打出来
 cargo run -p markdocs-core --example diagram -- demo-mermaid.md # 把流程图的节点/边/标签坐标打出来
 ```
@@ -113,6 +114,8 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 `MARKDOCS_EXPORT=<路径>` 启动就按 `Ctrl+Shift+E` 那条路导出一份 HTML（另存为对话框没法自动确认，所以绕开 prompt 直接写盘）。
 
 `MARKDOCS_FONT=21` 指定启动字号、`MARKDOCS_ZOOM="+4"` 启动后走一遍缩放动作（`Ctrl+=` 在本机抢不到前台）、`MARKDOCS_UI_FILE=<路径>` 把主题/字号那份状态指到别处（单测就靠它不碰用户真实的那份）。
+
+`MARKDOCS_IME="zhong"` 启动即进入输入法组合态（拼音还没上屏），`MARKDOCS_ESC=1` 启动后按一次 Esc。本机既敲不进真拼音、也调不动系统输入法，这两个钩子是组合态唯一的取证手段。
 
 多标签的三个人工入口也都留了调试钩子（点标签栏、按 Ctrl+W 需要真实鼠标键盘，合成事件在本机打不到 GPUI 窗口）：`MARKDOCS_TABS="a.md,b.md"` 额外开成标签、`MARKDOCS_ACTIVE=0` 启动后切到第 N 个、`MARKDOCS_CLOSE=1` 启动后关掉当前标签。
 
@@ -202,6 +205,11 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 断行规则：中文可以在任意字间断，只有切在拉丁单词中间时才回退到上一个空格。空块只占一个空行，读进来再写出去不会把空行翻倍。
 - **查找**：`Ctrl+F` 打开后，所有文本输入都改喂查询串（`EntityInputHandler::replace_text_in_range` 里先判 `search_open`），不碰文档，所以搜索框不需要第二个焦点，也不会把输入法状态搅乱。命中区间由核心 `Editor::find_all` 给出（大小写不敏感，按块跳过图片与分隔线），绘制复用选区的 quad 循环：淡黄是全部命中，橙色是当前命中，状态栏报 `命中 3/12`，`Enter` 跳下一个、`Esc` 关闭。
   多字节文本要小心：定位时若只按字节往后挪，第二次命中会切在汉字中间直接 panic（`find_all_handles_multibyte_repeats` 就是为此加的回归测试）。
+- **中文输入法（组合态）**：拼音还在候选窗里的时候，它**不在文档里**——`Editor.composition: Option<String>` 单独存着，只有上屏（`commit_composition` / `replace_text_in_range`）才把字插进文本。所以拼音不参与语法解析（不会被认成 `**`、`#` 的一部分）、不进撤销栈、不会被 `markdown()` 写进文件。
+  显示上它是一条**真的排版片段**：`BlockRef.ime` 记「插在哪个字节」，`build_display` 把它拼进显示串并标成 `Seg.ime`，排版按它的宽度算，于是后面的文字会被推开——早期版本只在光标处叠加画、不占宽度，拼音直接压在后文上（`demo-ime.md` 那张截图就是这个场景）。
+  文字用正文色 + 强调色下划线（系统输入法约定的「未上屏」），光标贴在串尾。幽灵标记照旧占位：`caret_ghost()` 不看组合态（旧的 `active_ghost()` 会关掉），否则上屏那一刻 `**` 重新出现、整行横向跳一下。
+  `Esc` 在组合中只取消这串拼音（`escape()` 最前面先判），不会顺手把查找面板也关了；候选窗定位走 `bounds_for_range`，返回光标左沿一条 2px 竖线而不是整行盒子，否则候选窗会按行盒居中飘到一边。
+
 - **列表语义**：回车在列表里延续当前级别（`Ordered(n)` 自动变 `n+1`），空条目再回车降级成普通段落（退出列表）；标题回车后新块是段落；代码块里回车只插一个换行、不再把围栏拆成两半。
 - **缩进与智能 Home/End**：`Tab` 在光标处插 4 个空格、`Shift+Tab` 吃掉块首最多 4 个空格，两者都走文本编辑路径（撤销、序列化天然一致）；`Home`/`End` 先到当前折行的两端，再按一次才到段首/段尾。
 - **撤销按"一次连续输入"合并**：`last_edit` 记住上一次落点与时间，同块、位置相接、间隔小于 600ms 的连续输入共用一份 `before` 快照，所以连打一个词、连按一串退格都只算一步；插入按落点、退格按起点对齐（退格后光标停在起点，用终点会对不上）。
@@ -256,6 +264,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 只支持 `**` `*` `` ` `` `~~` 四种行内样式；链接支持行内式、引用式与裸地址，但**不支持**「同一段落里的多行标题式定义」（`[a]: url "标题"` 的标题部分被忽略）、也不支持把裸地址识别成 mailto / www 开头。
 - 任务列表的点击只在本机验证到「几何命中 + 状态翻转 + 渲染」这三段：合成鼠标事件在这台机器上打不到 GPUI 窗口（`SetCursorPos` 与 `GetWindowRect` 的坐标虚拟化不一致），所以鼠标那段靠 `MARKDOCS_TOGGLE` 钩子截图、命中逻辑靠 `task_box_at` 单测覆盖。
 - 图片只支持本地文件（相对路径按文档所在目录解析），网络图、GIF 动画、SVG 都不处理；不能拖拽缩放，alt 不会保存（编辑后再序列化会变成 `![](url)`）。行内图片的行高规则是固定阈值（1.6 倍行高），不做 baseline 的精确对齐——图片底边贴行底，而不是严格的字母基线。
+- 输入法组合串只加宽度、不参与折行：拼音长到超过版心时会向右溢出（正常拼音很短，没为此再拆一层断行逻辑）；候选窗位置用的是上一帧 `prepaint` 记下的光标矩形，所以窗口刚滚动完、还没重绘的那一瞬间会偏一帧。
 - 导入只做「结构保真」：docx 不读 `w:styles.xml` 的样式继承（默认字体/字号）、不转页眉页脚/批注/文本框/OMML 公式/脚注，中文编号（`一、`/`（1）`）一律写成 `1. 2.`，表格单元格里不做行内样式；PDF 只有文本层，标题一律 `##`、表格拍平成一行行文字、粗斜体丢失；HTML 不跑 CSS（`display:none` 的内容也会被转出来，`<span style>` 里的粗斜体认不出来）。
 - 代码块着色是词法级：多行字符串、宏、泛型嵌套这类上下文相关的东西不保证正确。
 - 公式只认上面列的 LaTeX 子集：不支持行内 `$…$`（会被当普通文本）、`\begin{aligned}` 之类的环境、`\hat{}`/`\bar{}`/`\vec{}` 重音，`\left(`/`\right)` 也不会自动长高（只当普通括号）；导出 HTML 时公式写成 `<div class="math">\[…\]</div>`，需要在页面里自己挂 MathJax/KaTeX 才会渲染。
