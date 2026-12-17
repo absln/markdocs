@@ -68,7 +68,8 @@ shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知
 | 点代码块左上语言名 | 换语言（17 种，`json`/`sql` 这类也记得住） |
 | 点代码块头部 | 折叠 / 展开（折叠后显示`语言 · N 行`） |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 字号变大 / 变小 / 回到 17px |
-| `Ctrl+Shift+R` | 最近打开列表（点一行直接打开） |
+| `Ctrl+F` | 查找（输入即定位，`Enter` 下一个，`Esc` 关闭） |
+| `Ctrl+H` | 替换：`Tab` 在「查找」「替换为」之间切换，`Enter` 替换当前，`Ctrl+Enter` 全部替换（整篇一条撤销） |
 | `Ctrl+P` | 快速打开：整个项目的 `.md` 建索引，输入文件名/标题/正文即时筛，`↑↓` 选、`Enter` 打开 |
 | 点右下角「反馈」 | 用默认邮件客户端写一封反馈信（不上报任何数据） |
 | `Ctrl+Shift+E` | 导出 HTML（存到当前文档同名 .html） |
@@ -124,7 +125,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 
 另一个调试入口 `MARKDOCS_DIRTY=1` 让文档一启动就带脏标记，用来验证关窗确认层（正常路径要真敲键盘才会变脏）。
 
-`MARKDOCS_FIND="加粗"` 让查找面板一启动就是打开状态并停在第 1 个命中，用来截图取证（合成按键抢不到前台，触发不了 `Ctrl+F`）。`MARKDOCS_PALETTE="索引"` 同理：启动即打开 `Ctrl+P` 面板并预置过滤词。
+`MARKDOCS_FIND="加粗"` 让查找面板一启动就是打开状态并停在第 1 个命中，用来截图取证（合成按键抢不到前台，触发不了 `Ctrl+F`）。`MARKDOCS_PALETTE="索引"` 同理：启动即打开 `Ctrl+P` 面板并预置过滤词。`MARKDOCS_REPLACE="查找串|替换串"` 启动即打开替换面板。
 
 `MARKDOCS_TOGGLE="2,4"` 启动即翻转这几块任务项的勾选状态，用来给勾选框渲染截图；它顺手把 `saved_rev` 对齐，所以截图里不会出现脏标记。
 
@@ -255,6 +256,10 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
   - 打分：标题命中 40、文件名 20、小标题 15、正文 5、frontmatter 字段 3；正文命中给一行片段。
   - **实测（`cargo run --example indexbench`，1000 篇 / 每篇 ~2000 字 / 合计 4.9 MB）**：读盘 39.8 ms、解析 54.3 ms、建倒排 176.9 ms、合计 271 ms，单次查询 3.3 ms。结论：**不落盘**，首次按 `Ctrl+P` 建一次即可；启动时不扫盘，所以不影响冷启动。
 - **图片按项目根兜底**：源文件只写 `![](logo.png)` 而图在 `assets/` 里时，先在文档目录找，找不到再用项目根递归找同名文件（`core::project::resolve_image`）。
+- **替换（`Ctrl+H`）**：替换面板是查找面板的超集，共用一套命中列表（`Editor::find_all`，大小写不敏感）。
+  - 单处替换走 `Editor::replace_range(block, start, end, with)`：只动这一块，文本、`runs` 样式片段、图片/公式/链接的字节位置一起维护，压一条文本撤销。
+  - 全部替换走 `Editor::replace_all`：自后向前改（同一块多个命中不会让前面的偏移失效），**整篇只压一条 Structure 撤销**，`Ctrl+Z` 一次退回。
+  - 替换串可以为空（等于删除命中）。
 - **查找**：`Ctrl+F` 打开后，所有文本输入都改喂查询串（`EntityInputHandler::replace_text_in_range` 里先判 `search_open`），不碰文档，所以搜索框不需要第二个焦点，也不会把输入法状态搅乱。命中区间由核心 `Editor::find_all` 给出（大小写不敏感，按块跳过图片与分隔线），绘制复用选区的 quad 循环：淡黄是全部命中，橙色是当前命中，状态栏报 `命中 3/12`，`Enter` 跳下一个、`Esc` 关闭。
   多字节文本要小心：定位时若只按字节往后挪，第二次命中会切在汉字中间直接 panic（`find_all_handles_multibyte_repeats` 就是为此加的回归测试）。
 - **中文输入法（组合态）**：拼音还在候选窗里的时候，它**不在文档里**——`Editor.composition: Option<String>` 单独存着，只有上屏（`commit_composition` / `replace_text_in_range`）才把字插进文本。所以拼音不参与语法解析（不会被认成 `**`、`#` 的一部分）、不进撤销栈、不会被 `markdown()` 写进文件。

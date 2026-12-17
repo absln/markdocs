@@ -80,6 +80,8 @@ actions!(
         OpenFile,
         SaveAs,
         Find,
+        Replace,
+        ReplaceAll,
         Escape,
         Indent,
         Outdent,
@@ -187,6 +189,12 @@ struct MarkDocs {
     search_hits: Vec<(usize, usize, usize)>,
     /// 当前停在命中列表的第几个
     search_cur: usize,
+    /// Ctrl+H 替换面板是否打开（复用查找的命中列表，多一个「替换为」输入）
+    replace_open: bool,
+    /// 「替换为」文本框的内容
+    replace_with: String,
+    /// 替换面板里焦点：0 = 查找串，1 = 替换串
+    replace_focus: u8,
     /// 任务列表勾选框的命中区域（窗口坐标 → 块序号），每帧 prepaint 时刷新
     task_boxes: Vec<(usize, Bounds<Pixels>)>,
     /// 代码块头部条（整条 = 折叠/展开）的命中区域
@@ -295,8 +303,12 @@ impl MarkDocs {
         }
         // 查找面板开着时，退格删的是查询串
         if self.search_open {
-            self.search_query.pop();
-            self.refind();
+            if self.replace_open && self.replace_focus == 1 {
+                self.replace_with.pop();
+            } else {
+                self.search_query.pop();
+                self.refind();
+            }
             cx.notify();
             return;
         }
@@ -324,7 +336,66 @@ impl MarkDocs {
 
     fn find(&mut self, _: &Find, _: &mut Window, cx: &mut Context<Self>) {
         self.search_open = true;
+        self.replace_open = false;
+        self.replace_focus = 0;
         self.refind();
+        cx.notify();
+    }
+
+    /// Ctrl+H：打开替换面板（查找面板的超集，共用命中列表）
+    fn replace(&mut self, _: &Replace, _: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = true;
+        self.replace_open = true;
+        self.replace_focus = 0;
+        self.refind();
+        cx.notify();
+    }
+
+    /// 替换当前命中，然后跳到下一个（替换后长度可能变化，重算命中列表）
+    fn replace_current(&mut self) {
+        let Some((block, start, end)) = self.search_hits.get(self.search_cur).copied() else {
+            return;
+        };
+        let with = self.replace_with.clone();
+        if self.editor.replace_range(block, start, end, &with) {
+            // 替换后偏移全变了：重算命中，光标停到「原位置之后的下一个」
+            let keep = self.search_cur;
+            self.search_query_unchanged_refind();
+            if !self.search_hits.is_empty() {
+                self.search_cur = keep.min(self.search_hits.len() - 1);
+                // 若刚替换的位置已不再是命中，往后找一个更靠后的命中
+                if let Some((b, s, _)) = self.search_hits.get(self.search_cur).copied() {
+                    if b < block || (b == block && s < start) {
+                        self.search_cur = (self.search_cur + 1) % self.search_hits.len();
+                    }
+                }
+                self.jump_to_hit();
+            }
+        }
+    }
+
+    /// 重算命中但不动光标（替换流程里自己决定停在哪）
+    fn search_query_unchanged_refind(&mut self) {
+        self.search_hits = if self.search_query.is_empty() {
+            Vec::new()
+        } else {
+            self.editor.find_all(&self.search_query)
+        };
+    }
+
+    /// Ctrl+Enter：全部替换（整篇一条撤销）
+    fn replace_all(&mut self, _: &ReplaceAll, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.replace_open || self.search_query.is_empty() {
+            return;
+        }
+        let n = self.editor.replace_all(&self.search_query, &self.replace_with.clone());
+        self.status = Some(if n == 0 {
+            format!("没有找到 “{}”", self.search_query)
+        } else {
+            format!("已替换 {n} 处（Ctrl+Z 可整体撤销）")
+        });
+        self.search_hits.clear();
+        self.search_cur = 0;
         cx.notify();
     }
 
@@ -359,10 +430,19 @@ impl MarkDocs {
         self.search_open = false;
         self.search_hits.clear();
         self.search_cur = 0;
+        self.replace_open = false;
+        self.replace_with.clear();
+        self.replace_focus = 0;
         cx.notify();
     }
 
     fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
+        // 替换面板开着时，Tab 在「查找」「替换为」两个框之间切换
+        if self.replace_open {
+            self.replace_focus = 1 - self.replace_focus;
+            cx.notify();
+            return;
+        }
         self.editor.indent();
         self.editor.reveal_caret();
         cx.notify();
@@ -481,6 +561,12 @@ impl MarkDocs {
                 self.palette.close();
                 cx.notify();
             }
+            return;
+        }
+        // 替换面板：焦点在「替换为」时回车 = 替换这一处并跳到下一个
+        if self.replace_open && self.replace_focus == 1 {
+            self.replace_current();
+            cx.notify();
             return;
         }
         // 查找面板开着时，回车 = 下一个命中
@@ -774,6 +860,10 @@ impl MarkDocs {
         self.search_open = false;
         self.search_hits.clear();
         self.search_query.clear();
+        // 换文档/换标签时替换面板一起收掉，别让「替换为」串到新文档上
+        self.replace_open = false;
+        self.replace_with.clear();
+        self.replace_focus = 0;
         self.last_caret = None;
         // 最近列表记录**来源文件**：点它等于再做一次导入，比记住还没生成的 .md 更有意义
         recent_touch(&mut self.recent, path);
@@ -910,6 +1000,10 @@ impl MarkDocs {
         self.search_open = false;
         self.search_hits.clear();
         self.search_query.clear();
+        // 换文档/换标签时替换面板一起收掉，别让「替换为」串到新文档上
+        self.replace_open = false;
+        self.replace_with.clear();
+        self.replace_focus = 0;
         self.last_caret = None;
         self.save_session();
     }
@@ -1039,6 +1133,10 @@ impl MarkDocs {
         self.search_open = false;
         self.search_hits.clear();
         self.search_query.clear();
+        // 换文档/换标签时替换面板一起收掉，别让「替换为」串到新文档上
+        self.replace_open = false;
+        self.replace_with.clear();
+        self.replace_focus = 0;
         self.status = None;
         self.last_caret = None;
         self.save_session();
@@ -1081,6 +1179,10 @@ impl MarkDocs {
         self.search_open = false;
         self.search_hits.clear();
         self.search_query.clear();
+        // 换文档/换标签时替换面板一起收掉，别让「替换为」串到新文档上
+        self.replace_open = false;
+        self.replace_with.clear();
+        self.replace_focus = 0;
         self.status = None;
         self.last_caret = None;
         self.save_session();
@@ -3257,8 +3359,12 @@ impl EntityInputHandler for MarkDocs {
         // 查找面板开着：所有文本输入都进查询串，不碰文档
         if self.search_open {
             if !new_text.contains('\n') {
-                self.search_query.push_str(new_text);
-                self.refind();
+                if self.replace_open && self.replace_focus == 1 {
+                    self.replace_with.push_str(new_text);
+                } else {
+                    self.search_query.push_str(new_text);
+                    self.refind();
+                }
             }
             cx.notify();
             return;
@@ -3378,6 +3484,31 @@ impl Render for MarkDocs {
             } else {
                 self.palette.status()
             }
+        } else if self.replace_open {
+            let n = self.search_hits.len();
+            let cursor = if self.replace_focus == 1 { "▏" } else { "" };
+            let find_mark = if self.replace_focus == 0 { "▏" } else { "" };
+            if n == 0 {
+                if self.search_query.is_empty() {
+                    format!(
+                        "替换 “{find_mark}” → “{}{cursor}” · 输入即找 · Tab 切换 · Esc 关闭",
+                        self.replace_with
+                    )
+                } else {
+                    format!(
+                        "替换 “{}{find_mark}” → “{}{cursor}” · 无命中 · Tab 切换 · Esc 关闭",
+                        self.search_query, self.replace_with
+                    )
+                }
+            } else {
+                format!(
+                    "替换 “{}{find_mark}” → “{}{cursor}” · 命中 {}/{} · Enter 替换 · Ctrl+Enter 全部 · Tab 切换",
+                    self.search_query,
+                    self.replace_with,
+                    self.search_cur + 1,
+                    n
+                )
+            }
         } else if self.search_open {
             let n = self.search_hits.len();
             if n == 0 {
@@ -3398,7 +3529,7 @@ impl Render for MarkDocs {
             let base = self.status.clone().unwrap_or_else(|| "Ctrl+S 保存".to_string());
             format!("{base} · {words} 字")
         };
-        let status_color = if self.search_open {
+        let status_color = if self.search_open || self.replace_open {
             rgb(th().accent)
         } else if self.is_dirty() {
             rgb(th().dirty)
@@ -3439,6 +3570,8 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::replace))
+            .on_action(cx.listener(Self::replace_all))
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::indent))
             .on_action(cx.listener(Self::outdent))
@@ -4275,6 +4408,8 @@ fn main() {
             KeyBinding::new("ctrl-shift-s", SaveAs, None),
             KeyBinding::new("ctrl-o", OpenFile, None),
             KeyBinding::new("ctrl-f", Find, None),
+            KeyBinding::new("ctrl-h", Replace, None),
+            KeyBinding::new("ctrl-enter", ReplaceAll, None),
             KeyBinding::new("escape", Escape, None),
             KeyBinding::new("tab", Indent, None),
             KeyBinding::new("shift-tab", Outdent, None),
@@ -4357,6 +4492,9 @@ fn main() {
                     search_query: String::new(),
                     search_hits: Vec::new(),
                     search_cur: 0,
+                    replace_open: false,
+                    replace_with: String::new(),
+                    replace_focus: 0,
                     task_boxes: Vec::new(),
                         fold_boxes: Vec::new(),
                         lang_boxes: Vec::new(),
@@ -4609,6 +4747,20 @@ fn main() {
                 }
                 // 调试入口：MARKDOCS_TOGGLE="2,4" 启动即翻转这些任务块的勾选状态，
                 // 用来给「勾选框渲染态」截图（合成鼠标事件在这台机器上打不到窗口）
+                // 调试入口：MARKDOCS_REPLACE="查找|替换" 启动即打开替换面板
+                // （截图取证用：合成按键在这台机器上抢不到前台）
+                if let Ok(spec) = std::env::var("MARKDOCS_REPLACE") {
+                    let (q, w) = spec.split_once('|').unwrap_or((spec.as_str(), ""));
+                    view.update(cx, |v, cx| {
+                        v.search_open = true;
+                        v.replace_open = true;
+                        v.replace_focus = 0;
+                        v.search_query = q.to_string();
+                        v.replace_with = w.to_string();
+                        v.refind();
+                        cx.notify();
+                    });
+                }
                 // 调试入口：MARKDOCS_PALETTE="词" 启动即打开快速打开面板（空串=只打开）
                 // 用于给 Ctrl+P 面板截图（物理按键注入在这台机器上抢不到前台）
                 if let Ok(q) = std::env::var("MARKDOCS_PALETTE") {
