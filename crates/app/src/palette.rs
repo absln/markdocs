@@ -17,6 +17,19 @@ const MAX_ENTRIES: usize = 20000;
 /// 递归深度上限
 const MAX_DEPTH: usize = 8;
 
+/// 双链在一个项目里的四种处境（渲染要用，所以每帧都会问，必须是 O(1) 查表）
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WikiState {
+    /// 还没建过索引：不判对错，按普通双链上色
+    Unknown,
+    /// 命中且唯一
+    Ok,
+    /// 项目里没有这个文件
+    Missing,
+    /// 有多个同名文件，指不明
+    Ambiguous,
+}
+
 /// 快速打开面板状态（挂在 `MarkDocs` 上的一个字段）
 #[derive(Default)]
 pub struct Palette {
@@ -27,6 +40,8 @@ pub struct Palette {
     index: Option<WorkspaceIndex>,
     /// 当前索引覆盖的项目根；文档换项目时用它判断要不要重建
     root: Option<PathBuf>,
+    /// 小写文件名（不含 .md）→ 出现次数：双链的着色要每帧查，不能走线性扫描
+    stems: std::collections::HashMap<String, usize>,
 }
 
 impl Palette {
@@ -46,10 +61,40 @@ impl Palette {
         let mut files: Vec<FileEntry> = Vec::new();
         let mut budget = MAX_ENTRIES;
         walk(root, 0, &mut files, &mut budget);
+        self.stems.clear();
+        for f in &files {
+            if let Some(stem) = f.path.file_stem() {
+                *self
+                    .stems
+                    .entry(stem.to_string_lossy().to_lowercase())
+                    .or_insert(0) += 1;
+            }
+        }
         self.index = Some(WorkspaceIndex::build(files));
         self.root = Some(root.to_path_buf());
         if self.open {
             self.refilter();
+        }
+    }
+
+    /// 索引建过没有（双链着色需要它判断「指得到吗」）
+    pub fn ready(&self) -> bool {
+        self.index.is_some()
+    }
+
+    /// 双链指得到指不到（O(1)，渲染每帧调用）
+    pub fn wiki_state(&self, name: &str) -> WikiState {
+        if self.index.is_none() {
+            return WikiState::Unknown;
+        }
+        let key = name
+            .trim()
+            .trim_end_matches(".md")
+            .to_lowercase();
+        match self.stems.get(&key) {
+            None | Some(0) => WikiState::Missing,
+            Some(1) => WikiState::Ok,
+            Some(_) => WikiState::Ambiguous,
         }
     }
 
@@ -276,6 +321,32 @@ mod tests {
         assert_eq!(p.cur, 0);
         p.close();
         assert!(!p.open && p.query.is_empty() && p.hits.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn wiki_state_tells_missing_ok_and_ambiguous() {
+        let d = tmpdir("wiki");
+        std::fs::write(d.join("01-旧桥.md"), "# 旧桥\n").unwrap();
+        std::fs::create_dir_all(d.join("a")).unwrap();
+        std::fs::create_dir_all(d.join("b")).unwrap();
+        // 同名文件放两处：双链指不明，必须报歧义而不是随便挑一个
+        std::fs::write(d.join("a/重复.md"), "# 甲\n").unwrap();
+        std::fs::write(d.join("b/重复.md"), "# 乙\n").unwrap();
+
+        let mut p = Palette::default();
+        assert_eq!(p.wiki_state("01-旧桥"), WikiState::Unknown, "没索引时不判对错");
+
+        p.rebuild(&d);
+        assert_eq!(p.wiki_state("01-旧桥"), WikiState::Ok);
+        assert_eq!(p.wiki_state("01-旧桥.md"), WikiState::Ok, "带后缀也认");
+        assert_eq!(p.wiki_state("重复"), WikiState::Ambiguous);
+        assert_eq!(p.wiki_state("不存在的笔记"), WikiState::Missing);
+
+        // 点进去：唯一命中给路径，歧义/缺失给原因
+        assert!(p.wiki_target("01-旧桥").unwrap().ends_with("01-旧桥.md"));
+        assert!(p.wiki_target("不存在的笔记").is_err());
+        assert!(p.wiki_target("重复").is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 

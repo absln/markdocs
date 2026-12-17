@@ -2243,6 +2243,20 @@ impl Element for DocElement {
         });
 
         let content_x = bounds.left() + plan_content_left(bounds, outline_open);
+        // 文里出现 `[[双链]]` 而项目索引还没建：就地建一次。双链要判断「指得到吗」
+        // 才能决定紫/红，不建就只能一律按普通双链画（断链看不出来）。
+        {
+            let has_wiki = plan.blocks.iter().any(|b| {
+                b.links
+                    .iter()
+                    .any(|l| matches!(l.kind, markdocs_core::model::LinkKind::Wiki))
+            });
+            if has_wiki && !view.read(cx).palette.ready() {
+                if let Some(p) = view.read(cx).path.clone() {
+                    view.update(cx, |v, _| v.palette.sync_doc(&p));
+                }
+            }
+        }
         // 图片解码在 prepaint 里做：这里能改 view，缓存也挂在 view 上。
         // 每帧只解 IMAGE_DECODE_PER_FRAME 张，剩下的排到后续帧：
         // 一屏十几张大图时先保证版面出来，再逐帧把图补上。
@@ -2798,15 +2812,25 @@ impl Element for DocElement {
             let disp = build_display(br);
             // 链接区间换算到显示坐标：两端都取 before（不含插在该位置的幽灵标记），
             // 这样 `[` 和 `](url)` 在光标块里显示成灰标记，不会被染成蓝色下划线
-            let link_spans: Vec<(usize, usize, bool)> = br
+let link_spans: Vec<(usize, usize, u8)> = br
                 .links
                 .iter()
                 .map(|l| {
                     let last = disp.before.len().saturating_sub(1);
+                    // 0 普通链接 / 1 双链（指得到）/ 2 双链断链（找不到或重名）
+                    let tag = if matches!(l.kind, markdocs_core::model::LinkKind::Wiki) {
+                        match view.read(cx).palette.wiki_state(&l.href) {
+                            crate::palette::WikiState::Missing
+                            | crate::palette::WikiState::Ambiguous => 2,
+                            _ => 1,
+                        }
+                    } else {
+                        0
+                    };
                     (
                         disp.before[l.start.min(last)],
                         disp.before[l.end.min(last)],
-                        matches!(l.kind, markdocs_core::model::LinkKind::Wiki),
+                        tag,
                     )
                 })
                 .chain(br.footnotes.iter().map(|(s, e, _)| {
@@ -2815,7 +2839,7 @@ impl Element for DocElement {
                     (
                         disp.before[(*s).min(last)],
                         disp.before[(*e).min(last)],
-                        false,
+                        0,
                     )
                 }))
                 .collect();
@@ -3287,8 +3311,8 @@ fn build_runs(
     base_font: &gpui::Font,
     color: gpui::Hsla,
     font_px: Pixels,
-    // 链接的显示区间（已由源区间换算过）；第三项为 true 表示是 `[[双链]]`
-    links: &[(usize, usize, bool)],
+// 链接的显示区间（已由源区间换算过）；第三项 0 普通链接 / 1 双链 / 2 双链断链
+    links: &[(usize, usize, u8)],
     // 标题块：整块按粗体排，行内 `**` 只是让它还是粗体
     heading: bool,
 ) -> Vec<TextRun> {
@@ -3341,9 +3365,10 @@ fn build_runs(
                 .unwrap_or(next_start)
                 .max(p + 1)
                 .min(e);
-            let lc: gpui::Hsla = match link {
-                // 双链用强调紫，和外部 URL 的蓝色区分开：点下去不是开浏览器，是切文件
-                Some((_, _, true)) => rgb(th().wiki_link).into(),
+let lc: gpui::Hsla = match link.map(|(_, _, t)| t) {
+                // 双链用强调紫，和外部 URL 的蓝区分开；断链标红，一眼看出要修
+                Some(1) => rgb(th().wiki_link).into(),
+                Some(2) => rgb(th().danger).into(),
                 Some(_) => rgb(th().accent).into(),
                 None => c,
             };
@@ -5917,16 +5942,12 @@ mod tests {
             table: None,
         };
         let disp = build_display(&br);
-        let spans: Vec<(usize, usize, bool)> = br
+let spans: Vec<(usize, usize, u8)> = br
             .links
             .iter()
             .map(|l| {
                 let last = disp.before.len().saturating_sub(1);
-                (
-                    disp.before[l.start.min(last)],
-                    disp.before[l.end.min(last)],
-                    false,
-                )
+                (disp.before[l.start.min(last)], disp.before[l.end.min(last)], 0)
             })
             .collect();
         let font = font("Microsoft YaHei");
