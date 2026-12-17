@@ -1,0 +1,7 @@
+# 构建产物
+/target
+
+# 截图脚本的临时输出（docs 里引用的截图是手动改名后的）
+/shot-*.png
+/run-err.txt
+/scratch.md

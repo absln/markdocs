@@ -1,0 +1,13 @@
+[package]
+name = "markdocs-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MarkDocs 的 GPUI 视图层"
+
+[dependencies]
+markdocs-core = { workspace = true }
+gpui = "0.3"
+gpui_platform = "0.3"
+# 和 gpui 用同一个 image 版本，Frame 类型才能互通
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }

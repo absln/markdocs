@@ -1,0 +1,723 @@
+//! 编辑会话：光标、选区、输入法、撤销栈，以及与布局缓存的联动。
+//!
+//! 一条铁律：**任何改动只触碰受影响的那几个块**，并立刻把这些块标脏、
+//! 让 [`LayoutCache`] 重排它们。不做全文重排 —— 这是延迟能不能压到亚毫秒的分水岭。
+
+use crate::inline;
+use crate::layout::{LayoutCache, Metrics, ParaLayout};
+use crate::model::{Block, BlockKind, Document, Style};
+use crate::offsets;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Caret {
+    pub block: usize,
+    pub byte: usize,
+}
+
+#[derive(Clone, Debug)]
+pub enum Undo {
+    Text {
+        idx: usize,
+        before: Block,
+        caret: Caret,
+    },
+    Structure {
+        start: usize,
+        before: Vec<Block>,
+        caret: Caret,
+    },
+}
+
+pub struct Editor {
+    pub doc: Document,
+    pub caret: Caret,
+    pub anchor: Option<Caret>,
+    pub layout: LayoutCache,
+    /// 输入法组合中的字符串（未上屏）
+    pub composition: Option<String>,
+    pub undo_stack: Vec<Undo>,
+    pub redo_stack: Vec<Undo>,
+    pub scroll: f64,
+    pub viewport_height: f64,
+    /// 每次文档内容变化就 +1。视图层拿它和「上次保存时的 revision」比对，
+    /// 判定有无未保存改动 —— 比每次按键都序列化全文比对要便宜几个数量级。
+    pub revision: u64,
+}
+
+impl Editor {
+    pub fn new(doc: Document, metrics: Metrics) -> Self {
+        let mut e = Editor {
+            doc,
+            caret: Caret::default(),
+            anchor: None,
+            layout: LayoutCache::new(metrics),
+            composition: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            scroll: 0.0,
+            viewport_height: 900.0,
+            revision: 0,
+        };
+        let n = e.doc.blocks.len();
+        e.layout.sync_len(n);
+        // 打开文档时做一次全量排版：高度表必须真实，否则 y_of 全是 0
+        for i in 0..n {
+            let b = e.doc.blocks[i].clone();
+            e.layout.relayout(i, &b);
+        }
+        e
+    }
+
+    pub fn from_markdown(src: &str) -> Self {
+        let mut doc = Document::default();
+        for (kind, inl, raw) in inline::parse_document(src) {
+            let id = doc.alloc_id();
+            let mut b = Block::new(id, kind, inl.text);
+            b.runs = inl.runs;
+            b.images = inl.images;
+            b.links = inl.links;
+            b.source = Some(raw);
+            doc.blocks.push(b);
+        }
+        if doc.blocks.is_empty() {
+            doc.push(BlockKind::Paragraph, "");
+        }
+        Self::new(doc, Metrics::default())
+    }
+
+    pub fn markdown(&self) -> String {
+        inline::serialize_document(&self.doc)
+    }
+
+    pub fn active_ghost(&self) -> Vec<(usize, String)> {
+        match self.doc.blocks.get(self.caret.block) {
+            Some(b) if self.composition.is_none() => inline::ghost_markers(b),
+            _ => Vec::new(),
+        }
+    }
+
+    /// 光标所在块带幽灵标记时的排版（只算一块，不进缓存）
+    pub fn active_layout(&self) -> Option<ParaLayout> {
+        let b = self.doc.blocks.get(self.caret.block)?;
+        let ghost = self.active_ghost();
+        Some(crate::layout::layout_block(b, self.layout.metrics(), &ghost))
+    }
+
+    fn push_undo(&mut self, entry: Undo) {
+        self.undo_stack.push(entry);
+        self.redo_stack.clear();
+        if self.undo_stack.len() > 512 {
+            self.undo_stack.remove(0);
+        }
+    }
+
+    fn touch(&mut self, idx: usize) {
+        self.revision += 1;
+        if let Some(b) = self.doc.blocks.get_mut(idx) {
+            b.touch();
+            b.normalize_runs();
+        }
+        if let Some(b) = self.doc.blocks.get(idx) {
+            let b = b.clone();
+            self.layout.relayout(idx, &b);
+        }
+    }
+
+    pub fn set_caret(&mut self, block: usize, byte: usize) {
+        self.caret = Caret { block, byte };
+        self.anchor = None;
+    }
+
+    /// 在光标处插入文本。样式继承左邻字符（在加粗里打字保持加粗）。
+    pub fn insert_text(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        self.delete_selection();
+        let idx = self.caret.block.min(self.doc.blocks.len().saturating_sub(1));
+        if self.doc.blocks.is_empty() {
+            self.doc.push(BlockKind::Paragraph, "");
+        }
+        let before = self.doc.blocks[idx].clone();
+        let caret_before = self.caret;
+        let at = self.caret.byte.min(before.text.len());
+        let style = if at == 0 {
+            before.style_at(0)
+        } else {
+            let left = offsets::cluster_step_left(&before.text, at, 1);
+            before.style_at(left)
+        };
+        let block = &mut self.doc.blocks[idx];
+        block.text.insert_str(at, s);
+        block.insert_run_at(at, style, s.len());
+        block.shift_images_after_insert(at, s.len());
+        block.shift_links_after_insert(at, s.len());
+        block.touch();
+        self.caret = Caret {
+            block: idx,
+            byte: at + s.len(),
+        };
+        self.anchor = None;
+        self.push_undo(Undo::Text {
+            idx,
+            before,
+            caret: caret_before,
+        });
+        self.touch(idx);
+    }
+
+    pub fn compose(&mut self, s: &str) {
+        self.composition = if s.is_empty() { None } else { Some(s.to_string()) };
+    }
+
+    pub fn commit_composition(&mut self) {
+        if let Some(s) = self.composition.take() {
+            self.insert_text(&s);
+        }
+    }
+
+    /// 退格：块首则与上一块合并。
+    pub fn backspace(&mut self) {
+        if self.selection_range().is_some() {
+            self.delete_selection();
+            return;
+        }
+        let idx = self.caret.block;
+        if self.caret.byte > 0 {
+            let before = self.doc.blocks[idx].clone();
+            let caret_before = self.caret;
+            let from = offsets::cluster_step_left(&before.text, self.caret.byte, 1);
+            let to = self.caret.byte;
+            let block = &mut self.doc.blocks[idx];
+            block.text.replace_range(from..to, "");
+            block.shift_images_after_remove(from, to);
+            block.shift_links_after_remove(from, to);
+            let mut runs = block.slice_runs(0, from);
+            runs.extend(block.slice_runs(to, before.text.len()));
+            block.runs = runs;
+            block.normalize_runs();
+            block.touch();
+            self.caret = Caret { block: idx, byte: from };
+            self.push_undo(Undo::Text {
+                idx,
+                before,
+                caret: caret_before,
+            });
+            self.touch(idx);
+            return;
+        }
+        if idx == 0 {
+            return;
+        }
+        // 与前一块合并
+        let start = idx - 1;
+        let before: Vec<Block> = self.doc.blocks[start..=idx].to_vec();
+        let caret_before = self.caret;
+        let prev_len = self.doc.blocks[start].text.len();
+        let cur = self.doc.blocks.remove(idx);
+        let prev = &mut self.doc.blocks[start];
+        let join = match (prev.kind, cur.kind) {
+            (BlockKind::Paragraph | BlockKind::Quote, k) => {
+                prev.kind = k;
+                true
+            }
+            (k, BlockKind::Paragraph) => {
+                let _ = k;
+                true
+            }
+            _ => cur.is_mergeable(),
+        };
+        if join {
+            let add = cur.text.clone();
+            prev.text.push_str(&add);
+            // 后一段的行内图片整体右移到前一段的坐标系里
+            for mut im in cur.images.clone() {
+                im.pos += prev_len;
+                prev.images.push(im);
+            }
+            // 链接同理
+            for mut l in cur.links.clone() {
+                l.start += prev_len;
+                l.end += prev_len;
+                prev.links.push(l);
+            }
+            prev.runs.extend(cur.runs);
+            prev.normalize_runs();
+        }
+        prev.touch();
+        self.caret = Caret {
+            block: start,
+            byte: prev_len,
+        };
+        self.layout.sync_len(self.doc.blocks.len());
+        self.push_undo(Undo::Structure {
+            start,
+            before,
+            caret: caret_before,
+        });
+        self.touch(start);
+    }
+
+    /// 回车：按光标切分块，新块继承类型（列表/引用会续上）。
+    pub fn enter(&mut self) {
+        self.delete_selection();
+        let idx = self.caret.block;
+        let caret_before = self.caret;
+        let before: Vec<Block> = self.doc.blocks[idx..=idx].to_vec();
+        let at = self.caret.byte.min(self.doc.blocks[idx].text.len());
+        let (head, tail) = {
+            let b = &self.doc.blocks[idx];
+            (
+                b.text[..at].to_string(),
+                b.text[at..].to_string(),
+            )
+        };
+        let head_runs = self.doc.blocks[idx].slice_runs(0, at);
+        let tail_runs = self.doc.blocks[idx].slice_runs(at, self.doc.blocks[idx].text.len());
+        let kind = self.doc.blocks[idx].kind;
+
+        {
+            let b = &mut self.doc.blocks[idx];
+            b.text = head;
+            b.runs = head_runs;
+            b.normalize_runs();
+            b.touch();
+        }
+        // 切分点之后的图片跟着尾段走，坐标改成相对新块
+        let tail_images: Vec<crate::model::InlineImage> = {
+            let b = &mut self.doc.blocks[idx];
+            let mut moved = Vec::new();
+            b.images.retain(|im| {
+                if im.pos >= at {
+                    moved.push(crate::model::InlineImage {
+                        pos: im.pos - at,
+                        url: im.url.clone(),
+                        size: im.size,
+                    });
+                    false
+                } else {
+                    true
+                }
+            });
+            moved
+        };
+        // 链接同理：跨切分点的链接被切成两段，各留在自己那段里
+        let tail_links: Vec<crate::model::InlineLink> = {
+            let b = &mut self.doc.blocks[idx];
+            let mut moved = Vec::new();
+            let mut kept = Vec::new();
+            for l in b.links.drain(..) {
+                if l.start >= at {
+                    moved.push(crate::model::InlineLink {
+                        start: l.start - at,
+                        end: l.end - at,
+                        href: l.href,
+                    });
+                } else if l.end > at {
+                    kept.push(crate::model::InlineLink {
+                        start: l.start,
+                        end: at,
+                        href: l.href.clone(),
+                    });
+                    moved.push(crate::model::InlineLink {
+                        start: 0,
+                        end: l.end - at,
+                        href: l.href,
+                    });
+                } else {
+                    kept.push(l);
+                }
+            }
+            b.links = kept;
+            moved
+        };
+        let new_id = self.doc.alloc_id();
+        let mut new_block = Block::new(new_id, kind, tail);
+        new_block.images = tail_images;
+        new_block.links = tail_links;
+        new_block.runs = tail_runs;
+        new_block.normalize_runs();
+        new_block.touch();
+        self.doc.blocks.insert(idx + 1, new_block);
+        self.caret = Caret {
+            block: idx + 1,
+            byte: 0,
+        };
+        self.anchor = None;
+        self.layout.sync_len(self.doc.blocks.len());
+        self.push_undo(Undo::Structure {
+            start: idx,
+            before,
+            caret: caret_before,
+        });
+        self.touch(idx);
+        self.touch(idx + 1);
+    }
+
+    pub fn move_left(&mut self, extend: bool) {
+        self.set_anchor(extend);
+        let b = &self.doc.blocks[self.caret.block];
+        if self.caret.byte > 0 {
+            self.caret.byte = offsets::cluster_step_left(&b.text, self.caret.byte, 1);
+        } else if self.caret.block > 0 {
+            self.caret.block -= 1;
+            self.caret.byte = self.doc.blocks[self.caret.block].text.len();
+        }
+    }
+
+    pub fn move_right(&mut self, extend: bool) {
+        self.set_anchor(extend);
+        let b = &self.doc.blocks[self.caret.block];
+        if self.caret.byte < b.text.len() {
+            self.caret.byte = offsets::cluster_step_right(&b.text, self.caret.byte, 1);
+        } else if self.caret.block + 1 < self.doc.blocks.len() {
+            self.caret.block += 1;
+            self.caret.byte = 0;
+        }
+    }
+
+    /// 上下移动：先按当前段落的行号换行，行号出界则换块。
+    pub fn move_vertical(&mut self, dir: i32, extend: bool) {
+        self.set_anchor(extend);
+        let layout = self.layout.get(self.caret.block, &self.doc.blocks[self.caret.block].clone());
+        let (line, _, _) = layout.locate(self.caret.byte, self.layout.metrics(), self.doc.blocks[self.caret.block].kind);
+        let target = line as i32 + dir;
+        if target >= 0 && (target as usize) < layout.lines.len() {
+            let l = &layout.lines[target as usize];
+            self.caret.byte = l.start.min(self.doc.blocks[self.caret.block].text.len());
+        } else if dir < 0 && self.caret.block > 0 {
+            self.caret.block -= 1;
+            self.caret.byte = self.doc.blocks[self.caret.block].text.len();
+        } else if dir > 0 && self.caret.block + 1 < self.doc.blocks.len() {
+            self.caret.block += 1;
+            self.caret.byte = 0;
+        }
+    }
+
+    fn set_anchor(&mut self, extend: bool) {
+        if extend {
+            if self.anchor.is_none() {
+                self.anchor = Some(self.caret);
+            }
+        } else {
+            self.anchor = None;
+        }
+    }
+
+    pub fn selection_range(&self) -> Option<(Caret, Caret)> {
+        let a = self.anchor?;
+        let b = self.caret;
+        if a == b {
+            return None;
+        }
+        if (a.block, a.byte) < (b.block, b.byte) {
+            Some((a, b))
+        } else {
+            Some((b, a))
+        }
+    }
+
+    fn delete_selection(&mut self) {
+        let Some((from, to)) = self.selection_range() else {
+            return;
+        };
+        if from.block == to.block {
+            let before = self.doc.blocks[from.block].clone();
+            let caret_before = self.caret;
+            let block = &mut self.doc.blocks[from.block];
+            block.text.replace_range(from.byte..to.byte, "");
+            block.shift_images_after_remove(from.byte, to.byte);
+            block.shift_links_after_remove(from.byte, to.byte);
+            let mut runs = block.slice_runs(0, from.byte);
+            runs.extend(block.slice_runs(to.byte, before.text.len()));
+            block.runs = runs;
+            block.normalize_runs();
+            block.touch();
+            self.push_undo(Undo::Text {
+                idx: from.block,
+                before,
+                caret: caret_before,
+            });
+            self.caret = from;
+            self.anchor = None;
+            self.touch(from.block);
+        }
+    }
+
+    pub fn undo(&mut self) {
+        let Some(op) = self.undo_stack.pop() else {
+            return;
+        };
+        match &op {
+            Undo::Text { idx, before, caret } => {
+                let after = self.doc.blocks[*idx].clone();
+                self.doc.blocks[*idx] = before.clone();
+                self.caret = *caret;
+                self.redo_stack
+                    .push(Undo::Text { idx: *idx, before: after, caret: *caret });
+                self.touch(*idx);
+            }
+            Undo::Structure {
+                start,
+                before,
+                caret,
+            } => {
+                let n = before.len();
+                let after: Vec<Block> = self.doc.blocks[*start..(*start + n).min(self.doc.blocks.len())].to_vec();
+                self.doc.blocks.splice(*start..(*start + n).min(self.doc.blocks.len()), before.clone());
+                self.caret = *caret;
+                self.layout.sync_len(self.doc.blocks.len());
+                self.redo_stack.push(Undo::Structure {
+                    start: *start,
+                    before: after,
+                    caret: *caret,
+                });
+                for i in *start..(*start + n).min(self.doc.blocks.len()) {
+                    self.touch(i);
+                }
+            }
+        }
+        self.anchor = None;
+    }
+
+    pub fn redo(&mut self) {
+        let Some(op) = self.redo_stack.pop() else {
+            return;
+        };
+        match &op {
+            Undo::Text { idx, before, caret } => {
+                let after = self.doc.blocks[*idx].clone();
+                self.doc.blocks[*idx] = before.clone();
+                self.caret = *caret;
+                self.undo_stack.push(Undo::Text { idx: *idx, before: after, caret: *caret });
+                self.touch(*idx);
+            }
+            Undo::Structure {
+                start,
+                before,
+                caret,
+            } => {
+                let n = before.len();
+                let after: Vec<Block> = self.doc.blocks[*start..(*start + n).min(self.doc.blocks.len())].to_vec();
+                self.doc.blocks.splice(*start..(*start + n).min(self.doc.blocks.len()), before.clone());
+                self.caret = *caret;
+                self.layout.sync_len(self.doc.blocks.len());
+                self.undo_stack.push(Undo::Structure {
+                    start: *start,
+                    before: after,
+                    caret: *caret,
+                });
+                for i in *start..(*start + n).min(self.doc.blocks.len()) {
+                    self.touch(i);
+                }
+            }
+        }
+    }
+
+    /// 切换当前块的块类型（`#`、`-`、`>` 等）。
+    pub fn set_block_kind(&mut self, kind: BlockKind) {
+        let idx = self.caret.block;
+        let before = self.doc.blocks[idx].clone();
+        let caret = self.caret;
+        {
+            let b = &mut self.doc.blocks[idx];
+            b.kind = kind;
+            b.touch();
+        }
+        self.push_undo(Undo::Text {
+            idx,
+            before,
+            caret,
+        });
+        self.touch(idx);
+    }
+
+    /// 给选区套样式（Cmd/Ctrl+B 等）。
+    pub fn toggle_style(&mut self, f: impl Fn(Style) -> Style) {
+        let (from, to) = self
+            .selection_range()
+            .unwrap_or((self.caret, self.caret));
+        if from.block != to.block {
+            return;
+        }
+        let idx = from.block;
+        let before = self.doc.blocks[idx].clone();
+        let caret = self.caret;
+        {
+            let b = &mut self.doc.blocks[idx];
+            let mut acc = 0usize;
+            let mut runs = Vec::with_capacity(b.runs.len() + 2);
+            for r in &b.runs {
+                let s = acc;
+                let e = acc + r.len;
+                acc = e;
+                if e <= from.byte || s >= to.byte.max(from.byte + 1) {
+                    runs.push(r.clone());
+                    continue;
+                }
+                let a = from.byte.max(s);
+                let z = to.byte.max(a + 1).min(e);
+                if a > s {
+                    runs.push(crate::model::Run { len: a - s, style: r.style });
+                }
+                runs.push(crate::model::Run { len: z - a, style: f(r.style) });
+                if z < e {
+                    runs.push(crate::model::Run { len: e - z, style: r.style });
+                }
+            }
+            b.runs = runs;
+            b.normalize_runs();
+            b.touch();
+        }
+        self.push_undo(Undo::Text {
+            idx,
+            before,
+            caret,
+        });
+        self.touch(idx);
+    }
+
+    /// 视口内可见块
+    pub fn visible(&mut self) -> Vec<(usize, f64)> {
+        self.layout
+            .visible(&self.doc.blocks, self.scroll, self.viewport_height)
+    }
+
+    pub fn scroll_by(&mut self, dy: f64) {
+        let max = (self.layout.total_height() - self.viewport_height).max(0.0);
+        self.scroll = (self.scroll + dy).clamp(0.0, max);
+    }
+
+    /// 把光标滚进视口
+    pub fn reveal_caret(&mut self) {
+        let y = self.layout.y_of(self.caret.block);
+        let h = self.layout.height_of(self.caret.block);
+        if y < self.scroll {
+            self.scroll = y;
+        } else if y + h > self.scroll + self.viewport_height {
+            self.scroll = y + h - self.viewport_height;
+        }
+    }
+
+    pub fn caret_layout(&self) -> Arc<ParaLayout> {
+        let b = &self.doc.blocks[self.caret.block];
+        Arc::new(crate::layout::layout_block(
+            b,
+            self.layout.metrics(),
+            &self.active_ghost(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revision_tracks_edits_for_dirty_flag() {
+        let mut e = Editor::from_markdown("# 标题\n\n正文一段。\n");
+        let base = e.revision;
+        e.insert_text("一");
+        assert!(e.revision > base, "输入后 revision 应该变化");
+        let after_insert = e.revision;
+        e.backspace();
+        assert!(e.revision > after_insert);
+        let after_backspace = e.revision;
+        // 撤销同样算一次变化：内容回到原样，但「改过」这件事仍成立，
+        // 视图层靠这个让 Ctrl+S 的脏标记不会在撤销后错误消失。
+        e.undo();
+        assert!(e.revision > after_backspace);
+    }
+
+    #[test]
+    fn opening_a_document_is_not_dirty() {
+        let e = Editor::from_markdown("# 标题\n\n正文。\n");
+        assert_eq!(e.revision, 0);
+    }
+
+    /// 行内图片在模型里只是一个字符，位置必须跟着文本编辑走，
+    /// 否则「在图片前面打字」之后保存出来的文件里会剩一个裸的 U+FFFC。
+    #[test]
+    fn typing_before_inline_image_keeps_it_serializable() {
+        let mut e = Editor::from_markdown("前文![图](./a.png)后文\n");
+        e.set_caret(0, 0);
+        e.insert_text("加");
+        let out = e.markdown();
+        assert!(out.contains("![") && out.contains("./a.png"), "图片 URL 不能丢：{out}");
+        assert!(!out.contains('\u{FFFC}'), "序列化后不该残留对象字符：{out}");
+        assert!(out.contains("加前文"));
+    }
+
+    #[test]
+    fn enter_splits_inline_image_into_next_block() {
+        let mut e = Editor::from_markdown("前文![图](./a.png)后文\n");
+        e.set_caret(0, "前文".len());
+        e.enter();
+        assert_eq!(e.doc.blocks.len(), 2);
+        let out = e.markdown();
+        assert!(!out.contains('\u{FFFC}'), "切分后也不能残留对象字符：{out}");
+        assert_eq!(out.matches("./a.png").count(), 1);
+    }
+
+    #[test]
+    fn deleting_the_object_char_drops_the_image() {
+        let mut e = Editor::from_markdown("前文![图](./a.png)后文\n");
+        let pos = "前文".len();
+        e.set_caret(0, pos);
+        // 光标停在对象字符前，右移一格再退格 == 删掉这个字符
+        e.move_right(false);
+        e.backspace();
+        assert!(e.doc.blocks[0].images.is_empty(), "字符没了图片映射也要清掉");
+        let out = e.markdown();
+        assert!(!out.contains("./a.png"));
+    }
+
+    /// 链接的区间也得跟着编辑走，否则保存出来的语法会错位。
+    #[test]
+    fn typing_inside_link_grows_it() {
+        let mut e = Editor::from_markdown("看[文档](https://x.dev)吧\n");
+        // 光标放进"文档"中间：文档 的第一个字节之后
+        e.set_caret(0, "看".len() + 3);
+        e.insert_text("A");
+        let out = e.markdown();
+        assert_eq!(out.trim_end(), "看[文A档](https://x.dev)吧");
+    }
+
+    #[test]
+    fn typing_before_link_shifts_it() {
+        let mut e = Editor::from_markdown("看[文档](https://x.dev)吧\n");
+        e.set_caret(0, 0);
+        e.insert_text("先");
+        assert_eq!(e.markdown().trim_end(), "先看[文档](https://x.dev)吧");
+    }
+
+    #[test]
+    fn deleting_link_text_drops_the_span() {
+        let mut e = Editor::from_markdown("看[文档](https://x.dev)吧\n");
+        let start = "看".len();
+        let end = start + "文档".len();
+        // 从链接末尾往左选两个字，再退格
+        e.set_caret(0, end);
+        e.move_left(true);
+        e.move_left(true);
+        e.backspace();
+        let out = e.markdown();
+        assert_eq!(out.trim_end(), "看吧");
+        assert!(e.doc.blocks[0].links.is_empty(), "删光了就不要再留下空链接");
+    }
+
+    #[test]
+    fn enter_splits_link_into_two() {
+        let mut e = Editor::from_markdown("[文档](https://x.dev)\n");
+        e.set_caret(0, "文".len());
+        e.enter();
+        assert_eq!(e.doc.blocks.len(), 2);
+        let out = e.markdown();
+        // 块之间用空行分隔
+        assert_eq!(
+            out.trim_end(),
+            "[文](https://x.dev)\n\n[档](https://x.dev)"
+        );
+    }
+}

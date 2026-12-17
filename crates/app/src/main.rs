@@ -1,0 +1,1909 @@
+//! MarkDocs 的 GPUI 视图层。
+//!
+//! 分工：
+//! - `markdocs-core` 负责文档模型、排版决策、布局缓存（可单测、可基准）；
+//! - 这里只做三件事：把字形的真实宽度喂回核心、把核心排好的行画出来、把平台输入事件转成编辑操作。
+//!
+//! 这样拆的意义：排版正确性不依赖窗口，能在 CI 里跑；视图层换掉不影响编辑内核。
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+use gpui::prelude::*;
+use gpui::{
+    App, Bounds, Context, CursorStyle, Element, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId,
+    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    Pixels, Point, PathPromptOptions, RenderImage, ShapedLine, SharedString, Style as GpuiStyle,
+    TextAlign, TextRun, UTF16Selection,
+    StrikethroughStyle, UnderlineStyle, Window, WindowBounds, WindowOptions, actions, div, fill, font, point, px,
+    relative, rgb, size,
+};
+use gpui_platform::application;
+
+use markdocs_core::editor::Editor;
+use markdocs_core::inline;
+use markdocs_core::layout::{Metrics, Piece};
+use markdocs_core::model::{Block, BlockKind, Document, Style as MdStyle};
+use markdocs_core::offsets;
+
+const FONT_SIZE: f32 = 17.0;
+const LINE_RATIO: f32 = 1.75;
+const CONTENT_WIDTH: f32 = 760.0;
+const MARGIN: f32 = 48.0;
+/// 折行后续行的悬挂缩进（逻辑像素）
+const CONT_INDENT: f32 = 18.0;
+
+actions!(
+    markdocs,
+    [
+        Backspace,
+        DeleteForward,
+        InsertNewline,
+        MoveLeft,
+        MoveRight,
+        MoveUp,
+        MoveDown,
+        SelectLeft,
+        SelectRight,
+        SelectAll,
+        Undo,
+        Redo,
+        ToggleBold,
+        Save,
+        OpenFile,
+        SaveAs,
+    ]
+);
+
+struct MarkDocs {
+    editor: Editor,
+    focus_handle: FocusHandle,
+    last_bounds: Option<Bounds<Pixels>>,
+    last_caret: Option<Bounds<Pixels>>,
+    selecting: bool,
+    path: Option<std::path::PathBuf>,
+    status: Option<String>,
+    /// 上次保存（或打开）时的 `editor.revision`，用来判定「未保存」
+    saved_rev: u64,
+    /// 上一次设置的窗口标题，避免每帧都调 SetWindowText
+    title_cache: String,
+    /// 图片缓存：URL → 解码好的位图（失败也缓存 None，避免每帧重试读盘）
+    images: HashMap<String, Option<Arc<RenderImage>>>,
+    /// 相对路径图片的基准目录（文档所在目录）
+    base_dir: Option<std::path::PathBuf>,
+    /// 关窗时发现有未保存改动，挂起关闭并弹确认层
+    pending_close: bool,
+    /// 走完确认流程后置位，第二次 `should_close` 直接放行
+    force_close: bool,
+}
+
+impl Focusable for MarkDocs {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl MarkDocs {
+    fn scroll_by(&mut self, dy: f64, cx: &mut Context<Self>) {
+        self.editor.scroll_by(dy);
+        cx.notify();
+    }
+
+    fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.backspace();
+        cx.notify();
+    }
+
+    fn delete_forward(&mut self, _: &DeleteForward, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.move_right(false);
+        self.editor.backspace();
+        cx.notify();
+    }
+
+    fn newline(&mut self, _: &InsertNewline, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.enter();
+        cx.notify();
+    }
+
+    fn left(&mut self, _: &MoveLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.move_left(false);
+        cx.notify();
+    }
+    fn right(&mut self, _: &MoveRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.move_right(false);
+        cx.notify();
+    }
+    fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.move_left(true);
+        cx.notify();
+    }
+    fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.move_right(true);
+        cx.notify();
+    }
+    fn up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.move_vertical(-1, false);
+        cx.notify();
+    }
+    fn down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.move_vertical(1, false);
+        cx.notify();
+    }
+    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.anchor = Some(markdocs_core::Caret { block: 0, byte: 0 });
+        let last = self.editor.doc.blocks.len() - 1;
+        self.editor.caret = markdocs_core::Caret {
+            block: last,
+            byte: self.editor.doc.blocks[last].text.len(),
+        };
+        cx.notify();
+    }
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.undo();
+        cx.notify();
+    }
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.redo();
+        cx.notify();
+    }
+    fn toggle_bold(&mut self, _: &ToggleBold, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.toggle_style(|s| MdStyle {
+            bold: !s.bold,
+            ..s
+        });
+        cx.notify();
+    }
+
+    /// Ctrl+S：按 MarkDocs 的文档模型重新序列化回 .md。
+    /// 未编辑过的块带 `source`，会原样写回，用户自己的缩进、列表符号不会被改写。
+    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        // 还没有路径（未命名文档）时，Ctrl+S 等价于「另存为」，别偷偷写到当前目录
+        let path = match self.path.clone() {
+            Some(p) => p,
+            None => {
+                self.save_as(&SaveAs, window, cx);
+                return;
+            }
+        };
+        self.save_to(path);
+        cx.notify();
+    }
+
+    /// 序列化并写盘。成功时把 `saved_rev` 追上当前版本，脏标记自己就消失了。
+    fn save_to(&mut self, path: std::path::PathBuf) -> bool {
+        let md = self.editor.markdown();
+        let ok = match std::fs::write(&path, md) {
+            Ok(_) => {
+                self.saved_rev = self.editor.revision;
+                // 换了目录，相对路径图片的解析基准也要跟着换
+                self.base_dir = path.parent().map(|d| d.to_path_buf());
+                self.images.clear();
+                self.status = Some(format!("已保存 → {}", path.display()));
+                self.path = Some(path);
+                true
+            }
+            Err(e) => {
+                self.status = Some(format!("保存失败：{e}"));
+                false
+            }
+        };
+        ok
+    }
+
+    /// Ctrl+Shift+S：换一个路径写，写成功后当前文档就指向新文件。
+    fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self
+            .base_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let suggested = self.path.as_ref().and_then(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+        });
+        let rx = cx.prompt_for_new_path(&dir, suggested.as_deref().or(Some("untitled.md")));
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = match rx.await {
+                Ok(Ok(p)) => p,
+                Ok(Err(e)) => {
+                    this.update_in(cx, |v, _, cx| {
+                        v.status = Some(format!("另存为失败：{e}"));
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+                Err(_) => return,
+            };
+            if let Some(path) = picked {
+                this.update_in(cx, |v, _, cx| {
+                    v.save_to(path);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Ctrl+O：换成另一个文件。脏文档先走一遍确认，避免手滑丢改动。
+    fn open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_dirty() {
+            self.status = Some("有未保存改动：先 Ctrl+S 或关窗时选择放弃再打开".to_string());
+            cx.notify();
+            return;
+        }
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("打开 Markdown".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = match rx.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
+                Ok(Ok(_)) => return,
+                Ok(Err(e)) => {
+                    this.update_in(cx, |v, _, cx| {
+                        v.status = Some(format!("打开失败：{e}"));
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+                Err(_) => return,
+            };
+            let source = match std::fs::read_to_string(&picked) {
+                Ok(s) => s,
+                Err(e) => {
+                    this.update_in(cx, |v, _, cx| {
+                        v.status = Some(format!("读取失败：{e}"));
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            this.update_in(cx, |v, window, cx| {
+                let base_dir = picked.parent().map(|d| d.to_path_buf());
+                v.editor = build_editor(window, &source, base_dir.as_deref());
+                v.path = Some(picked);
+                v.base_dir = base_dir;
+                v.saved_rev = v.editor.revision;
+                v.images.clear();
+                v.status = None;
+                v.title_cache.clear();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 由平台在关窗时回调：返回 false 表示先别关。
+    fn should_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.force_close || !self.is_dirty() {
+            return true;
+        }
+        self.pending_close = true;
+        cx.notify();
+        false
+    }
+
+    /// 确认层「保存并关闭」：先落盘，写成功才真的关。
+    fn confirm_save_and_close(
+        &mut self,
+        _: &gpui::ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 还没路径就没法直接关，转去另存为；存完再关一次就行
+        let Some(path) = self.path.clone() else {
+            self.pending_close = false;
+            self.save_as(&SaveAs, window, cx);
+            return;
+        };
+        if self.save_to(path) {
+            self.pending_close = false;
+            self.force_close = true;
+            window.remove_window();
+        } else {
+            // 写盘失败就别关，把错误留在状态栏里
+            self.pending_close = false;
+            cx.notify();
+        }
+    }
+
+    /// 确认层「不保存」：放弃改动直接关。
+    fn confirm_discard(
+        &mut self,
+        _: &gpui::ClickEvent,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.pending_close = false;
+        self.force_close = true;
+        window.remove_window();
+    }
+
+    /// 确认层「取消」：回到编辑。
+    fn confirm_cancel(&mut self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.pending_close = false;
+        cx.notify();
+    }
+
+    /// 是否有未保存的改动
+    fn is_dirty(&self) -> bool {
+        self.editor.revision != self.saved_rev
+    }
+
+    /// 图片走「读到就缓存」的策略：原型阶段同步解码足够，
+    /// 真要处理大图/网络图得挪到后台线程，接口不用变。
+    fn image_for(&mut self, url: &str) -> Option<Arc<RenderImage>> {
+        if let Some(hit) = self.images.get(url) {
+            return hit.clone();
+        }
+        let loaded = load_image(url, self.base_dir.as_deref());
+        self.images.insert(url.to_string(), loaded.clone());
+        loaded
+    }
+
+    fn window_title(&self) -> String {
+        let name = match &self.path {
+            Some(p) => p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string(),
+            None => "未命名".to_string(),
+        };
+        if self.is_dirty() {
+            format!("● MarkDocs — {name}")
+        } else {
+            format!("MarkDocs — {name}")
+        }
+    }
+
+    fn on_mouse_down(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // 确认层在前时，正文不接受点击（否则点确认按钮会顺带把光标挪走）
+        if self.pending_close {
+            return;
+        }
+        // Ctrl+点击链接：交系统浏览器打开（和 Typora 一致，普通点击还是放光标）
+        if e.modifiers.control && !e.modifiers.alt {
+            if let Some(href) = self.link_at(point(e.position.x, e.position.y)) {
+                self.open_link(&href);
+                cx.notify();
+                return;
+            }
+        }
+        self.selecting = true;
+        if let Some((block, byte)) = self.hit_test(e.position.x, e.position.y) {
+            self.editor.set_caret(block, byte);
+            cx.notify();
+        }
+    }
+
+    /// 命中的链接（点在链接文字上才算）
+    fn link_at(&self, p: Point<Pixels>) -> Option<String> {
+        let (block, byte) = self.hit_test(p.x, p.y)?;
+        let b = self.editor.doc.blocks.get(block)?;
+        b.links
+            .iter()
+            .find(|l| byte >= l.start && byte < l.end)
+            .map(|l| l.href.clone())
+    }
+
+    /// 用系统默认程序打开链接。只放行网络协议，避免文档里的 `file:`、`javascript:` 乱来。
+    fn open_link(&mut self, href: &str) {
+        let ok = href.starts_with("http://")
+            || href.starts_with("https://")
+            || href.starts_with("mailto:");
+        if !ok {
+            self.status = Some(format!("不支持的链接协议：{href}"));
+            return;
+        }
+        let spawned = {
+            #[cfg(target_os = "windows")]
+            {
+                std::process::Command::new("cmd")
+                    .args(["/C", "start", "", href])
+                    .spawn()
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                std::process::Command::new("xdg-open").arg(href).spawn()
+            }
+        };
+        self.status = Some(match spawned {
+            Ok(_) => format!("已打开 {href}"),
+            Err(e) => format!("打开失败：{e}"),
+        });
+    }
+
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        if let Some((block, byte)) = self.hit_test(e.position.x, e.position.y) {
+            if self.editor.caret.block == block {
+                self.editor.caret.byte = byte;
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.selecting = false;
+    }
+
+    /// 点击命中：用缓存的块高度定位块，再在块内按字符宽度定位字节。
+    fn hit_test(&self, x: Pixels, y: Pixels) -> Option<(usize, usize)> {
+        let bounds = self.last_bounds?;
+        let scroll = self.editor.scroll;
+        let doc_y = y - bounds.top() + px(scroll as f32);
+        let idx = self.editor.layout.block_at(doc_y.as_f32() as f64);
+        let block = self.editor.doc.blocks.get(idx)?;
+        let block_top = self.editor.layout.y_of(idx) as f32;
+        let layout = self
+            .editor
+            .layout
+            .cache_peek(idx)
+            .cloned()
+            .unwrap_or_else(|| Arc::new(markdocs_core::layout::layout_block(
+                block,
+                self.editor.layout.metrics(),
+                &[],
+            )));
+        // 行高不再统一（图片行按图片高），所以按累计高度找行，而不是除法
+        let rel_y = doc_y.as_f32() - block_top;
+        let mut dy = 0.0f32;
+        let mut line_i = 0usize;
+        for (k, l) in layout.lines.iter().enumerate() {
+            line_i = k;
+            if rel_y < dy + l.h {
+                break;
+            }
+            dy += l.h;
+        }
+        let line = match layout.lines.get(line_i) {
+            Some(l) => l,
+            // 图片块没有文本行：点它就算点在块首
+            None => match layout.lines.last() {
+                Some(l) => l,
+                None => return Some((idx, 0)),
+            },
+        };
+        // 点在独占一行的图片上：光标落到这个对象字符之前
+        if line.is_object() {
+            return Some((idx, line.start));
+        }
+        // 逐片段找最近的字节边界：文本段按累计字宽，图片按左右沿
+        let target = (x - bounds.left() - plan_content_left(bounds)).as_f32();
+        let mut best = line.start;
+        let mut best_d = f32::MAX;
+        for p in &line.pieces {
+            match *p {
+                Piece::Text { start, end, x: px0 } => {
+                    let end = end.min(block.text.len());
+                    let mut acc = px0;
+                    for (b, c) in block.text[start.min(end)..end].char_indices() {
+                        let w = self
+                            .editor
+                            .layout
+                            .metrics()
+                            .char_width(c, block.style_at(start + b), 1.0);
+                        let d = (acc - target).abs();
+                        if d < best_d {
+                            best_d = d;
+                            best = start + b;
+                        }
+                        acc += w;
+                    }
+                    let d = (acc - target).abs();
+                    if d < best_d {
+                        best_d = d;
+                        best = end;
+                    }
+                }
+                Piece::Image { pos, x: px0, w, .. } => {
+                    let (l, r) = (px0, px0 + w);
+                    let d = (l - target).abs().min((r - target).abs());
+                    if d < best_d {
+                        best_d = d;
+                        best = if target > l + (r - l) * 0.5 { pos + 3 } else { pos };
+                    }
+                }
+            }
+        }
+        Some((idx, best))
+    }
+
+    }
+
+/// 把文档里的图片 URL 解析成本机路径。网络图暂不支持（返回 None）。
+fn resolve_image_path(url: &str, base_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("data:") {
+        return None;
+    }
+    let p = std::path::PathBuf::from(url.trim());
+    if p.is_absolute() {
+        return Some(p);
+    }
+    let base = base_dir
+        .map(|d| d.to_path_buf())
+        .or_else(|| std::env::current_dir().ok())?;
+    Some(base.join(p))
+}
+
+/// 只读文件头拿尺寸，不解码整张图 —— 打开大文档时用它占位。
+fn image_size(url: &str, base_dir: Option<&std::path::Path>) -> Option<(f32, f32)> {
+    let path = resolve_image_path(url, base_dir)?;
+    let (w, h) = image::image_dimensions(&path).ok()?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some((w as f32, h as f32))
+}
+
+/// 解码成 GPUI 能画的位图。
+///
+/// 注意 `RenderImage` 要的是 **BGRA**，而 `image` 解出来是 RGBA，
+/// 得手动交换 R/B 通道 —— 漏了这一步整张图会红蓝互换。
+fn load_image(url: &str, base_dir: Option<&std::path::Path>) -> Option<Arc<RenderImage>> {
+    let path = resolve_image_path(url, base_dir)?;
+    let bytes = std::fs::read(&path).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    let mut rgba = img.into_rgba8();
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let frame = image::Frame::new(rgba);
+    Some(Arc::new(RenderImage::new([frame])))
+}
+
+/// 视图层准备一帧所需的数据：可见块 + 每行的字节区间。
+struct FramePlan {
+    blocks: Vec<BlockRef>,
+    caret: Option<CaretBox>,
+    selection: Vec<SelBox>,
+    /// 有待绘制的图片：(版心内左偏移, 块顶 y, 显示宽, 显示高, URL)
+    images: Vec<(f32, f32, f32, f32, String)>,
+}
+
+/// 一处可见文本行：字节区间 + 行顶相对块顶的偏移 + 行高 + 片段。
+struct LineRef {
+    range: Range<usize>,
+    dy: f32,
+    h: f32,
+    /// 文本段 / 行内图片，各自带 x 偏移（相对版心左沿）
+    pieces: Vec<Piece>,
+}
+
+impl LineRef {
+    fn is_object(&self) -> bool {
+        matches!(self.pieces.as_slice(), [Piece::Image { .. }])
+    }
+}
+
+struct BlockRef {
+    idx: usize,
+    top: f32,
+    kind: BlockKind,
+    text: String,
+    runs: Vec<markdocs_core::model::Run>,
+    /// 行内链接（源字节区间 + 目标）
+    links: Vec<markdocs_core::model::InlineLink>,
+    lines: Vec<LineRef>,
+    /// 光标块要显示的语法标记（源字节位置 → 标记文本），其他块为空
+    ghost: Vec<(usize, String)>,
+    lh: f32,
+}
+
+struct CaretBox {
+    block: usize,
+    byte: usize,
+}
+
+struct SelBox {
+    block: usize,
+    range: Range<usize>,
+}
+
+struct DocElement {
+    view: Entity<MarkDocs>,
+}
+
+struct PrepaintState {
+    /// (行顶 y, 版心内 x 偏移, 已 shape 的一段, 块类型)
+    lines: Vec<(f32, f32, ShapedLine, BlockKind)>,
+    markers: Vec<(f32, ShapedLine)>,
+    bgs: Vec<PaintQuad>,
+    caret: Option<PaintQuad>,
+    selection: Vec<PaintQuad>,
+    caret_bounds: Option<Bounds<Pixels>>,
+    /// (版心内左偏移, 块顶 y, 显示宽, 显示高, 位图；None 表示加载失败)
+    images: Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>)>,
+}
+
+/// 列表符号 / 引用竖线：块首行左侧的装饰，不参与文本偏移
+fn marker_text(kind: BlockKind) -> Option<String> {
+    match kind {
+        BlockKind::Bullet => Some("•".to_string()),
+        BlockKind::Ordered(n) => Some(format!("{n}.")),
+        BlockKind::Quote => Some("▌".to_string()),
+        _ => None,
+    }
+}
+
+fn color_for(style: MdStyle) -> gpui::Hsla {
+    if style.code {
+        rgb(0xb03060).into()
+    } else {
+        rgb(0x2b2b2b).into()
+    }
+}
+
+impl Element for DocElement {
+    type RequestLayoutState = ();
+    type PrepaintState = PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = GpuiStyle::default();
+        style.size.width = relative(1.0).into();
+        style.size.height = relative(1.0).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _rl: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let view = self.view.clone();
+        let plan = view.update(cx, |v, _| {
+            v.last_bounds = Some(bounds);
+            v.editor.viewport_height = bounds.size.height.as_f32() as f64;
+            // 窗口变窄/变宽时按实际可用宽度重排，避免文字溢出窗口
+            let avail = (bounds.size.width.as_f32() - 2.0 * MARGIN).clamp(280.0, CONTENT_WIDTH);
+            v.editor.layout.set_max_width(avail, &v.editor.doc.blocks);
+            let visible = v.editor.visible();
+            let active = v.editor.caret.block;
+            let mut refs = Vec::new();
+            let mut images: Vec<(f32, f32, f32, f32, String)> = Vec::new();
+            for (idx, y) in visible {
+                let block = v.editor.doc.blocks[idx].clone();
+                let lh = FONT_SIZE * LINE_RATIO * Metrics::scale_for(block.kind);
+                // 光标所在块要把 `**` `## ` 之类标记算进排版，才能和屏幕完全对上
+                let ghost = if idx == active {
+                    v.editor.active_ghost()
+                } else {
+                    Vec::new()
+                };
+                let layout = if idx == active {
+                    Arc::new(markdocs_core::layout::layout_block(
+                        &block,
+                        v.editor.layout.metrics(),
+                        &ghost,
+                    ))
+                } else {
+                    v.editor
+                        .layout
+                        .cache_peek(idx)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            Arc::new(markdocs_core::layout::layout_block(
+                                &block,
+                                v.editor.layout.metrics(),
+                                &[],
+                            ))
+                        })
+                };
+                let mut dy = 0.0f32;
+                let lines: Vec<LineRef> = layout
+                    .lines
+                    .iter()
+                    .map(|l| {
+                        let r = LineRef {
+                            range: l.start..l.end,
+                            dy,
+                            h: l.h,
+                            pieces: l.pieces.clone(),
+                        };
+                        dy += l.h;
+                        r
+                    })
+                    .collect();
+                // 图片块没有文本行，整块就是一个对象：宽度取排版算出的显示宽
+                if block.kind == BlockKind::Image {
+                    let w = layout.width;
+                    let h = (layout.height - v.editor.layout.metrics().block_gap).max(1.0);
+                    images.push((
+                        0.0,
+                        y as f32 - v.editor.scroll as f32,
+                        w,
+                        h,
+                        block.text.clone(),
+                    ));
+                }
+                // 行内图片：逐个片段摆位置。独占一行的对象要补上下留白，
+                // 和文字同行的对象贴着行底（baseline 对齐）
+                let block_top = y as f32 - v.editor.scroll as f32;
+                for lr in &lines {
+                    let obj_line = lr.is_object();
+                    for p in &lr.pieces {
+                        if let Piece::Image { pos, x, w, h } = *p {
+                            if let Some(im) = block.images.iter().find(|im| im.pos == pos) {
+                                let top = if obj_line {
+                                    block_top + lr.dy + markdocs_core::layout::OBJ_VGAP * 0.5
+                                } else {
+                                    block_top + lr.dy + (lr.h - h).max(0.0)
+                                };
+                                images.push((x, top, w, h, im.url.clone()));
+                            }
+                        }
+                    }
+                }
+                refs.push(BlockRef {
+                    idx,
+                    top: block_top,
+                    kind: block.kind,
+                    text: block.text,
+                    runs: block.runs,
+                    links: block.links,
+                    lines,
+                    ghost,
+                    lh,
+                });
+            }
+            let caret = CaretBox {
+                block: v.editor.caret.block,
+                byte: v.editor.caret.byte,
+            };
+            let selection = match v.editor.selection_range() {
+                Some((a, b)) if a.block == b.block => vec![SelBox {
+                    block: a.block,
+                    range: a.byte..b.byte,
+                }],
+                _ => Vec::new(),
+            };
+            FramePlan {
+                blocks: refs,
+                caret: Some(caret),
+                selection,
+                images,
+            }
+        });
+
+        let content_x = bounds.left() + plan_content_left(bounds);
+        let text_style = window.text_style();
+        // 图片解码在 prepaint 里做：这里能改 view，缓存也挂在 view 上
+        let mut images: Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>)> = Vec::new();
+        for (dx, top, w, h, url) in plan.images {
+            let data = view.update(cx, |v, _| v.image_for(&url));
+            images.push((dx, top, w, h, data));
+        }
+        let mut lines = Vec::new();
+        let mut markers: Vec<(f32, ShapedLine)> = Vec::new();
+        let mut bgs: Vec<PaintQuad> = Vec::new();
+        let mut caret_quad = None;
+        let mut caret_bounds = None;
+        let mut selection_quads = Vec::new();
+
+        let base_font = font("Microsoft YaHei");
+        let code_font = font("Consolas");
+        let col_right = bounds.right() - plan_content_left(bounds);
+        for br in &plan.blocks {
+            let scale = Metrics::scale_for(br.kind);
+            let font_px = px(FONT_SIZE * scale);
+            let is_code = matches!(br.kind, BlockKind::CodeFence(_));
+            let body_font = if is_code { &code_font } else { &base_font };
+
+            // 代码块底色
+            if is_code && !br.lines.is_empty() {
+                let h = br.lines.len() as f32 * br.lh;
+                bgs.push(fill(
+                    Bounds::new(
+                        point(content_x - px(12.0), bounds.top() + px(br.top)),
+                        size(col_right - content_x + px(20.0), px(h)),
+                    ),
+                    rgb(0xf2f1ee),
+                ));
+            }
+
+            let disp = build_display(br);
+            // 链接区间换算到显示坐标：两端都取 before（不含插在该位置的幽灵标记），
+            // 这样 `[` 和 `](url)` 在光标块里显示成灰标记，不会被染成蓝色下划线
+            let link_spans: Vec<(usize, usize)> = br
+                .links
+                .iter()
+                .map(|l| {
+                    let last = disp.before.len().saturating_sub(1);
+                    (
+                        disp.before[l.start.min(last)],
+                        disp.before[l.end.min(last)],
+                    )
+                })
+                .collect();
+            // 代码块只做一次词法扫描，逐行切出着色区间
+            let codelang = match br.kind {
+                BlockKind::CodeFence(l) => Some(l),
+                _ => None,
+            };
+            let tokens = if is_code {
+                markdocs_core::highlight::code_tokens(codelang.flatten(), &br.text)
+            } else {
+                Vec::new()
+            };
+            for (li, lr) in br.lines.iter().enumerate() {
+                let dy = lr.dy;
+                let line_top = br.top + dy;
+                let caret_h = FONT_SIZE * LINE_RATIO * scale;
+
+                // 逐片段 shape：每段自带 x 偏移，图片不参与排版（由 prepaint.images 单独画）。
+                // 这是 "文字与行内图片同 baseline 混排" 的关键——一行不再是一个字符串。
+                let mut shaped_pieces: Vec<(Piece, usize, usize, ShapedLine)> = Vec::new();
+                if !br.text.is_empty() {
+                    for p in &lr.pieces {
+                        if let Piece::Text { start, end, .. } = *p {
+                            let end = end.min(br.text.len());
+                            if end <= start {
+                                continue;
+                            }
+                            let (d0, d1) = disp.source_span(start, end);
+                            if d0 >= d1 {
+                                continue;
+                            }
+                            let slice = &disp.text[d0..d1];
+                            let runs = if is_code {
+                                build_code_runs(&tokens, d0..d1, body_font)
+                            } else {
+                                build_runs(&disp, d0..d1, body_font, text_style.color, font_px, &link_spans)
+                            };
+                            let shaped = window
+                                .text_system()
+                                .shape_line(SharedString::from(slice.to_string()), font_px, &runs, None);
+                            shaped_pieces.push((*p, d0, d1, shaped));
+                        }
+                    }
+                }
+
+                // 选区
+                for sel in &plan.selection {
+                    if sel.block != br.idx {
+                        continue;
+                    }
+                    for (p, d0, d1, shaped) in &shaped_pieces {
+                        if let Piece::Text { start, end, x } = *p {
+                            let a = sel.range.start.max(start);
+                            let b = sel.range.end.min(end);
+                            if b <= a {
+                                continue;
+                            }
+                            let (s, e) = disp.source_span(a, b);
+                            let s = s.max(*d0) - d0;
+                            let e = e.min(*d1) - d0;
+                            if e > s {
+                                push_selection_quad(
+                                    &mut selection_quads,
+                                    shaped,
+                                    s,
+                                    e,
+                                    content_x + px(x),
+                                    bounds.top() + px(line_top),
+                                    caret_h,
+                                );
+                            }
+                        }
+                    }
+                }
+
+                // 光标
+                if let Some(c) = &plan.caret {
+                    if c.block == br.idx && c.byte >= lr.range.start && c.byte <= lr.range.end {
+                        let mut cx: Option<f32> = None;
+                        for (p, d0, d1, shaped) in &shaped_pieces {
+                            if let Piece::Text { start, end, x } = *p {
+                                if c.byte >= start && c.byte <= end {
+                                    let ci = disp.caret_index(c.byte).clamp(*d0, *d1) - d0;
+                                    cx = Some(x + shaped.x_for_index(ci).as_f32());
+                                }
+                            }
+                        }
+                        // 光标正好贴在图片上：取图片左沿或右沿
+                        if cx.is_none() {
+                            for p in &lr.pieces {
+                                if let Piece::Image { pos, x, w, .. } = *p {
+                                    if c.byte == pos {
+                                        cx = Some(x);
+                                    } else if c.byte >= pos + 3 {
+                                        cx = Some(x + w + markdocs_core::layout::OBJ_HGAP);
+                                    }
+                                }
+                            }
+                        }
+                        let cx = cx.unwrap_or(0.0);
+                        let b = Bounds::new(
+                            point(content_x + px(cx), bounds.top() + px(line_top)),
+                            size(px(2.0), px(caret_h)),
+                        );
+                        caret_bounds = Some(b);
+                        caret_quad = Some(fill(b, rgb(0x1a73e8)));
+                    }
+                }
+
+                for (p, _d0, _d1, shaped) in shaped_pieces {
+                    lines.push((line_top, p.x(), shaped, br.kind));
+                }
+
+                if li == 0 && !is_code {
+                    if let Some(m) = marker_text(br.kind) {
+                        let run = TextRun {
+                            len: m.len(),
+                            font: base_font.clone(),
+                            color: rgb(0x9aa0a6).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let sm = window
+                            .text_system()
+                            .shape_line(SharedString::from(m), font_px, &[run], None);
+                        markers.push((line_top, sm));
+                    }
+                }
+            }
+        }
+
+        PrepaintState {
+            lines,
+            markers,
+            bgs,
+            caret: caret_quad,
+            selection: selection_quads,
+            caret_bounds,
+            images,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _rl: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let focus_handle = self.view.read(cx).focus_handle.clone();
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.view.clone()),
+            cx,
+        );
+
+        for q in prepaint.bgs.drain(..) {
+            window.paint_quad(q);
+        }
+
+        for q in prepaint.selection.drain(..) {
+            window.paint_quad(q);
+        }
+
+        let content_x = bounds.left() + plan_content_left(bounds);
+
+        // 图片：块级图片与行内图片共用这条路径，区别只在 left/top 由排版给出
+        for (dx, top, w, h, data) in prepaint.images.drain(..) {
+            let rect = Bounds::new(
+                point(content_x + px(dx), bounds.top() + px(top)),
+                size(px(w), px(h)),
+            );
+            match data {
+                Some(img) => {
+                    let _ =
+                        window.paint_image(rect, rect, gpui::Corners::default(), img, 0, false);
+                }
+                // 加载失败也要占位，否则整块空白看起来像排版错乱
+                None => window.paint_quad(fill(rect, rgb(0xefeeea))),
+            }
+        }
+
+        for (top, x, line, kind) in prepaint.lines.drain(..) {
+            let lh = px(FONT_SIZE * LINE_RATIO * Metrics::scale_for(kind));
+
+            let _ = line.paint(
+                point(content_x + px(x), bounds.top() + px(top)),
+                lh,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+
+        for (top, marker) in prepaint.markers.drain(..) {
+            let lh = px(FONT_SIZE * LINE_RATIO);
+            let _ = marker.paint(
+                point(content_x - px(FONT_SIZE * 1.5), bounds.top() + px(top)),
+                lh,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+
+        if let Some(q) = prepaint.caret.take() {
+            window.paint_quad(q);
+        }
+
+        self.view.update(cx, |v, _| {
+            v.last_caret = prepaint.caret_bounds.take();
+        });
+    }
+}
+
+fn plan_content_left(bounds: Bounds<Pixels>) -> Pixels {
+    let w = bounds.size.width.as_f32();
+    let avail = (w - 2.0 * MARGIN).clamp(280.0, CONTENT_WIDTH);
+    px(((w - avail) / 2.0).max(24.0))
+}
+
+fn build_runs(
+    disp: &BlockDisplay,
+    range: Range<usize>,
+    base_font: &gpui::Font,
+    color: gpui::Hsla,
+    font_px: Pixels,
+    // 链接的显示区间（已由源区间换算过），落在里面的文字改蓝色 + 下划线
+    links: &[(usize, usize)],
+) -> Vec<TextRun> {
+    let _ = font_px;
+    let mut runs: Vec<TextRun> = Vec::new();
+    for seg in &disp.segs {
+        let s = seg.start.max(range.start);
+        let e = seg.end.min(range.end);
+        if e <= s {
+            continue;
+        }
+        let mut f = base_font.clone();
+        f.weight = if seg.style.bold {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        };
+        f.style = if seg.style.italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        };
+        // 幽灵标记用灰字，和正文区分开
+        let c = if seg.ghost { rgb(0xa8adb5).into() } else { color };
+        // 一个样式段可能横跨链接边界，按链接再切一刀
+        let mut p = s;
+        while p < e {
+            let link = if seg.ghost {
+                None
+            } else {
+                links.iter().find(|(a, b)| p >= *a && p < *b).copied()
+            };
+            let end = link.map(|(_, b)| b.min(e)).unwrap_or(e);
+            let lc: gpui::Hsla = if link.is_some() {
+                rgb(0x1a73e8).into()
+            } else {
+                c
+            };
+            runs.push(TextRun {
+                len: end - p,
+                font: f.clone(),
+                color: lc,
+                background_color: if seg.style.code && !seg.ghost {
+                    Some(rgb(0xf0efe9).into())
+                } else {
+                    None
+                },
+                underline: if seg.style.code || link.is_some() {
+                    Some(UnderlineStyle {
+                        color: Some(lc),
+                        thickness: px(1.0),
+                        wavy: false,
+                    })
+                } else {
+                    None
+                },
+                strikethrough: if seg.style.strike {
+                    Some(StrikethroughStyle {
+                        color: Some(lc),
+                        thickness: px(1.0),
+                    })
+                } else {
+                    None
+                },
+            });
+            p = end;
+        }
+    }
+    runs
+}
+
+/// 代码块的词法着色：按 token 区间切成多段 TextRun，未覆盖处用普通代码色。
+fn code_color(t: markdocs_core::CodeToken) -> gpui::Hsla {
+    use markdocs_core::CodeToken::*;
+    match t {
+        Keyword => rgb(0x0b5394).into(),
+        Str => rgb(0xa31515).into(),
+        Comment => rgb(0x6a737d).into(),
+        Number => rgb(0x098658).into(),
+        Type => rgb(0x267f99).into(),
+    }
+}
+
+fn build_code_runs(
+    tokens: &[(usize, usize, markdocs_core::CodeToken)],
+    range: Range<usize>,
+    base_font: &gpui::Font,
+) -> Vec<TextRun> {
+    let default_color: gpui::Hsla = rgb(0x24292f).into();
+    let mut runs: Vec<TextRun> = Vec::new();
+    let mut push = |runs: &mut Vec<TextRun>, a: usize, b: usize, color: gpui::Hsla| {
+        if b <= a {
+            return;
+        }
+        runs.push(TextRun {
+            len: b - a,
+            font: base_font.clone(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+    };
+    let mut cur = range.start;
+    for (s, e, t) in tokens {
+        let (s, e) = ((*s).max(range.start), (*e).min(range.end));
+        if e <= s {
+            continue;
+        }
+        if s > cur {
+            push(&mut runs, cur, s, default_color);
+        }
+        push(&mut runs, s.max(cur), e, code_color(*t));
+        cur = cur.max(e);
+    }
+    if cur < range.end {
+        push(&mut runs, cur, range.end, default_color);
+    }
+    runs
+}
+
+fn push_selection_quad(
+    out: &mut Vec<PaintQuad>,
+    shaped: &ShapedLine,
+    s: usize,
+    e: usize,
+    content_x: Pixels,
+    top: Pixels,
+    lh: f32,
+) {
+    let x0 = shaped.x_for_index(s);
+    let x1 = shaped.x_for_index(e);
+    out.push(fill(
+        Bounds::new(point(content_x + x0, top), size(x1 - x0, px(lh))),
+        rgb(0x9ecbff80),
+    ));
+}
+
+impl BlockRef {
+    fn style_at(&self, byte: usize) -> MdStyle {
+        let mut acc = 0usize;
+        for r in &self.runs {
+            if byte < acc + r.len {
+                return r.style;
+            }
+            acc += r.len;
+        }
+        MdStyle::PLAIN
+    }
+}
+
+/// 一块文本的「显示串」：正文 + 光标处插进来的语法标记。
+///
+/// 排版、光标、选区全部在这个显示坐标系里算，最后再由 `map` 换回源字节。
+struct BlockDisplay {
+    text: String,
+    segs: Vec<Seg>,
+    /// 源字节位置 → 该位置「之前」的显示偏移（不含插在这里的幽灵标记）
+    before: Vec<usize>,
+    /// 源字节位置 → 该位置「之后」的显示偏移（含幽灵标记）
+    after: Vec<usize>,
+}
+
+struct Seg {
+    start: usize,
+    end: usize,
+    style: MdStyle,
+    ghost: bool,
+}
+
+impl BlockDisplay {
+    /// 一段源区间对应的显示区间：起点不含幽灵标记，终点含
+    fn source_span(&self, a: usize, b: usize) -> (usize, usize) {
+        let last = self.before.len().saturating_sub(1);
+        (self.before[a.min(last)], self.after[b.min(last)])
+    }
+
+    /// 光标位置：插在该位置的标记要落在光标左边
+    fn caret_index(&self, byte: usize) -> usize {
+        let last = self.after.len().saturating_sub(1);
+        self.after[byte.min(last)]
+    }
+}
+
+fn push_seg(segs: &mut Vec<Seg>, start: usize, end: usize, style: MdStyle, ghost: bool) {
+    if let Some(last) = segs.last_mut() {
+        if last.end == start && last.style == style && last.ghost == ghost {
+            last.end = end;
+            return;
+        }
+    }
+    segs.push(Seg {
+        start,
+        end,
+        style,
+        ghost,
+    });
+}
+
+fn build_display(br: &BlockRef) -> BlockDisplay {
+    let mut out = String::new();
+    let mut segs: Vec<Seg> = Vec::new();
+    let n = br.text.len();
+    let mut before = vec![0usize; n + 1];
+    let mut after = vec![0usize; n + 1];
+    let mut gi = 0usize;
+    let mut off = 0usize;
+    loop {
+        before[off] = out.len();
+        while gi < br.ghost.len() && br.ghost[gi].0 == off {
+            let start = out.len();
+            out.push_str(&br.ghost[gi].1);
+            let end = out.len();
+            push_seg(&mut segs, start, end, MdStyle::PLAIN, true);
+            gi += 1;
+        }
+        after[off] = out.len();
+        if off >= n {
+            break;
+        }
+        let ch = br.text[off..].chars().next().unwrap();
+        let style = br.style_at(off);
+        let start = out.len();
+        out.push(ch);
+        let len = ch.len_utf8();
+        push_seg(&mut segs, start, out.len(), style, false);
+        for k in off + 1..=off + len {
+            if k <= n {
+                before[k] = out.len();
+                after[k] = out.len();
+            }
+        }
+        off += len;
+    }
+    BlockDisplay {
+        text: out,
+        segs,
+        before,
+        after,
+    }
+}
+
+impl EntityInputHandler for MarkDocs {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        actual_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let block = &self.editor.doc.blocks[self.editor.caret.block];
+        let start = offsets::utf16_to_byte(&block.text, range_utf16.start);
+        let end = offsets::utf16_to_byte(&block.text, range_utf16.end);
+        actual_range.replace(
+            offsets::byte_to_utf16(&block.text, start)..offsets::byte_to_utf16(&block.text, end),
+        );
+        Some(block.text[start..end].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let (a, b) = self
+            .editor
+            .selection_range()
+            .unwrap_or((self.editor.caret, self.editor.caret));
+        if a.block != b.block {
+            return None;
+        }
+        let text = &self.editor.doc.blocks[a.block].text;
+        Some(UTF16Selection {
+            range: offsets::byte_to_utf16(text, a.byte)..offsets::byte_to_utf16(text, b.byte),
+            reversed: false,
+        })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let idx = self.editor.caret.block;
+        let text = self.editor.doc.blocks[idx].text.clone();
+        self.editor.caret.byte = offsets::utf16_to_byte(&text, range_utf16.end);
+        self.editor.anchor = Some(markdocs_core::Caret {
+            block: idx,
+            byte: offsets::utf16_to_byte(&text, range_utf16.start),
+        });
+        cx.notify();
+    }
+
+    fn text_length_utf16(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
+        let text = &self.editor.doc.blocks[self.editor.caret.block].text;
+        Some(text.encode_utf16().count())
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.editor.composition.as_ref().map(|c| {
+            let text = &self.editor.doc.blocks[self.editor.caret.block].text;
+            let start = self.editor.caret.byte;
+            offsets::byte_to_utf16(text, start)..offsets::byte_to_utf16(text, start) + c.encode_utf16().count()
+        })
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.composition = None;
+        cx.notify();
+    }
+
+    /// 上屏 / 粘贴 / 输入法提交都走这里。
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.composition = None;
+        if let Some(range) = range_utf16 {
+            let idx = self.editor.caret.block;
+            let text = self.editor.doc.blocks[idx].text.clone();
+            self.editor.anchor = Some(markdocs_core::Caret {
+                block: idx,
+                byte: offsets::utf16_to_byte(&text, range.start),
+            });
+            self.editor.caret = markdocs_core::Caret {
+                block: idx,
+                byte: offsets::utf16_to_byte(&text, range.end),
+            };
+        }
+        if new_text.contains('\n') {
+            for (i, part) in new_text.split('\n').enumerate() {
+                if i > 0 {
+                    self.editor.enter();
+                }
+                if !part.is_empty() {
+                    self.editor.insert_text(part);
+                }
+            }
+        } else {
+            self.editor.insert_text(new_text);
+        }
+        self.editor.reveal_caret();
+        cx.notify();
+    }
+
+    /// 输入法组合中（拼音候选阶段）。
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range_utf16: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.compose(new_text);
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        _bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        self.last_caret
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let (block, byte) = self.hit_test(point.x, point.y)?;
+        let text = &self.editor.doc.blocks[block].text;
+        Some(offsets::byte_to_utf16(text, byte))
+    }
+}
+
+impl Render for MarkDocs {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 标题栏跟着「有无未保存改动」走，只在真的变了时才调一次系统 API
+        let title = self.window_title();
+        if title != self.title_cache {
+            self.title_cache = title.clone();
+            window.set_window_title(&title);
+        }
+        // 光标落在链接里时，状态栏直接报出目标地址（地址不在正文里，只能这样看到）
+        let link_hint = self
+            .editor
+            .doc
+            .blocks
+            .get(self.editor.caret.block)
+            .and_then(|b| {
+                b.links
+                    .iter()
+                    .find(|l| self.editor.caret.byte >= l.start && self.editor.caret.byte <= l.end)
+                    .map(|l| {
+                    // 长地址截一下，状态栏不该被一条 URL 撑满
+                    let mut h: String = l.href.chars().take(52).collect();
+                    if h.len() < l.href.len() {
+                        h.push('…');
+                    }
+                    format!("链接 → {h}")
+                })
+            });
+        let status_text = if self.is_dirty() {
+            "● 未保存 · Ctrl+S 保存".to_string()
+        } else if let Some(h) = link_hint {
+            h
+        } else {
+            self.status.clone().unwrap_or_else(|| "Ctrl+S 保存".to_string())
+        };
+        let status_color = if self.is_dirty() {
+            rgb(0xd9822b)
+        } else {
+            rgb(0x9aa0a6)
+        };
+        div()
+            .track_focus(&self.focus_handle(cx))
+            .key_context("MarkDocs")
+            .cursor(CursorStyle::IBeam)
+            .size_full()
+            .bg(rgb(0xfaf9f7))
+            .text_size(px(FONT_SIZE))
+            .line_height(px(FONT_SIZE * LINE_RATIO))
+            .font_family("Microsoft YaHei")
+            .on_action(cx.listener(Self::backspace))
+            .on_action(cx.listener(Self::delete_forward))
+            .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::left))
+            .on_action(cx.listener(Self::right))
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::select_left))
+            .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::toggle_bold))
+            .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::save_as))
+            .on_action(cx.listener(Self::open_file))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll_wheel(cx.listener(|this, e: &gpui::ScrollWheelEvent, _w, cx| {
+                let dy = f32::from(e.delta.pixel_delta(px(20.0)).y) as f64;
+                this.scroll_by(-dy, cx);
+            }))
+            // 正文和状态栏上下分栏：状态栏占自己的一行，不再浮在正文上
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            // 正文自己按源坐标绘制，超出可视区必须裁掉，否则会压到状态栏上
+                            .overflow_hidden()
+                            .child(DocElement { view: cx.entity() }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_end()
+                            .px_3()
+                            .py_1()
+                            // 通栏不透明：正文末尾超出可视区的那截由这条状态栏盖住
+                            .bg(rgb(0xfaf9f7))
+                            .border_t_1()
+                            .border_color(rgb(0xe8e6e1))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(status_color)
+                                    .child(status_text),
+                            ),
+                    ),
+            )
+            // 关窗确认层：盖在正文之上，三选一
+            .child(if self.pending_close {
+                let file_name = self
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "未命名文档".to_string());
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::rgba(0x00000033))
+                    .child(
+                        div()
+                            .w(px(380.0))
+                            .p_5()
+                            .rounded(px(10.0))
+                            .bg(rgb(0xffffff))
+                            .shadow_lg()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(rgb(0x2b2b2b))
+                                    .child("有未保存的改动"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(0x6b6f76))
+                                    .child(format!("{file_name} 还没保存，关闭会丢掉刚才的修改。")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("md-cancel")
+                                            .px_3()
+                                            .py_1()
+                                            .rounded(px(6.0))
+                                            .cursor_pointer()
+                                            .text_sm()
+                                            .text_color(rgb(0x3c4043))
+                                            .hover(|s| s.bg(rgb(0xf1f0ee)))
+                                            .child("取消")
+                                            .on_click(cx.listener(Self::confirm_cancel)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("md-discard")
+                                            .px_3()
+                                            .py_1()
+                                            .rounded(px(6.0))
+                                            .cursor_pointer()
+                                            .text_sm()
+                                            .text_color(rgb(0xb03060))
+                                            .hover(|s| s.bg(rgb(0xfdf1f4)))
+                                            .child("不保存")
+                                            .on_click(cx.listener(Self::confirm_discard)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("md-save-close")
+                                            .px_3()
+                                            .py_1()
+                                            .rounded(px(6.0))
+                                            .cursor_pointer()
+                                            .text_sm()
+                                            .text_color(rgb(0xffffff))
+                                            .bg(rgb(0x1a73e8))
+                                            .hover(|s| s.bg(rgb(0x1667d0)))
+                                            .child("保存并关闭")
+                                            .on_click(cx.listener(Self::confirm_save_and_close)),
+                                    ),
+                            ),
+                    )
+            } else {
+                div()
+            })
+    }
+}
+
+// ---------- 启动 ----------
+
+fn load_cjk_font(cx: &mut App) -> bool {
+    // 依次尝试常见中文字体，第一个能加载的即用
+    let candidates = [
+        (r"C:\Windows\Fonts\msyh.ttc", "Microsoft YaHei"),
+        (r"C:\Windows\Fonts\deng.ttf", "DengXian"),
+        (r"C:\Windows\Fonts\simhei.ttf", "SimHei"),
+        (r"C:\Windows\Fonts\simsun.ttc", "SimSun"),
+    ];
+    // 粗体字面单独注册：msyh.ttc 里只有常规字重，
+    // 不把 msyhbd.ttc 加进来，FontWeight::BOLD 就永远拿不到真粗体（只能靠假加粗）。
+    let bold = [
+        r"C:\Windows\Fonts\msyhbd.ttc",
+        r"C:\Windows\Fonts\msyhbd_pc.ttf",
+        r"C:\Windows\Fonts\simhei.ttf",
+    ];
+    let mut ok = false;
+    for (path, _family) in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            let fonts = vec![std::borrow::Cow::Owned(bytes)];
+            if cx.text_system().add_fonts(fonts).is_ok() {
+                ok = true;
+                break;
+            }
+        }
+    }
+    if ok {
+        for path in bold {
+            if let Ok(bytes) = std::fs::read(path) {
+                let _ = cx
+                    .text_system()
+                    .add_fonts(vec![std::borrow::Cow::Owned(bytes)]);
+            }
+        }
+    }
+    ok
+}
+
+/// 一次性测量所有出现的字符的推进宽度：整串 shape 一次，
+/// 用 x_for_index 的差值反推每个字符的宽度，然后喂给核心的 Metrics。
+fn measure_chars(window: &mut Window, text: &str) -> HashMap<char, f32> {
+    let mut map = HashMap::new();
+    let mut chars: Vec<char> = text.chars().collect();
+    chars.retain(|c| !c.is_control());
+    chars.sort_unstable();
+    chars.dedup();
+    if chars.is_empty() {
+        return map;
+    }
+    let sample: String = chars.iter().collect();
+    let font = font("Microsoft YaHei");
+    let run = TextRun {
+        len: sample.len(),
+        font,
+        color: rgb(0x000000).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window
+        .text_system()
+        .shape_line(SharedString::from(sample.clone()), px(FONT_SIZE), &[run], None);
+    let mut byte = 0usize;
+    for c in &chars {
+        let next = byte + c.len_utf8();
+        let w = shaped.x_for_index(next) - shaped.x_for_index(byte);
+        map.insert(*c, f32::from(w).max(0.0));
+        byte = next;
+    }
+    map
+}
+
+/// 从 markdown 源文建一个 Editor：量字宽 → 解析块 → 填图片尺寸。
+/// 启动和 Ctrl+O 打开文件都走这条路，保证两条入口的排版参数完全一致。
+fn build_editor(
+    window: &mut Window,
+    source: &str,
+    base_dir: Option<&std::path::Path>,
+) -> Editor {
+    let widths = measure_chars(window, source);
+    let metrics = Metrics {
+        font_size: FONT_SIZE,
+        line_ratio: LINE_RATIO,
+        max_width: CONTENT_WIDTH,
+        block_gap: 14.0,
+        continuation_indent: CONT_INDENT,
+        measure: None,
+    }
+    .with_measure(move |c| *widths.get(&c).unwrap_or(&(FONT_SIZE * 0.5)));
+
+    let mut doc = Document::default();
+    for (kind, inl, raw) in inline::parse_document(source) {
+        let id = doc.alloc_id();
+        let mut b = Block::new(id, kind, inl.text);
+        b.runs = inl.runs;
+        b.links = inl.links;
+        b.source = Some(raw);
+        // 行内图片：读文件头拿尺寸，排版才能留出正确的高度
+        if !inl.images.is_empty() {
+            b.images = inl
+                .images
+                .into_iter()
+                .map(|mut im| {
+                    im.size = image_size(&im.url, base_dir);
+                    im
+                })
+                .collect();
+        }
+        // 图片块：读文件头拿到原始像素尺寸，排版才能保持比例
+        if kind == BlockKind::Image {
+            if let Some((w, h)) = image_size(&b.text, base_dir) {
+                b = b.with_image(w, h);
+            }
+        }
+        doc.blocks.push(b);
+    }
+    if doc.blocks.is_empty() {
+        doc.push(BlockKind::Paragraph, "");
+    }
+    Editor::new(doc, metrics)
+}
+
+fn sample_document() -> String {
+    r#"# MarkDocs
+
+一个用 Rust 与 GPUI 写的原生 Markdown 编辑器原型。
+
+## 它验证了什么
+
+- 文档模型与渲染分离：**Markdown 只是序列化格式**
+- 段落级排版缓存：改一个字只重排一个段落
+- 三套偏移量互转：UTF-8、UTF-16、字素簇
+- 中文输入法直接可用
+
+## 试试看
+
+在这里打字，按 `Ctrl+B` 加粗，按回车分段。
+中文输入符（拼音候选窗）应该出现在光标下方。
+"#
+    .to_string()
+}
+
+fn main() {
+    application().run(|cx: &mut App| {
+        load_cjk_font(cx);
+
+        let arg = std::env::args().nth(1);
+        let path = arg.as_ref().map(std::path::PathBuf::from);
+        let source = arg
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_else(sample_document);
+        let title = match &path {
+            Some(p) => format!(
+                "MarkDocs — {}",
+                p.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            None => "MarkDocs — 未命名".to_string(),
+        };
+
+        cx.bind_keys([
+            KeyBinding::new("backspace", Backspace, None),
+            KeyBinding::new("delete", DeleteForward, None),
+            KeyBinding::new("enter", InsertNewline, None),
+            KeyBinding::new("left", MoveLeft, None),
+            KeyBinding::new("right", MoveRight, None),
+            KeyBinding::new("up", MoveUp, None),
+            KeyBinding::new("down", MoveDown, None),
+            KeyBinding::new("shift-left", SelectLeft, None),
+            KeyBinding::new("shift-right", SelectRight, None),
+            KeyBinding::new("ctrl-a", SelectAll, None),
+            KeyBinding::new("ctrl-z", Undo, None),
+            KeyBinding::new("ctrl-shift-z", Redo, None),
+            KeyBinding::new("ctrl-b", ToggleBold, None),
+            KeyBinding::new("ctrl-s", Save, None),
+            KeyBinding::new("ctrl-shift-s", SaveAs, None),
+            KeyBinding::new("ctrl-o", OpenFile, None),
+        ]);
+
+        let bounds = Bounds::centered(None, size(px(700.0), px(462.0)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some(title.clone().into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            move |window, cx| {
+                let base_dir = path
+                    .as_ref()
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                    .or_else(|| std::env::current_dir().ok());
+                let mut editor = build_editor(window, &source, base_dir.as_deref());
+                // 调试入口：MARKDOCS_DIRTY=1 让文档一启动就是「已改动」状态，
+                // 用来验证关窗确认层（正常路径要真敲键盘才会变脏）。
+                if std::env::var("MARKDOCS_DIRTY").is_ok() {
+                    editor.revision += 1;
+                }
+                // 调试入口：MARKDOCS_CARET="块序号:字节偏移" 可把光标直接放到指定位置。
+                // 行内图片后面的光标位置没法用合成按键验证（抢不到前台），
+                // 用它就能截图取证。
+                if let Ok(spec) = std::env::var("MARKDOCS_CARET") {
+                    if let Some((b, o)) = spec.split_once(':') {
+                        if let (Ok(b), Ok(o)) = (b.trim().parse::<usize>(), o.trim().parse::<usize>()) {
+                            if let Some(blk) = editor.doc.blocks.get(b) {
+                                let at = o.min(blk.text.len());
+                                editor.set_caret(b, at);
+                            }
+                        }
+                    }
+                }
+                let view = cx.new(|cx| MarkDocs {
+                    editor,
+                    focus_handle: cx.focus_handle(),
+                    last_bounds: None,
+                    last_caret: None,
+                    selecting: false,
+                    path: path.clone(),
+                    status: None,
+                    saved_rev: 0,
+                    title_cache: title.clone(),
+                    images: HashMap::new(),
+                    base_dir: base_dir.clone(),
+                    pending_close: false,
+                    force_close: false,
+                });
+                // 关窗拦截：脏文档先弹确认层，不走系统对话框——弹层归视图层画，
+                // 截图和自动化都能验，也不会让平台线程阻塞在我们的回调里。
+                window.on_window_should_close(cx, {
+                    let view = view.clone();
+                    move |window, cx| {
+                        view.update(cx, |v, cx| v.should_close(window, cx))
+                    }
+                });
+                // 首屏：把光标放进第一段
+                window.focus(&view.read(cx).focus_handle.clone(), cx);
+                view
+            },
+        )
+        .detach_and_log_err(cx);
+
+        cx.activate(true);
+    });
+}

@@ -1,0 +1,473 @@
+//! 块级文档模型。
+//!
+//! 不变量：`Block::text` 是**剥掉 Markdown 标记**的纯文本，
+//! `Block::runs` 精确覆盖 `text` 的全部字节（`sum(run.len) == text.len()`）。
+
+/// 行内样式，可叠加。
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Hash)]
+pub struct Style {
+    pub bold: bool,
+    pub italic: bool,
+    pub code: bool,
+    pub strike: bool,
+}
+
+impl Style {
+    pub const PLAIN: Style = Style {
+        bold: false,
+        italic: false,
+        code: false,
+        strike: false,
+    };
+
+    pub fn bold() -> Self {
+        Style {
+            bold: true,
+            ..Style::PLAIN
+        }
+    }
+
+    pub fn with_bold(self) -> Self {
+        Style { bold: true, ..self }
+    }
+    pub fn with_italic(self) -> Self {
+        Style {
+            italic: true,
+            ..self
+        }
+    }
+    pub fn with_code(self) -> Self {
+        Style { code: true, ..self }
+    }
+    pub fn with_strike(self) -> Self {
+        Style {
+            strike: true,
+            ..self
+        }
+    }
+
+    /// 序列化 / 语法显形用的开标记。顺序固定：code → bold → italic → strike。
+    pub fn open_markers(&self) -> String {
+        let mut s = String::new();
+        if self.code {
+            s.push('`');
+        }
+        if self.bold {
+            s.push_str("**");
+        }
+        if self.italic {
+            s.push('*');
+        }
+        if self.strike {
+            s.push_str("~~");
+        }
+        s
+    }
+
+    /// 闭标记，是开标记的逆序。
+    pub fn close_markers(&self) -> String {
+        let mut s = String::new();
+        if self.strike {
+            s.push_str("~~");
+        }
+        if self.italic {
+            s.push('*');
+        }
+        if self.bold {
+            s.push_str("**");
+        }
+        if self.code {
+            s.push('`');
+        }
+        s
+    }
+
+    /// 描边/底色等视觉差异由视图层决定，这里只给一个粗粒度权重，
+    /// 供度量层区分「粗体略宽」而不必真的加载第二个字体。
+    pub fn width_factor(&self) -> f32 {
+        if self.code {
+            1.0 // 等宽字形宽度由度量层单独处理
+        } else if self.bold {
+            1.03
+        } else {
+            1.0
+        }
+    }
+}
+
+/// 一段连续同样式的文本。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    /// 字节长度
+    pub len: usize,
+    pub style: Style,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BlockKind {
+    Paragraph,
+    Heading(u8),
+    Bullet,
+    Ordered(u64),
+    Quote,
+    CodeFence(Option<Lang>),
+    ThematicBreak,
+    /// 独占一行的图片。`text` 存 URL，原始 `![alt](url)` 留在 `source` 里。
+    /// 图片是**块级对象**：排版时按版心缩放、高度计入块高，不参与文本偏移。
+    Image,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    Rust,
+    Js,
+    Python,
+    Shell,
+    Other,
+}
+
+impl Lang {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Lang::Rust => "rust",
+            Lang::Js => "js",
+            Lang::Python => "python",
+            Lang::Shell => "sh",
+            Lang::Other => "",
+        }
+    }
+
+    pub fn parse(s: &str) -> Lang {
+        match s {
+            "rust" | "rs" => Lang::Rust,
+            "js" | "jsx" | "javascript" | "ts" | "typescript" => Lang::Js,
+            "py" | "python" => Lang::Python,
+            "sh" | "bash" | "shell" | "zsh" => Lang::Shell,
+            _ => Lang::Other,
+        }
+    }
+}
+
+/// 段落里的一张行内图片。
+///
+/// 做法是**对象替换字符**：`text` 里对应位置放一个 `U+FFFC`，
+/// 图片的 URL 和尺寸挂在旁边这张表里。好处是偏移量（UTF-8/UTF-16/字素簇）
+/// 全部沿用原有逻辑，图片在文本里始终"占一个字符"。
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineImage {
+    /// `U+FFFC` 在 `text` 中的字节位置
+    pub pos: usize,
+    pub url: String,
+    /// 原始像素尺寸；None 表示宿主还没读到
+    pub size: Option<(f32, f32)>,
+}
+
+/// 对象替换字符
+pub const OBJ_CHAR: char = '\u{FFFC}';
+
+/// 行内链接：`text[start..end]` 是可见文字，`href` 是目标。
+///
+/// 链接不像图片那样需要替换字符——它的文字就是普通文本，只是多挂一个
+/// 目标地址，所以用一张区间表来记，排版和偏移量都不用改。
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineLink {
+    pub start: usize,
+    pub end: usize,
+    pub href: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    pub kind: BlockKind,
+    pub text: String,
+    pub runs: Vec<Run>,
+    /// 稳定 id：布局缓存、视图 diff、undo 都靠它定位块
+    pub id: u64,
+    /// 原始 Markdown 行（ImportSource）。未编辑的块序列化时原样写回，
+    /// 从而保留用户原有的缩进、`*` 还是 `-`、链接写法等细节。
+    /// 一旦编辑即置空，改由 `kind + runs` 重新生成。
+    pub source: Option<String>,
+    /// 图片的原始像素尺寸 `(宽, 高)`。核心层不认识图片格式，这个值由宿主填进来；
+    /// 排版只依赖它算保持比例的显示尺寸，不知道就按 2:1 估。
+    pub image: Option<(f32, f32)>,
+    /// 行内图片（按 `pos` 升序）
+    pub images: Vec<InlineImage>,
+    /// 行内链接（按 `start` 升序）
+    pub links: Vec<InlineLink>,
+}
+
+impl Block {
+    pub fn new(id: u64, kind: BlockKind, text: impl Into<String>) -> Self {
+        let text = text.into();
+        let len = text.len();
+        let runs = if len == 0 {
+            Vec::new()
+        } else {
+            vec![Run {
+                len,
+                style: Style::PLAIN,
+            }]
+        };
+        Block {
+            kind,
+            text,
+            runs,
+            id,
+            source: None,
+            image: None,
+            images: Vec::new(),
+            links: Vec::new(),
+        }
+    }
+
+    pub fn with_image(mut self, w: f32, h: f32) -> Self {
+        self.image = Some((w, h));
+        self
+    }
+
+    /// 该块被改动：放弃原始源码，之后按模型重新生成。
+    pub fn touch(&mut self) {
+        self.source = None;
+    }
+
+    /// 在 `at` 处插入了 `n` 字节的文本：之后的图片位置整体右移。
+    ///
+    /// 行内图片在模型里只是一个 `U+FFFC` 字符，位置不会自己跟着文本走，
+    /// 少了这一步「在图片前面打字」就会让图片的字节位置失效、序列化时退化成裸字符。
+    pub fn shift_images_after_insert(&mut self, at: usize, n: usize) {
+        if self.images.is_empty() || n == 0 {
+            return;
+        }
+        for im in &mut self.images {
+            if im.pos >= at {
+                im.pos += n;
+            }
+        }
+    }
+
+    /// 删除了 `from..to`：落在区间里的图片一起删掉，之后的图片左移。
+    pub fn shift_images_after_remove(&mut self, from: usize, to: usize) {
+        if self.images.is_empty() || to <= from {
+            return;
+        }
+        self.images.retain(|im| !(im.pos >= from && im.pos < to));
+        for im in &mut self.images {
+            if im.pos >= to {
+                im.pos -= to - from;
+            }
+        }
+    }
+
+    /// 插入文本时的链接区间维护：插在链接前面整体右移，插在链接内部则把链接撑长。
+    pub fn shift_links_after_insert(&mut self, at: usize, n: usize) {
+        if self.links.is_empty() || n == 0 {
+            return;
+        }
+        for l in &mut self.links {
+            if at <= l.start {
+                l.start += n;
+                l.end += n;
+            } else if at < l.end {
+                l.end += n;
+            }
+        }
+    }
+
+    /// 删除区间时的链接区间维护：整体删掉的链接丢弃，被切到的收缩或截断。
+    pub fn shift_links_after_remove(&mut self, from: usize, to: usize) {
+        if self.links.is_empty() || to <= from {
+            return;
+        }
+        let d = to - from;
+        for l in &mut self.links {
+            if l.end <= from {
+                continue;
+            }
+            if l.start >= to {
+                l.start -= d;
+                l.end -= d;
+                continue;
+            }
+            // 有交集：把被删掉的部分从区间里扣掉
+            let new_start = if l.start >= from { from } else { l.start };
+            let new_end = if l.end >= to { l.end - d } else { from };
+            l.start = new_start;
+            l.end = new_end;
+        }
+        self.links.retain(|l| l.end > l.start);
+    }
+
+    pub fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// 空段落可与相邻段落合并（代码块的空行不算）。
+    pub fn is_mergeable(&self) -> bool {
+        self.text.is_empty()
+            && !matches!(
+                self.kind,
+                BlockKind::CodeFence(_) | BlockKind::ThematicBreak | BlockKind::Image
+            )
+    }
+
+    pub fn style_at(&self, byte: usize) -> Style {
+        let mut acc = 0usize;
+        for r in &self.runs {
+            if byte < acc + r.len {
+                return r.style;
+            }
+            acc += r.len;
+        }
+        Style::PLAIN
+    }
+
+    /// 把 runs 修剪到 `[start, end)` 区间（用于切分一个段落）。
+    pub fn slice_runs(&self, start: usize, end: usize) -> Vec<Run> {
+        let mut out = Vec::new();
+        let mut acc = 0usize;
+        for r in &self.runs {
+            let r_start = acc;
+            let r_end = acc + r.len;
+            acc = r_end;
+            if r_end <= start || r_start >= end {
+                continue;
+            }
+            let s = start.max(r_start);
+            let e = end.min(r_end);
+            if e > s {
+                out.push(Run {
+                    len: e - s,
+                    style: r.style,
+                });
+            }
+        }
+        out
+    }
+
+    /// 在 `at` 处按样式切分（插入文本时用）。
+    pub fn insert_run_at(&mut self, at: usize, style: Style, len: usize) {
+        if len == 0 {
+            return;
+        }
+        let mut new_runs = Vec::with_capacity(self.runs.len() + 1);
+        let mut acc = 0usize;
+        let mut inserted = false;
+        for r in &self.runs {
+            let r_start = acc;
+            let r_end = acc + r.len;
+            if !inserted && at <= r_start {
+                new_runs.push(Run { len, style });
+                inserted = true;
+            }
+            if at > r_start && at < r_end {
+                let left = at - r_start;
+                new_runs.push(Run {
+                    len: left,
+                    style: r.style,
+                });
+                new_runs.push(Run { len, style });
+                inserted = true;
+                new_runs.push(Run {
+                    len: r.len - left,
+                    style: r.style,
+                });
+            } else {
+                new_runs.push(r.clone());
+            }
+            acc = r_end;
+        }
+        if !inserted {
+            new_runs.push(Run { len, style });
+        }
+        self.runs = new_runs;
+        self.normalize_runs();
+    }
+
+    /// 合并相邻同样式区间、裁剪越界、补齐空洞。
+    pub fn normalize_runs(&mut self) {
+        let total = self.text.len();
+        if total == 0 {
+            self.runs.clear();
+            return;
+        }
+        let mut out: Vec<Run> = Vec::with_capacity(self.runs.len() + 1);
+        let mut acc = 0usize;
+        for r in &self.runs {
+            if r.len == 0 || acc >= total {
+                continue;
+            }
+            let len = r.len.min(total - acc);
+            match out.last_mut() {
+                Some(last) if last.style == r.style => last.len += len,
+                _ => out.push(Run { len, style: r.style }),
+            }
+            acc += len;
+        }
+        if acc < total {
+            let style = out.last().map(|r| r.style).unwrap_or(Style::PLAIN);
+            match out.last_mut() {
+                Some(last) if last.style == style => last.len += total - acc,
+                _ => out.push(Run {
+                    len: total - acc,
+                    style,
+                }),
+            }
+        }
+        self.runs = out;
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Document {
+    pub blocks: Vec<Block>,
+    pub(crate) next_id: u64,
+}
+
+impl Document {
+    pub fn new() -> Self {
+        let mut d = Document {
+            blocks: Vec::new(),
+            next_id: 0,
+        };
+        let id = d.alloc_id();
+        d.blocks.push(Block::new(id, BlockKind::Paragraph, ""));
+        d
+    }
+
+    pub fn alloc_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// 由外部（如文件加载）给定 id 的块直接推入。
+    pub fn push(&mut self, kind: BlockKind, text: impl Into<String>) -> usize {
+        let id = self.alloc_id();
+        self.blocks.push(Block::new(id, kind, text));
+        self.blocks.len() - 1
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.blocks.iter().map(|b| b.len()).sum()
+    }
+
+    pub fn char_count(&self) -> usize {
+        self.blocks.iter().map(|b| b.text.chars().count()).sum()
+    }
+
+    pub fn index_of(&self, id: u64) -> Option<usize> {
+        self.blocks.iter().position(|b| b.id == id)
+    }
+
+    /// 全文纯文本（求解锚点、导出用）。
+    pub fn plain_text(&self) -> String {
+        self.blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}

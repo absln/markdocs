@@ -1,0 +1,8 @@
+[package]
+name = "markdocs-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MarkDocs 的文档模型、编辑内核与段落级排版缓存（纯 std，无 GPU 依赖）"
+
+[dependencies]

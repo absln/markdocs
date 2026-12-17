@@ -1,0 +1,662 @@
+//! 行内语法：解析、序列化、以及「光标处语法显形」的幽灵标记。
+//!
+//! ArcMD 的做法是「输入 `**粗体**` 即刻原地成形，按一次 ⌫ 退回字面原文」。
+//! 本模块对应它的两个时刻：
+//! - [`parse`]：把一行 Markdown 变成 (纯文本, runs)，标记被吃掉；
+//! - [`ghost_markers`]：光标落入该块时，在 run 边界现算出应该显示的标记字符，
+//!   只参与排版和绘制，不改数据 —— 所以「按 ⌫ 退回源码」不需要额外一条撤销记录。
+
+use crate::model::{Block, BlockKind, InlineImage, InlineLink, Lang, Run, Style};
+
+/// 解析结果：纯文本 + 样式区间 + 行内图片 + 行内链接。
+pub struct Inline {
+    pub text: String,
+    pub runs: Vec<Run>,
+    pub images: Vec<InlineImage>,
+    pub links: Vec<InlineLink>,
+}
+
+fn push_run(runs: &mut Vec<Run>, style: Style, len: usize) {
+    if len == 0 {
+        return;
+    }
+    match runs.last_mut() {
+        Some(last) if last.style == style => last.len += len,
+        _ => runs.push(Run { len, style }),
+    }
+}
+
+/// 扫描 `![alt](url)` 或 `![alt](url "title")`，返回 (URL, 消耗字节数)。
+fn scan_image(s: &str) -> Option<(String, usize)> {
+    debug_assert!(s.starts_with("!["));
+    let close = s.find("](")?;
+    let after = &s[close + 2..];
+    let end = after.find(')')?;
+    let mut url = after[..end].trim();
+    // 去掉可选的 title
+    if let Some(sp) = url.find(char::is_whitespace) {
+        let (u, rest) = url.split_at(sp);
+        if rest.trim().starts_with('"') || rest.trim().starts_with('\'') {
+            url = u;
+        }
+    }
+    if url.is_empty() {
+        return None;
+    }
+    Some((url.to_string(), close + 2 + end + 1))
+}
+
+/// 扫描 `[text](url)` 或 `[text](url "title")`，返回 (可见文字, URL, 消耗字节数)。
+///
+/// 不支持嵌套方括号（`[a [b] c](url)`）——CommonMark 允许，但那种写法在文档里极少，
+/// 为它维护一个括号配平栈不值得；扫不到就当成普通方括号字符。
+fn scan_link(s: &str) -> Option<(String, String, usize)> {
+    debug_assert!(s.starts_with('['));
+    let close = s.find("](")?;
+    let after = &s[close + 2..];
+    let end = after.find(')')?;
+    let mut href = after[..end].trim();
+    if let Some(sp) = href.find(char::is_whitespace) {
+        let (u, rest) = href.split_at(sp);
+        if rest.trim().starts_with('"') || rest.trim().starts_with('\'') {
+            href = u;
+        }
+    }
+    if href.is_empty() {
+        return None;
+    }
+    Some((
+        s[1..close].to_string(),
+        href.to_string(),
+        close + 2 + end + 1,
+    ))
+}
+
+/// 解析一行行内 Markdown。
+///
+/// 支持 `**粗体**`、`*斜体*`、`` `代码` ``、`~~删除线~~`、`[文字](链接)`。
+/// 代码片段内不再解析其余标记（与 CommonMark 一致）。
+pub fn parse(src: &str) -> Inline {
+    let mut text = String::with_capacity(src.len());
+    let mut runs: Vec<Run> = Vec::new();
+    let mut images: Vec<InlineImage> = Vec::new();
+    let mut links: Vec<InlineLink> = Vec::new();
+    let mut style = Style::PLAIN;
+
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &src[i..];
+        // 行内图片：整段吃掉，文本里换成一个对象替换字符
+        if rest.starts_with("![") {
+            if let Some((url, consumed)) = scan_image(rest) {
+                images.push(InlineImage {
+                    pos: text.len(),
+                    url,
+                    size: None,
+                });
+                text.push(crate::model::OBJ_CHAR);
+                push_run(&mut runs, style, crate::model::OBJ_CHAR.len_utf8());
+                i += consumed;
+                continue;
+            }
+        }
+        // 行内链接：标记吃掉，只留可见文字 + 区间表
+        if rest.starts_with('[') {
+            if let Some((label, href, consumed)) = scan_link(rest) {
+                let start = text.len();
+                text.push_str(&label);
+                push_run(&mut runs, style, label.len());
+                links.push(InlineLink {
+                    start,
+                    end: text.len(),
+                    href,
+                });
+                i += consumed;
+                continue;
+            }
+        }
+        // 代码片段整体吃掉，内部不解析
+        if rest.starts_with('`') && !style.code {
+            if let Some(end) = rest[1..].find('`') {
+                let inner = &rest[1..1 + end];
+                text.push_str(inner);
+                push_run(&mut runs, style.with_code(), inner.len());
+                i += 1 + end + 1;
+                continue;
+            }
+        }
+        if rest.starts_with("**") {
+            style.bold = !style.bold;
+            i += 2;
+            continue;
+        }
+        if rest.starts_with("~~") {
+            style.strike = !style.strike;
+            i += 2;
+            continue;
+        }
+        if rest.starts_with('*') {
+            style.italic = !style.italic;
+            i += 1;
+            continue;
+        }
+        let c = rest.chars().next().unwrap();
+        let len = c.len_utf8();
+        text.push(c);
+        push_run(&mut runs, style, len);
+        i += len;
+    }
+
+    Inline { text, runs, images, links }
+}
+
+/// 把模型的 runs 还原成 Markdown 行内串。
+///
+/// 逐字节走一遍文本，顺手在图片位置写回 `![](url)`、在链接区间边界写回
+/// `[` / `](href)`——图片和链接都是"旁表里的一条记录"，序列化时才重新长成语法。
+pub fn serialize_inline(block: &Block) -> String {
+    if let Some(src) = &block.source {
+        return src.clone();
+    }
+    let text = &block.text;
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut acc = 0usize;
+    for r in &block.runs {
+        let end = (acc + r.len).min(text.len());
+        if end <= acc {
+            continue;
+        }
+        out.push_str(&r.style.open_markers());
+        let mut p = acc;
+        while p < end {
+            for l in &block.links {
+                if l.start == p {
+                    out.push('[');
+                }
+            }
+            let ch = text[p..].chars().next().unwrap();
+            if ch == crate::model::OBJ_CHAR {
+                if let Some(img) = block.images.iter().find(|i| i.pos == p) {
+                    out.push_str("![](");
+                    out.push_str(&img.url);
+                    out.push(')');
+                    p += ch.len_utf8();
+                    continue;
+                }
+            }
+            out.push(ch);
+            p += ch.len_utf8();
+            for l in &block.links {
+                if l.end == p {
+                    out.push_str("](");
+                    out.push_str(&l.href);
+                    out.push(')');
+                }
+            }
+        }
+        out.push_str(&r.style.close_markers());
+        acc = end;
+    }
+    out
+}
+
+/// 解析独占一行的图片：成功返回 URL。
+pub fn parse_image_line(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("![")?;
+    let close = rest.find("](")?;
+    let after = &rest[close + 2..];
+    let end = after.rfind(')')?;
+    if end + 1 != after.len() {
+        return None;
+    }
+    let url = after[..end].trim();
+    if url.is_empty() {
+        return None;
+    }
+    Some(url)
+}
+
+/// 块前缀（`# `、`- `、`> `、` ```rust `）。
+pub fn block_prefix(kind: BlockKind) -> String {
+    match kind {
+        BlockKind::Paragraph => String::new(),
+        BlockKind::Heading(level) => format!("{} ", "#".repeat(level.clamp(1, 6) as usize)),
+        BlockKind::Bullet => "- ".to_string(),
+        BlockKind::Ordered(n) => format!("{n}. "),
+        BlockKind::Quote => "> ".to_string(),
+        BlockKind::CodeFence(lang) => match lang {
+            Some(l) => format!("```{}", l.as_str()),
+            None => "```".to_string(),
+        },
+        BlockKind::ThematicBreak => "---".to_string(),
+        BlockKind::Image => "![](".to_string(),
+    }
+}
+
+/// 整块序列化（含前缀）。
+pub fn serialize_block(block: &Block) -> String {
+    if let Some(src) = &block.source {
+        return src.clone();
+    }
+    if block.kind == BlockKind::ThematicBreak {
+        return "---".to_string();
+    }
+    if block.kind == BlockKind::Image {
+        // 没编辑过的图片块走上面的 source 原样写回；走到这里说明 alt 已丢，
+        // 只能生成一个空 alt 的等价写法，路径不丢。
+        return format!("![]({})", block.text);
+    }
+    let mut s = block_prefix(block.kind);
+    s.push_str(&serialize_inline(block));
+    s
+}
+
+/// 文档序列化：块之间用空行分隔（与 Typora/ArcMD 一致）。
+///
+/// 空块本身就是「一个空行」，所以它两侧不再额外补空行——否则读进来再写出去，
+/// 文件里的每个空行都会翻倍。
+pub fn serialize_document(doc: &crate::model::Document) -> String {
+    let mut out = String::new();
+    let blank = |b: &Block| b.text.is_empty() && !matches!(b.kind, BlockKind::CodeFence(_));
+    for (i, b) in doc.blocks.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+            let prev = &doc.blocks[i - 1];
+            let prev_fence = matches!(prev.kind, BlockKind::CodeFence(_));
+            if !blank(prev) && !blank(b) && !prev_fence {
+                out.push('\n');
+            }
+        }
+        out.push_str(&serialize_block(b));
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// 幽灵标记：`(字节位置, 标记文本)`。光标在本块时调用。
+///
+/// 只给出「应该在哪个位置显示什么字符」，不改 `block.text`，
+/// 所以排版/命中测试只需在插入这些字符后的坐标系里算一次。
+pub fn ghost_markers(block: &Block) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    if matches!(block.kind, BlockKind::CodeFence(_) | BlockKind::Image) {
+        return out;
+    }
+    let mut acc = 0usize;
+    for r in &block.runs {
+        let open = r.style.open_markers();
+        let close = r.style.close_markers();
+        if !open.is_empty() {
+            out.push((acc, open));
+            out.push((acc + r.len, close));
+        }
+        acc += r.len;
+    }
+    let prefix = block_prefix(block.kind);
+    if !prefix.is_empty() {
+        out.push((0, prefix));
+    }
+    // 链接：Typora 的规矩是光标进块就把方括号现出来。
+    // 只现 `[` `]`，不现 `](url)`——链接地址在模型里是旁表字段、不是文本，
+    // 现出来也编辑不了，反而把一行撑爆（40 个字符的 URL 会顶穿版心）。
+    // 目标地址改由状态栏显示。
+    for l in &block.links {
+        out.push((l.start, "[".to_string()));
+        out.push((l.end, "]".to_string()));
+    }
+    out.sort_by_key(|(p, _)| *p);
+    out
+}
+
+/// 行内代码块的语法高亮：只做「语言标记 + 简单状态机」的最小演示。
+/// 真实实现应接 tree-sitter；这里保证接口稳定。
+pub fn code_lines(lang: Option<Lang>, text: &str) -> Vec<(usize, usize, Style)> {
+    let _ = lang;
+    let mut spans = Vec::new();
+    let mut acc = 0usize;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        if trimmed.starts_with("//") || trimmed.starts_with('#') {
+            spans.push((acc + indent, line.trim_end().len(), Style::PLAIN));
+        }
+        acc += line.len();
+    }
+    spans
+}
+
+/// 从 Markdown 源码（整篇）分块解析。
+pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
+    let mut out = Vec::new();
+    let mut in_fence: Option<Option<Lang>> = None;
+    let mut fence_buf = String::new();
+    let mut fence_raw = String::new();
+
+    for raw_line in src.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if let Some(lang) = in_fence {
+            if line.trim_start().starts_with("```") {
+                let inline = Inline {
+                    text: fence_buf.clone(),
+                    runs: if fence_buf.is_empty() {
+                        vec![]
+                    } else {
+                        vec![Run {
+                            len: fence_buf.len(),
+                            style: Style::PLAIN,
+                        }]
+                    },
+                    images: vec![],
+                    links: vec![],
+                };
+                out.push((BlockKind::CodeFence(lang), inline, fence_raw.clone()));
+                fence_buf.clear();
+                fence_raw.clear();
+                in_fence = None;
+            } else {
+                fence_buf.push_str(line);
+                fence_buf.push('\n');
+                fence_raw.push_str(line);
+                fence_raw.push('\n');
+            }
+            continue;
+        }
+
+        if line.trim_start().starts_with("```") {
+            let tag = line.trim_start().trim_start_matches('`').trim();
+            in_fence = Some(if tag.is_empty() {
+                None
+            } else {
+                Some(Lang::parse(tag))
+            });
+            fence_raw = line.to_string();
+            fence_raw.push('\n');
+            continue;
+        }
+
+        if line.trim().is_empty() {
+            out.push((BlockKind::Paragraph, Inline { text: String::new(), runs: vec![], images: vec![] , links: Vec::new() }, String::new()));
+            continue;
+        }
+
+        if line.trim() == "---" || line.trim() == "***" {
+            out.push((
+                BlockKind::ThematicBreak,
+                Inline { text: String::new(), runs: vec![], images: vec![], links: Vec::new() },
+                line.to_string(),
+            ));
+            continue;
+        }
+
+        // 独占一行的图片：![alt](url)
+        if let Some(url) = parse_image_line(line.trim()) {
+            out.push((
+                BlockKind::Image,
+                Inline { text: url.to_string(), runs: vec![], images: vec![], links: Vec::new() },
+                line.to_string(),
+            ));
+            continue;
+        }
+
+        let (kind, rest) = split_prefix(line);
+        let inline = parse(rest);
+        out.push((kind, inline, line.to_string()));
+    }
+
+    // 未闭合的代码块也要落地，不能丢内容
+    if let Some(lang) = in_fence {
+        out.push((
+            BlockKind::CodeFence(lang),
+            Inline {
+                text: fence_buf.clone(),
+                runs: if fence_buf.is_empty() {
+                    vec![]
+                } else {
+                    vec![Run {
+                        len: fence_buf.len(),
+                        style: Style::PLAIN,
+                    }]
+                },
+                images: vec![],
+                links: vec![],
+            },
+            fence_raw,
+        ));
+    }
+
+    out
+}
+
+fn split_prefix(line: &str) -> (BlockKind, &str) {
+    let t = line.trim_start();
+    let indent_len = line.len() - t.len();
+
+    if let Some(rest) = t.strip_prefix("###### ") {
+        return (BlockKind::Heading(6), rest);
+    }
+    for (marker, level) in [
+        ("##### ", 5u8),
+        ("#### ", 4),
+        ("### ", 3),
+        ("## ", 2),
+        ("# ", 1),
+    ] {
+        if let Some(rest) = t.strip_prefix(marker) {
+            return (BlockKind::Heading(level), rest);
+        }
+    }
+    if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| t.strip_prefix("+ ")) {
+        return (BlockKind::Bullet, rest);
+    }
+    if let Some(rest) = t.strip_prefix("> ") {
+        return (BlockKind::Quote, rest);
+    }
+    // 有序列表：1. 2. …
+    let digit_end = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+    if digit_end > 0 && digit_end < t.len() && t[digit_end..].starts_with(". ") {
+        if let Ok(n) = t[..digit_end].parse::<u64>() {
+            return (BlockKind::Ordered(n), &t[digit_end + 2..]);
+        }
+    }
+    let _ = indent_len;
+    (BlockKind::Paragraph, t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_basic_inline() {
+        let i = parse("a**b**c");
+        assert_eq!(i.text, "abc");
+        assert_eq!(i.runs.len(), 3);
+        assert!(i.runs[1].style.bold);
+    }
+
+    #[test]
+    fn parse_nested_bold_italic() {
+        let i = parse("***x***");
+        assert_eq!(i.text, "x");
+        assert!(i.runs[0].style.bold && i.runs[0].style.italic);
+    }
+
+    #[test]
+    fn code_span_swallows_markers() {
+        let i = parse("`a**b**`");
+        assert_eq!(i.text, "a**b**");
+        assert!(i.runs[0].style.code);
+    }
+
+    #[test]
+    fn roundtrip_through_model() {
+        let inline = parse("前**粗体**后`code`");
+        let mut b = Block::new(1, BlockKind::Paragraph, inline.text);
+        b.runs = inline.runs;
+        let md = serialize_block(&b);
+        let back = parse(&md);
+        assert_eq!(back.text, "前粗体后code");
+        assert_eq!(back.runs.len(), b.runs.len());
+    }
+
+    #[test]
+    fn link_becomes_text_plus_span() {
+        let i = parse("看[官方文档](https://example.com/a?b=1)吧");
+        assert_eq!(i.text, "看官方文档吧");
+        assert_eq!(i.links.len(), 1);
+        let l = &i.links[0];
+        assert_eq!(&i.text[l.start..l.end], "官方文档");
+        assert_eq!(l.href, "https://example.com/a?b=1");
+    }
+
+    #[test]
+    fn link_roundtrips_through_model() {
+        let inline = parse("前[a b](https://x.dev)后");
+        let mut b = Block::new(1, BlockKind::Paragraph, inline.text.clone());
+        b.runs = inline.runs;
+        b.links = inline.links;
+        let md = serialize_block(&b);
+        assert_eq!(md, "前[a b](https://x.dev)后");
+        // 再解析一次，区间应该还在同一个位置
+        let back = parse(&md);
+        assert_eq!(back.links.len(), 1);
+        assert_eq!(&back.text[back.links[0].start..back.links[0].end], "a b");
+    }
+
+    #[test]
+    fn link_label_is_taken_literally() {
+        // 链接文字里不再解析强调：`**` 原样留在文字里，写法往返一致
+        let inline = parse("[a**b**c](https://x.dev)");
+        assert_eq!(inline.text, "a**b**c");
+        let mut b = Block::new(1, BlockKind::Paragraph, inline.text);
+        b.runs = inline.runs;
+        b.links = inline.links;
+        assert_eq!(serialize_block(&b), "[a**b**c](https://x.dev)");
+    }
+
+    #[test]
+    fn link_with_title_keeps_only_url() {
+        let i = parse("[a](https://x.dev \"标题\")");
+        assert_eq!(i.links[0].href, "https://x.dev");
+    }
+
+    #[test]
+    fn broken_link_syntax_falls_back_to_plain_text() {
+        let i = parse("[没有目标] 和 [空]()");
+        assert!(i.links.is_empty());
+        assert_eq!(i.text, "[没有目标] 和 [空]()");
+    }
+
+    #[test]
+    fn link_ghost_markers_show_brackets() {
+        let mut b = Block::new(1, BlockKind::Paragraph, "看文档吧");
+        b.links = vec![InlineLink {
+            start: 3,
+            end: 9,
+            href: "https://x.dev".into(),
+        }];
+        let g = ghost_markers(&b);
+        assert_eq!(g[0], (3, "[".to_string()));
+        assert_eq!(g[1], (9, "]".to_string()));
+    }
+
+    #[test]
+    fn untouched_source_is_preserved() {
+        let src = "*  原来的列表符号和缩进";
+        let mut d = crate::model::Document {
+            blocks: vec![],
+            ..Default::default()
+        };
+        let (kind, inline, raw) = {
+            let mut v = parse_document(src);
+            v.remove(0)
+        };
+        let mut b = Block::new(1, kind, inline.text);
+        b.runs = inline.runs;
+        b.source = Some(raw);
+        d.blocks.push(b);
+        // 单个块写入时会补一个行尾换行，内容本身完全不动
+        assert_eq!(serialize_document(&d), format!("{src}\n"));
+    }
+
+    #[test]
+    fn blank_lines_roundtrip() {
+        let src = "# 标题\n\n正文一\n\n正文二\n";
+        let mut d = crate::model::Document::default();
+        for (kind, inline, raw) in parse_document(src) {
+            let id = d.alloc_id();
+            let mut b = Block::new(id, kind, inline.text);
+            b.runs = inline.runs;
+            b.source = Some(raw);
+            d.blocks.push(b);
+        }
+        assert_eq!(serialize_document(&d), src);
+    }
+
+    #[test]
+    fn edited_block_regenerates() {
+        let mut b = Block::new(1, BlockKind::Bullet, "x");
+        b.source = Some("* x".into());
+        b.touch();
+        assert_eq!(serialize_block(&b), "- x");
+    }
+
+    #[test]
+    fn image_line_becomes_image_block_and_roundtrips() {
+        let src = "# 标题\n\n![截图](./shot.png)\n\n正文\n";
+        let v = parse_document(src);
+        let (kind, inline, raw) = &v[2];
+        assert_eq!(*kind, BlockKind::Image);
+        assert_eq!(inline.text, "./shot.png");
+        assert_eq!(raw, "![截图](./shot.png)");
+
+        // 未编辑：原样写回，alt 不丢
+        let mut b = Block::new(1, BlockKind::Image, "./shot.png");
+        b.source = Some(raw.clone());
+        assert_eq!(serialize_block(&b), "![截图](./shot.png)");
+
+        // 编辑后（source 被清掉）：结构化重生成，路径保住
+        b.touch();
+        assert_eq!(serialize_block(&b), "![](./shot.png)");
+    }
+
+    #[test]
+    fn image_line_parser_ignores_inline_images() {
+        // 行内出现的图片语法不当成块级图片
+        assert!(parse_image_line("正文里 ![](a.png) 不是块").is_none());
+        assert!(parse_image_line("![]()").is_none());
+        assert_eq!(parse_image_line("![](a.png)"), Some("a.png"));
+    }
+
+    #[test]
+    fn inline_image_becomes_object_char() {
+        let v = parse("前文 ![](a.png) 后文");
+        assert!(v.images.len() == 1);
+        assert_eq!(v.images[0].url, "a.png");
+        // 图片在文本里就是恰好一个字符
+        assert_eq!(v.text, "前文 \u{FFFC} 后文");
+        // 位置是对象字符的字节偏移
+        assert_eq!(&v.text[v.images[0].pos..v.images[0].pos + 3], "\u{FFFC}");
+
+        let mut b = Block::new(1, BlockKind::Paragraph, v.text.clone());
+        b.runs = v.runs;
+        b.images = v.images;
+        b.touch();
+        assert_eq!(serialize_inline(&b), "前文 ![](a.png) 后文");
+    }
+
+    #[test]
+    fn headings_and_lists() {
+        let v = parse_document("# 标题\n\n- 项目\n1. 第一\n> 引用\n```rust\nfn main(){}\n```");
+        assert_eq!(v[0].0, BlockKind::Heading(1));
+        assert_eq!(v[0].1.text, "标题");
+        assert_eq!(v[2].0, BlockKind::Bullet);
+        assert_eq!(v[3].0, BlockKind::Ordered(1));
+        assert_eq!(v[4].0, BlockKind::Quote);
+        assert!(matches!(v[5].0, BlockKind::CodeFence(Some(Lang::Rust))));
+        assert!(v[5].1.text.contains("fn main"));
+    }
+}

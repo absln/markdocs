@@ -1,0 +1,951 @@
+//! 段落级排版 + 布局缓存。
+//!
+//! 这里是「百万字不卡」的关键：**段落是排版的最小单位，也是缓存的最小单位。**
+//! 改一个字只需要重排那一个段落，再用 Fenwick 树更新一次高度，
+//! 视口定位靠前缀和二分，代价 O(log n)，与文档总长无关。
+//!
+//! 度量层 [`Metrics`] 是替身：真正的字形宽度来自 cosmic-text/HarfRust 的 shaping 结果。
+//! 换掉 `char_width` 的实现即可接入真实排版，缓存策略不用改。
+
+use std::sync::Arc;
+
+use crate::model::{Block, BlockKind, Style};
+
+/// 行内图片行上下留白（半量在行顶）
+pub const OBJ_VGAP: f32 = 10.0;
+/// 行内图片与前后文字的水平间隙
+pub const OBJ_HGAP: f32 = 6.0;
+
+/// 真实字形宽度来源：给一个字符，返回它在当前字号下的推进宽度。
+/// 视图层用平台上真实的 shaping 结果填进来（见 `markdocs-app`），
+/// 核心的排版、断行、高度计算因此和屏幕上的行完全一致。
+pub type MeasureFn = Arc<dyn Fn(char) -> f32 + Send + Sync>;
+
+#[derive(Clone)]
+pub struct Metrics {
+    /// 正文字号（逻辑像素）
+    pub font_size: f32,
+    /// 行高倍数
+    pub line_ratio: f32,
+    /// 版心宽度
+    pub max_width: f32,
+    /// 块与块之间的额外间距
+    pub block_gap: f32,
+    /// 折行后的续行缩进（0 表示续行顶格）。续行缩进是排版参数而不是绘制偏移，
+    /// 因为它会吃掉可用宽度、影响断行位置。
+    pub continuation_indent: f32,
+    /// 真实度量；为 None 时退回内置的近似字宽
+    pub measure: Option<MeasureFn>,
+}
+
+impl std::fmt::Debug for Metrics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Metrics")
+            .field("font_size", &self.font_size)
+            .field("line_ratio", &self.line_ratio)
+            .field("max_width", &self.max_width)
+            .field("block_gap", &self.block_gap)
+            .field("continuation_indent", &self.continuation_indent)
+            .field("measure", &self.measure.is_some())
+            .finish()
+    }
+}
+
+impl Default for Metrics {
+    fn default() -> Self {
+        Metrics {
+            font_size: 17.0,
+            line_ratio: 1.75,
+            max_width: 760.0,
+            block_gap: 14.0,
+            continuation_indent: 0.0,
+            measure: None,
+        }
+    }
+}
+
+impl Metrics {
+    pub fn with_measure(mut self, f: impl Fn(char) -> f32 + Send + Sync + 'static) -> Self {
+        self.measure = Some(Arc::new(f));
+        self
+    }
+
+    pub fn line_height(&self) -> f32 {
+        self.font_size * self.line_ratio
+    }
+
+    /// 单个字符的推进宽度。等宽/中文/西文分别处理。
+    pub fn char_width(&self, c: char, style: Style, scale: f32) -> f32 {
+        if let Some(measure) = &self.measure {
+            return measure(c) * scale * if style.bold { 1.02 } else { 1.0 };
+        }
+        let em = self.font_size * scale;
+        if style.code {
+            // 等宽字体：中文按两个等宽格
+            return if is_wide(c) { em * 1.05 } else { em * 0.55 };
+        }
+        let base = if is_wide(c) {
+            em
+        } else if c.is_ascii() {
+            if c == ' ' {
+                em * 0.28
+            } else if c.is_ascii_punctuation() {
+                em * 0.32
+            } else {
+                em * 0.52
+            }
+        } else {
+            em * 0.62
+        };
+        base * style.width_factor()
+    }
+
+    /// 标题的字号缩放
+    pub fn scale_for(kind: BlockKind) -> f32 {
+        match kind {
+            BlockKind::Heading(1) => 1.9,
+            BlockKind::Heading(2) => 1.55,
+            BlockKind::Heading(3) => 1.3,
+            BlockKind::Heading(4) => 1.15,
+            BlockKind::Heading(_) => 1.05,
+            BlockKind::CodeFence(_) => 0.9,
+            _ => 1.0,
+        }
+    }
+}
+
+fn is_wide(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x115F |
+        0x2E80..=0x303E |
+        0x3041..=0x33FF |
+        0x3400..=0x4DBF |
+        0x4E00..=0x9FFF |
+        0xA000..=0xA4CF |
+        0xAC00..=0xD7A3 |
+        0xF900..=0xFAFF |
+        0xFE30..=0xFE6F |
+        0xFF00..=0xFF60 |
+        0xFFE0..=0xFFE6 |
+        0x1F300..=0x1F64F |
+        0x1F900..=0x1F9FF |
+        0x20000..=0x3FFFF
+    )
+}
+
+/// 行首禁则：这些字符不能出现在行首（排版里的「避头尾」）。
+fn no_line_start(c: char) -> bool {
+    matches!(c, '，' | '。' | '、' | '；' | '：' | '！' | '？' | '）' | '」' | '』' | '】' | '》' | '”' | '’' | ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '%')
+}
+
+/// 一行里的一个片段：文本段或者一个行内对象。
+///
+/// 图片在文本里是 `U+FFFC`，shape 的时候不能把它当字形排进去，
+/// 所以一行会被切成「文本段 / 图片 / 文本段」这样的序列，
+/// 每段自带自己的 x 偏移——这就是"文字和图片同一条 baseline 混排"的落地方式。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Piece {
+    Text { start: usize, end: usize, x: f32 },
+    Image { pos: usize, x: f32, w: f32, h: f32 },
+}
+
+impl Piece {
+    pub fn x(&self) -> f32 {
+        match self {
+            Piece::Text { x, .. } => *x,
+            Piece::Image { x, .. } => *x,
+        }
+    }
+}
+
+/// 一行：字节区间 + 宽度 + 片段。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub start: usize,
+    pub end: usize,
+    pub width: f32,
+    /// 这一行占的高度。文本行就是行高；独占一行的图片是图片显示高度。
+    pub h: f32,
+    pub pieces: Vec<Piece>,
+}
+
+impl Line {
+    /// 整行只有一个图片片段：这一行没有可绘制的文本
+    pub fn is_object(&self) -> bool {
+        matches!(self.pieces.as_slice(), [Piece::Image { .. }])
+    }
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Line {
+            start: 0,
+            end: 0,
+            width: 0.0,
+            h: 0.0,
+            pieces: Vec::new(),
+        }
+    }
+}
+
+/// 一个段落的排版结果。
+#[derive(Clone, Debug, Default)]
+pub struct ParaLayout {
+    pub lines: Vec<Line>,
+    /// 含块间距的总高度
+    pub height: f32,
+    /// 最宽一行的宽度
+    pub width: f32,
+    /// 该段落排版时消耗的“活动标记”宽度（仅活动段落非 0）
+    pub ghost_width: f32,
+}
+
+impl ParaLayout {
+    /// 给定字节偏移，返回 (行号, 行内 x, 行顶 y)。
+    pub fn locate(&self, byte: usize, metrics: &Metrics, kind: BlockKind) -> (usize, f32, f32) {
+        let _ = metrics;
+        let _ = kind;
+        let mut y = 0.0f32;
+        for (i, line) in self.lines.iter().enumerate() {
+            if byte <= line.end || i + 1 == self.lines.len() {
+                return (i, 0.0, y);
+            }
+            y += line.h;
+        }
+        (0, 0.0, 0.0)
+    }
+}
+
+/// 排版一个段落。`ghost` 为光标在该块时额外插入的标记（只影响宽度与绘制）。
+pub fn layout_block(
+    block: &Block,
+    metrics: &Metrics,
+    ghost: &[(usize, String)],
+) -> ParaLayout {
+    let scale = Metrics::scale_for(block.kind);
+    let lh = metrics.line_height() * scale;
+    let width_limit = metrics.max_width;
+    let is_code = matches!(block.kind, BlockKind::CodeFence(_));
+    let char_style = if is_code {
+        Style {
+            code: true,
+            ..Style::PLAIN
+        }
+    } else {
+        Style::PLAIN
+    };
+    // 续行缩进：代码块不缩进（缩进会破坏代码的可读性），其余块续行悬挂缩进。
+    let cont = if is_code {
+        0.0
+    } else {
+        metrics.continuation_indent * scale
+    };
+
+    // 把幽灵标记折算成「某个字节位置之前要多占的宽度」，避免真的拼接字符串
+    let mut ghost_at: Vec<(usize, f32)> = ghost
+        .iter()
+        .map(|(pos, s)| {
+            let w: f32 = s
+                .chars()
+                .map(|c| metrics.char_width(c, char_style, scale))
+                .sum();
+            (*pos, w)
+        })
+        .collect();
+    ghost_at.sort_by(|a, b| a.0.cmp(&b.0));
+    let ghost_width: f32 = ghost_at.iter().map(|(_, w)| w).sum();
+
+    let mut lines: Vec<Line> = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut line_from = 0usize;
+    let mut text_from = 0usize;
+    let mut text_x = 0.0f32;
+    let mut x = 0.0f32;
+    let mut line_h = lh;
+    let mut ghost_i = 0usize;
+    let mut max_line_w = 0.0f32;
+
+    // 收掉当前文本片段
+    fn close_text(pieces: &mut Vec<Piece>, from: usize, to: usize, x: f32) {
+        if to > from {
+            pieces.push(Piece::Text {
+                start: from,
+                end: to,
+                x,
+            });
+        }
+    }
+
+    if matches!(block.kind, BlockKind::Image) {
+        // 块级图片：不产生任何文本行，整块高度就是图片显示高度 + 块间距
+        // 尺寸未知（还没解码出来）时按「满版心 + 2:1」占位，
+        // 不能按 1×1 算，否则图片加载完之前整块会塌成一条线
+        let (iw, ih) = block
+            .image
+            .unwrap_or((metrics.max_width, metrics.max_width * 0.5));
+        let iw = iw.max(1.0);
+        let ih = ih.max(1.0);
+        let disp_w = metrics.max_width.min(iw);
+        let disp_h = disp_w * (ih / iw);
+        return ParaLayout {
+            lines: Vec::new(),
+            height: disp_h + metrics.block_gap,
+            width: disp_w,
+            ghost_width: 0.0,
+        };
+    }
+
+    if block.text.is_empty() {
+        // 空段落也要占一行
+        lines.push(Line {
+            start: 0,
+            end: 0,
+            width: 0.0,
+            h: lh,
+            pieces: Vec::new(),
+        });
+        return ParaLayout {
+            lines,
+            height: (lh * 0.45).max(metrics.block_gap),
+            width: ghost_width,
+            ghost_width,
+        };
+    }
+
+    let bytes = block.text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        // 该位置的幽灵标记宽度先计入
+        while ghost_i < ghost_at.len() && ghost_at[ghost_i].0 <= i {
+            x += ghost_at[ghost_i].1;
+            ghost_i += 1;
+        }
+
+        let rest = &block.text[i..];
+        let c = rest.chars().next().unwrap();
+        let style = if is_code {
+            char_style
+        } else {
+            block.style_at(i)
+        };
+
+        // 硬换行：代码块与手写换行都走这里
+        if c == '\n' {
+            close_text(&mut pieces, text_from, i, text_x);
+            lines.push(Line {
+                start: line_from,
+                end: i,
+                width: x,
+                h: line_h,
+                pieces: std::mem::take(&mut pieces),
+            });
+            max_line_w = max_line_w.max(x);
+            x = cont;
+            line_from = i + 1;
+            text_from = i + 1;
+            text_x = cont;
+            line_h = lh;
+            i += 1;
+            continue;
+        }
+
+        // 行内图片（文本里的 U+FFFC）
+        if c == crate::model::OBJ_CHAR {
+            if let Some(img) = block.images.iter().find(|im| im.pos == i) {
+                let (iw, ih) = img.size.unwrap_or((width_limit, width_limit * 0.5));
+                let iw = iw.max(1.0);
+                let ih = ih.max(1.0);
+                let disp_w = width_limit.min(iw);
+                let disp_h = disp_w * (ih / iw);
+                // 小图且这一行还放得下 → 跟文字同一条 baseline 混排；
+                // 放不下或者太高 → 退化成独占一行（浏览器的行为也是这样）
+                let inline = x + disp_w <= width_limit && disp_h <= lh * 1.6;
+                if inline {
+                    close_text(&mut pieces, text_from, i, text_x);
+                    pieces.push(Piece::Image {
+                        pos: i,
+                        x,
+                        w: disp_w,
+                        h: disp_h,
+                    });
+                    x += disp_w + OBJ_HGAP;
+                    max_line_w = max_line_w.max(x);
+                    line_h = line_h.max(disp_h);
+                } else {
+                    close_text(&mut pieces, text_from, i, text_x);
+                    if !pieces.is_empty() {
+                        lines.push(Line {
+                            start: line_from,
+                            end: i,
+                            width: x,
+                            h: line_h,
+                            pieces: std::mem::take(&mut pieces),
+                        });
+                        max_line_w = max_line_w.max(x);
+                    }
+                    lines.push(Line {
+                        start: i,
+                        end: i + c.len_utf8(),
+                        width: disp_w,
+                        h: disp_h + OBJ_VGAP,
+                        pieces: vec![Piece::Image {
+                            pos: i,
+                            x: 0.0,
+                            w: disp_w,
+                            h: disp_h,
+                        }],
+                    });
+                    max_line_w = max_line_w.max(disp_w);
+                    x = 0.0;
+                    line_h = lh;
+                }
+                i += c.len_utf8();
+                line_from = i;
+                text_from = i;
+                text_x = x;
+                continue;
+            }
+        }
+
+        let w = metrics.char_width(c, style, scale);
+        let next = i + c.len_utf8();
+
+        // 行内代码/链接等不可断，这里只做保守处理：超限时才断
+        let overflow = x + w > width_limit && i > line_from;
+        if overflow && !(is_code && no_line_start(c)) {
+            // 避头尾：当前字符不能落在行首时，硬着头皮跟着上一行
+            if no_line_start(c) && !is_code {
+                if text_from == i {
+                    text_x = x;
+                }
+                x += w;
+                i = next;
+                max_line_w = max_line_w.max(x);
+                continue;
+            }
+            // 断点选择：中文可以在任意字之间断，只有断在拉丁单词中间时才回退到上一个空格。
+            // 这条很关键——否则一段中文里只要出现一个英文单词，整行都会退到那个空格处，
+            // 屏幕上看就是"每段第一行短一大截"。
+            let width_of = |a: usize, b: usize| -> f32 {
+                block
+                    .text
+                    .get(a..b)
+                    .map(|s| {
+                        s.char_indices()
+                            .map(|(k, ch)| {
+                                let st = if is_code {
+                                    char_style
+                                } else {
+                                    block.style_at(a + k)
+                                };
+                                metrics.char_width(ch, st, scale)
+                            })
+                            .sum()
+                    })
+                    .unwrap_or(0.0)
+            };
+            let prev = block.text[..i].chars().next_back();
+            let in_latin_word =
+                matches!(prev, Some(p) if p.is_ascii_alphanumeric()) && c.is_ascii_alphanumeric();
+            let seg = &block.text[line_from..i];
+            let brk = if in_latin_word {
+                seg.rfind(' ').map(|p| line_from + p + 1).unwrap_or(i)
+            } else {
+                i
+            };
+            let brk = if brk <= line_from { i } else { brk };
+            // 整行都放不下一个字符：不换行，硬撑，保证有进展
+            if brk == line_from {
+                if text_from == i {
+                    text_x = x;
+                }
+                x += w;
+                i = next;
+                max_line_w = max_line_w.max(x);
+                continue;
+            }
+            // 断点可能回退到更早的位置：行宽按实际断点重算，回退掉的尾巴算进下一行的起点
+            let w_line = width_of(line_from, brk);
+            close_text(&mut pieces, text_from, brk, text_x);
+            lines.push(Line {
+                start: line_from,
+                end: brk,
+                width: w_line,
+                h: line_h,
+                pieces: std::mem::take(&mut pieces),
+            });
+            max_line_w = max_line_w.max(w_line);
+            x = cont + width_of(brk, i);
+            max_line_w = max_line_w.max(x);
+            line_from = brk;
+            text_from = brk;
+            text_x = cont;
+            line_h = lh;
+            continue;
+        }
+
+        if text_from == i {
+            text_x = x;
+        }
+        x += w;
+        max_line_w = max_line_w.max(x);
+        i = next;
+    }
+
+    if text_from < bytes.len() {
+        close_text(&mut pieces, text_from, bytes.len(), text_x);
+    }
+    if !pieces.is_empty() || lines.is_empty() {
+        lines.push(Line {
+            start: line_from,
+            end: bytes.len(),
+            width: x,
+            h: line_h,
+            pieces,
+        });
+        max_line_w = max_line_w.max(x);
+    }
+
+    let total_h: f32 = lines.iter().map(|l| l.h).sum();
+    ParaLayout {
+        lines,
+        height: total_h + metrics.block_gap,
+        width: max_line_w,
+        ghost_width,
+    }
+}
+
+/// Fenwick 树：前缀和 + 前缀二分。
+#[derive(Clone, Debug, Default)]
+pub struct Fenwick {
+    n: usize,
+    tree: Vec<f64>,
+}
+
+impl Fenwick {
+    pub fn new(n: usize) -> Self {
+        Fenwick {
+            n,
+            tree: vec![0.0; n + 1],
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.n
+    }
+
+    pub fn reset(&mut self, n: usize) {
+        self.n = n;
+        self.tree.clear();
+        self.tree.resize(n + 1, 0.0);
+    }
+
+    pub fn add(&mut self, idx: usize, delta: f64) {
+        let mut i = idx + 1;
+        while i <= self.n {
+            self.tree[i] += delta;
+            i += i & i.wrapping_neg();
+        }
+    }
+
+    /// `[0, idx)` 的和
+    pub fn prefix(&self, idx: usize) -> f64 {
+        let mut i = idx.min(self.n);
+        let mut s = 0.0;
+        while i > 0 {
+            s += self.tree[i];
+            i -= i & i.wrapping_neg();
+        }
+        s
+    }
+
+    pub fn total(&self) -> f64 {
+        self.prefix(self.n)
+    }
+
+    /// 第一个满足 `prefix(i+1) > y` 的下标
+    pub fn lower_bound(&self, y: f64) -> usize {
+        let mut pos = 0usize;
+        let mut acc = 0.0f64;
+        let mut step = 1usize;
+        while step * 2 <= self.n {
+            step *= 2;
+        }
+        let mut k = step;
+        while k > 0 {
+            if pos + k <= self.n && acc + self.tree[pos + k] <= y {
+                pos += k;
+                acc += self.tree[pos];
+            }
+            k >>= 1;
+        }
+        pos.min(self.n.saturating_sub(1))
+    }
+}
+
+/// 段落级布局缓存。
+pub struct LayoutCache {
+    metrics: Metrics,
+    heights: Vec<f64>,
+    fenwick: Fenwick,
+    cache: Vec<Option<Arc<ParaLayout>>>,
+    /// 统计：累计真正做过几次段落排版（用来证明缓存生效）
+    pub layout_ops: u64,
+}
+
+impl LayoutCache {
+    pub fn new(metrics: Metrics) -> Self {
+        LayoutCache {
+            metrics,
+            heights: Vec::new(),
+            fenwick: Fenwick::default(),
+            cache: Vec::new(),
+            layout_ops: 0,
+        }
+    }
+
+    pub fn metrics(&self) -> &Metrics {
+        &self.metrics
+    }
+
+    /// 窗口尺寸变化后重设排版宽度：只改 max_width 时可保留字符度量，
+    /// 但断行结果全变，所以必须清空缓存并整体重建高度表。
+    pub fn set_max_width(&mut self, max_width: f32, blocks: &[Block]) {
+        if (self.metrics.max_width - max_width).abs() < 0.5 {
+            return;
+        }
+        self.metrics.max_width = max_width;
+        for c in self.cache.iter_mut() {
+            *c = None;
+        }
+        for i in 0..blocks.len().min(self.heights.len()) {
+            self.relayout(i, &blocks[i]);
+        }
+    }
+
+    /// 与文档块数对齐。新增的块视为脏。
+    pub fn sync_len(&mut self, n: usize) {
+        if self.heights.len() == n {
+            return;
+        }
+        self.heights.resize(n, 0.0);
+        self.cache.resize_with(n, || None);
+        // 结构变化后整体重建前缀树（O(n)，只发生在增删块时）
+        self.fenwick.reset(n);
+        let mut fenwick = Fenwick::new(n);
+        for (i, h) in self.heights.iter().enumerate() {
+            fenwick.add(i, *h);
+        }
+        self.fenwick = fenwick;
+    }
+
+    /// 取排版结果；没有就打一次。
+    pub fn get(&mut self, idx: usize, block: &Block) -> Arc<ParaLayout> {
+        self.sync_len_at_least(idx + 1);
+        if let Some(Some(l)) = self.cache.get(idx) {
+            return l.clone();
+        }
+        let l = Arc::new(layout_block(block, &self.metrics, &[]));
+        self.layout_ops += 1;
+        if idx < self.heights.len() {
+            self.heights[idx] = l.height as f64;
+            self.fenwick.add(idx, 0.0); // 占位，真正的 delta 由 set_height 负责
+        }
+        self.cache[idx] = Some(l.clone());
+        l
+    }
+
+    fn sync_len_at_least(&mut self, n: usize) {
+        if self.heights.len() < n {
+            self.sync_len(n);
+        }
+    }
+
+    /// 写入某块的新高度（编辑后调用）。
+    pub fn set_height(&mut self, idx: usize, _block: &Block, layout: ParaLayout) {
+        self.sync_len_at_least(idx + 1);
+        let old = self.heights[idx];
+        let new = layout.height as f64;
+        if (new - old).abs() > f64::EPSILON {
+            self.heights[idx] = new;
+            self.fenwick.add(idx, new - old);
+        }
+        self.cache[idx] = Some(Arc::new(layout));
+    }
+
+    /// 重排某块并刷新高度。
+    pub fn relayout(&mut self, idx: usize, block: &Block) -> Arc<ParaLayout> {
+        let l = Arc::new(layout_block(block, &self.metrics, &[]));
+        self.layout_ops += 1;
+        self.set_height(idx, block, (*l).clone());
+        l
+    }
+
+    pub fn cache_peek(&self, idx: usize) -> Option<&Arc<ParaLayout>> {
+        self.cache.get(idx).and_then(|c| c.as_ref())
+    }
+
+    pub fn invalidate(&mut self, idx: usize) {
+        if idx < self.cache.len() {
+            self.cache[idx] = None;
+        }
+    }
+
+    pub fn y_of(&self, idx: usize) -> f64 {
+        self.fenwick.prefix(idx.min(self.heights.len()))
+    }
+
+    pub fn total_height(&self) -> f64 {
+        self.fenwick.total()
+    }
+
+    pub fn block_at(&self, y: f64) -> usize {
+        if self.heights.is_empty() {
+            return 0;
+        }
+        self.fenwick.lower_bound(y.max(0.0))
+    }
+
+    pub fn height_of(&self, idx: usize) -> f64 {
+        self.heights.get(idx).copied().unwrap_or(0.0)
+    }
+
+    /// 视口内可见的块（按需排版，不遍历全文）。
+    pub fn visible(
+        &mut self,
+        blocks: &[Block],
+        scroll: f64,
+        viewport: f64,
+    ) -> Vec<(usize, f64)> {
+        let mut out = Vec::new();
+        if blocks.is_empty() {
+            return out;
+        }
+        let mut idx = if self.total_height() <= 0.0 {
+            0
+        } else {
+            self.block_at(scroll)
+        };
+        // 视口上方的块首行也要画（部分可见）
+        let mut y = self.y_of(idx);
+        while idx < blocks.len() && y < scroll + viewport {
+            if self.cache.get(idx).map(|c| c.is_none()).unwrap_or(true) {
+                self.relayout(idx, &blocks[idx]);
+            }
+            // 重排可能改变高度，重新取一次 y
+            y = self.y_of(idx);
+            out.push((idx, y));
+            idx += 1;
+            y = self.y_of(idx);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::BlockKind;
+
+    #[test]
+    fn empty_block_still_has_one_line() {
+        let b = Block::new(1, BlockKind::Paragraph, "");
+        let l = layout_block(&b, &Metrics::default(), &[]);
+        assert_eq!(l.lines.len(), 1);
+        assert!(l.height > 0.0);
+    }
+
+    #[test]
+    fn long_text_wraps() {
+        let text = "这是一个很长的中文段落".repeat(60);
+        let b = Block::new(1, BlockKind::Paragraph, text);
+        let l = layout_block(&b, &Metrics::default(), &[]);
+        assert!(l.lines.len() > 10, "lines = {}", l.lines.len());
+    }
+
+    #[test]
+    fn widest_line_respects_limit() {
+        let text = "abcdefghij ".repeat(400);
+        let m = Metrics::default();
+        let b = Block::new(1, BlockKind::Paragraph, text);
+        let l = layout_block(&b, &m, &[]);
+        assert!(l.width <= m.max_width + 0.001, "width = {}", l.width);
+    }
+
+    #[test]
+    fn continuation_indent_shrinks_continuation_lines() {
+        let text = "这是一个很长的中文段落".repeat(40);
+        let plain = Metrics::default();
+        let indented = Metrics {
+            continuation_indent: 24.0,
+            ..Metrics::default()
+        };
+        let b = Block::new(1, BlockKind::Paragraph, text.clone());
+        let a = layout_block(&b, &plain, &[]);
+        let c = layout_block(&b, &indented, &[]);
+        // 续行缩进吃掉可用宽度，行数只会变多，且任何一行都不超版心
+        assert!(c.lines.len() >= a.lines.len());
+        assert!(c.width <= indented.max_width + 0.001, "width = {}", c.width);
+        // 代码块不受续行缩进影响
+        let code = Block::new(2, BlockKind::CodeFence(Some(crate::model::Lang::Rust)), text);
+        let cl = layout_block(&code, &indented, &[]);
+        let cp = layout_block(&code, &plain, &[]);
+        assert_eq!(cl.lines.len(), cp.lines.len());
+    }
+
+    #[test]
+    fn image_block_scales_to_content_width_and_keeps_ratio() {
+        let m = Metrics::default();
+        let mut b = Block::new(1, BlockKind::Image, "./shot.png");
+        b = b.with_image(1000.0, 500.0);
+        let l = layout_block(&b, &m, &[]);
+        assert!(l.lines.is_empty(), "图片块不该产生文本行");
+        assert!((l.width - m.max_width).abs() < 0.01);
+        assert!((l.height - (m.max_width * 0.5 + m.block_gap)).abs() < 0.01);
+
+        // 比版心窄的图不放大
+        let mut small = Block::new(2, BlockKind::Image, "./s.png");
+        small = small.with_image(200.0, 100.0);
+        let ls = layout_block(&small, &m, &[]);
+        assert!((ls.width - 200.0).abs() < 0.01);
+
+        // 不知道尺寸时按 2:1 兜底，不能塌成 0 高
+        let unknown = Block::new(3, BlockKind::Image, "./x.png");
+        let lu = layout_block(&unknown, &m, &[]);
+        assert!(lu.height > 100.0);
+    }
+
+    #[test]
+    fn inline_image_occupies_its_own_line() {
+        use crate::model::InlineImage;
+        let m = Metrics::default();
+        let mut b = Block::new(1, BlockKind::Paragraph, "前文\u{FFFC}后文");
+        b.images = vec![InlineImage {
+            pos: "前文".len(),
+            url: "a.png".into(),
+            size: Some((1000.0, 500.0)),
+        }];
+        let l = layout_block(&b, &m, &[]);
+        assert_eq!(l.lines.len(), 3, "文字 / 图片 / 文字 各一行");
+        assert!(!l.lines[0].is_object());
+        assert!(l.lines[1].is_object());
+        assert!((l.lines[1].h - (m.max_width * 0.5 + OBJ_VGAP)).abs() < 0.01);
+        assert!(!l.lines[2].is_object());
+        // 总高度 = 两行文字 + 图片高（含留白）+ 块间距
+        let lh = m.line_height();
+        assert!(
+            (l.height - (lh * 2.0 + m.max_width * 0.5 + OBJ_VGAP + m.block_gap)).abs() < 0.01
+        );
+    }
+
+    #[test]
+    fn small_inline_image_shares_line_with_text() {
+        use crate::model::InlineImage;
+        let m = Metrics::default();
+        let mut b = Block::new(1, BlockKind::Paragraph, "前文\u{FFFC}后文");
+        b.images = vec![InlineImage {
+            pos: "前文".len(),
+            url: "a.png".into(),
+            size: Some((60.0, 30.0)),
+        }];
+        let l = layout_block(&b, &m, &[]);
+        assert_eq!(l.lines.len(), 1, "小图应该和文字同一行");
+        let line = &l.lines[0];
+        assert!(!line.is_object());
+        assert_eq!(line.pieces.len(), 3, "文本 / 图片 / 文本");
+        match line.pieces[0] {
+            Piece::Text { start, end, x } => {
+                assert_eq!((start, end), (0, "前文".len()));
+                assert_eq!(x, 0.0);
+            }
+            _ => panic!("第一段应该是文本"),
+        }
+        match line.pieces[1] {
+            Piece::Image { pos, x, w, h } => {
+                assert_eq!(pos, "前文".len());
+                assert!((w - 60.0).abs() < 0.01 && (h - 30.0).abs() < 0.01);
+                assert!(x >= 30.0, "图片接在文字后面");
+            }
+            _ => panic!("第二段应该是图片"),
+        }
+        match line.pieces[2] {
+            Piece::Text { start, x, .. } => {
+                assert_eq!(start, "前文".len() + 3);
+                assert!(x > line.pieces[1].x() + 60.0, "文字接在图片后面，留出间隙");
+            }
+            _ => panic!("第三段应该是文本"),
+        }
+        // 行高不会低于图片高度，也不会低于正常行高
+        assert!(line.h >= f32::max(m.line_height(), 30.0) - 0.01);
+        assert!(line.width <= m.max_width + 0.01);
+    }
+
+    #[test]
+    fn wide_inline_image_still_gets_its_own_line() {
+        use crate::model::InlineImage;
+        let m = Metrics::default();
+        let mut b = Block::new(1, BlockKind::Paragraph, "前文\u{FFFC}后文");
+        b.images = vec![InlineImage {
+            pos: "前文".len(),
+            url: "a.png".into(),
+            size: Some((600.0, 300.0)),
+        }];
+        let l = layout_block(&b, &m, &[]);
+        assert_eq!(l.lines.len(), 3);
+        assert!(l.lines[1].is_object());
+    }
+
+    #[test]
+    fn fenwick_prefix_and_lower_bound() {
+        let mut f = Fenwick::new(4);
+        for i in 0..4 {
+            f.add(i, 10.0);
+        }
+        assert_eq!(f.prefix(0), 0.0);
+        assert_eq!(f.prefix(2), 20.0);
+        assert_eq!(f.total(), 40.0);
+        assert_eq!(f.lower_bound(0.0), 0);
+        assert_eq!(f.lower_bound(10.0), 1);
+        assert_eq!(f.lower_bound(25.0), 2);
+    }
+
+    #[test]
+    fn cache_only_lays_out_dirty_block() {
+        let mut cache = LayoutCache::new(Metrics::default());
+        let blocks: Vec<Block> = (0..1000)
+            .map(|i| Block::new(i as u64, BlockKind::Paragraph, "一行普通文字"))
+            .collect();
+        cache.sync_len(blocks.len());
+        for (i, b) in blocks.iter().enumerate() {
+            cache.get(i, b);
+        }
+        let ops_after_full = cache.layout_ops;
+        assert_eq!(ops_after_full, 1000);
+
+        // 只改中间一块
+        let mut b = blocks[500].clone();
+        b.text = "改过的一行文字".into();
+        b.runs = vec![crate::model::Run {
+            len: b.text.len(),
+            style: crate::model::Style::PLAIN,
+        }];
+        cache.relayout(500, &b);
+        assert_eq!(cache.layout_ops, ops_after_full + 1);
+    }
+
+    #[test]
+    fn visible_is_proportional_to_viewport_not_doc() {
+        let mut cache = LayoutCache::new(Metrics::default());
+        let blocks: Vec<Block> = (0..20_000)
+            .map(|i| Block::new(i as u64, BlockKind::Paragraph, "这是一段普通长度的中文内容，用于测试视口查询。"))
+            .collect();
+        cache.sync_len(blocks.len());
+        // 高度表必须是真实的：打开文档时 Editor::new 会做一次全量排版
+        for (i, b) in blocks.iter().enumerate() {
+            cache.relayout(i, b);
+        }
+        let vis = cache.visible(&blocks, 20_000.0, 900.0);
+        assert!(!vis.is_empty());
+        assert!(vis.len() < 40, "可见块数 = {}", vis.len());
+    }
+}
