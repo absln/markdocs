@@ -133,6 +133,17 @@ impl Metrics {
         self.char_width(c, style, scale) + self.gap(prev, c, style) * scale
     }
 
+    /// 关掉中西文间距的副本。
+    ///
+    /// 表格单元格是**整格一次成形**再画的（不是一段段拼），加了空隙就会
+    /// 让字形和按 metrics 算出来的光标位置对不上，所以表格里一律不加。
+    pub fn without_pangu(&self) -> Metrics {
+        Metrics {
+            pangu: false,
+            ..self.clone()
+        }
+    }
+
     /// 标题的字号缩放
     pub fn scale_for(kind: BlockKind) -> f32 {
         match kind {
@@ -420,6 +431,7 @@ impl TableLayout {
         x: f32,
         metrics: &crate::layout::Metrics,
     ) -> usize {
+        let metrics = &metrics.without_pangu();
         // 先定列：点在列间隙里就归到左边那一列
         let mut col = 0usize;
         for (i, cx) in self.col_x.iter().enumerate() {
@@ -482,6 +494,7 @@ impl TableLayout {
         metrics: &crate::layout::Metrics,
         align: crate::model::Align,
     ) -> (f32, f32) {
+        let metrics = &metrics.without_pangu();
         let (mut dy, mut w) = (self.vpad, 0.0);
         if let Some(cell) = self.cell(row, col) {
             let plain = cell.plain_of(src_off);
@@ -667,6 +680,8 @@ impl CellLayout {
 /// 留下一段段「文字 + 样式」，绘图层只管 shape。放不下时**折行**而不是截断：
 /// 行高因此变成「一行一值」（`row_hs`），横线、光标、命中都按 `row_y` 走。
 fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
+    // 单元格整格一次成形，不能加中西文间距（会让字形和光标位置错开）
+    let metrics = &metrics.without_pangu();
     let pad = 8.0f32;
     let rows = crate::model::tsv_rows(&block.text);
     let cols = crate::model::tsv_cols(&rows).max(1);
@@ -1844,6 +1859,38 @@ impl LayoutCache {
 mod tests {
     use super::*;
     use crate::model::BlockKind;
+
+    #[test]
+    fn table_cells_never_get_pangu_gap() {
+        // 单元格是整格一次成形再画的：这里必须和「按字宽直接相加」严格一致，
+        // 否则点击定位会落在字缝里。
+        let m = Metrics {
+            max_width: 900.0,
+            ..Metrics::default()
+        };
+        let block = Block::new(1, BlockKind::Table, "中文English\t第二列\n甲乙123\t丙");
+        let l = layout_block(&block, &m, &[]);
+        let t = l.table.expect("要有表格排版");
+        let cell = t.cell(0, 0).expect("第一格");
+        let want: f32 = cell.lines[0]
+            .spans
+            .iter()
+            .flat_map(|s| s.text.chars().map(move |c| (c, s.style)))
+            .map(|(c, st)| m.char_width(c, st, 1.0))
+            .sum();
+        assert!(
+            (cell.lines[0].w - want).abs() < 0.01,
+            "单元格宽 {} != 纯字宽 {want}",
+            cell.lines[0].w
+        );
+        // 同样的字在正文里是要多出两个空隙的
+        let p = Block::new(2, BlockKind::Paragraph, "中文English");
+        let pl = layout_block(&p, &m, &[]);
+        assert!(
+            pl.lines[0].width - want > m.font_size * PANGU_GAP,
+            "正文里应当比纯字宽更宽"
+        );
+    }
 
     #[test]
     fn pangu_gap_only_between_cjk_and_latin() {
