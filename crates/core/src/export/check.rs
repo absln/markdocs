@@ -93,22 +93,32 @@ pub fn check_book(book: &Book) -> Vec<Issue> {
             if matches!(b.kind, BlockKind::CodeFence(_)) {
                 continue;
             }
+            // 双链在模型里已有结构化表示（`LinkKind::Wiki`），不再从渲染文本里扫 `[[ ]]`。
+            // 兼容仍有 `[[ ]]` 字面文本的老数据（例如未编辑过的块的 `source` 未参与解析）。
+            let mut targets: Vec<String> = b
+                .links
+                .iter()
+                .filter(|l| matches!(l.kind, crate::model::LinkKind::Wiki))
+                .map(|l| l.href.clone())
+                .collect();
             for sp in wiki_spans(&b.text) {
                 // 行内代码里的 `[[x]]` 只是代码示例，不当作链接检查
-                if b.style_at(sp.start).code {
-                    continue;
+                if !b.style_at(sp.start).code && !targets.contains(&sp.target) {
+                    targets.push(sp.target);
                 }
-                match wiki.lookup(&sp.target) {
+            }
+            for target in targets {
+                match wiki.lookup(&target) {
                     WikiLookup::Unique(_) => {}
                     WikiLookup::Missing => issues.push(Issue {
                         kind: IssueKind::BrokenWiki,
                         chapter: Some(ci),
-                        target: sp.target,
+                        target,
                     }),
                     WikiLookup::Ambiguous => issues.push(Issue {
                         kind: IssueKind::AmbiguousWiki,
                         chapter: Some(ci),
-                        target: sp.target,
+                        target,
                     }),
                 }
             }

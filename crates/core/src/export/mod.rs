@@ -369,7 +369,26 @@ fn inline_html(b: &Block, ctx: &RenderCtx) -> String {
                 }
                 if let Some(i) = seg.link {
                     if let Some(l) = b.links.get(i) {
-                        piece = format!("<a href=\"{}\">{}</a>", escape(&l.href), piece);
+                        if matches!(l.kind, crate::model::LinkKind::Wiki) {
+                            // 双链：唯一命中就生成章节链接；断链/歧义保留 `[[名字]]` 现形，
+                            // 不静默吞掉（告警由 check 另出）
+                            let resolved = ctx.wiki.and_then(|(table, href_of)| {
+                                match table.lookup(&l.href) {
+                                    WikiLookup::Unique(idx) => Some(href_of(idx)),
+                                    _ => None,
+                                }
+                            });
+                            piece = match resolved {
+                                Some(href) => format!(
+                                    "<a class=\"wiki\" href=\"{}\">{}</a>",
+                                    escape(&href),
+                                    piece
+                                ),
+                                None => format!("[[{piece}]]"),
+                            };
+                        } else {
+                            piece = format!("<a href=\"{}\">{}</a>", escape(&l.href), piece);
+                        }
                     }
                 }
                 out.push_str(&piece);

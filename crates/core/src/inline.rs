@@ -210,6 +210,34 @@ pub fn parse_with_defs(src: &str, defs: &std::collections::HashMap<String, Strin
         }
         // 行内链接：标记吃掉，只留可见文字 + 区间表
         if rest.starts_with('[') {
+            // 双链 `[[文档名]]`：只写名字，路径由项目索引解析（见 index::resolve_wiki）
+            if rest.starts_with("[[") && !style.code {
+                if let Some(close) = rest[2..].find("]]") {
+                    let name = &rest[2..2 + close];
+                    // `[[目标|显示文字]]`：`|` 后面是给读者看的别名
+                    let (target, display) = match name.split_once('|') {
+                        Some((t, d)) => (t.trim(), d.trim()),
+                        None => (name.trim(), name.trim()),
+                    };
+                    let ok = !target.is_empty()
+                        && !display.is_empty()
+                        && !name.contains('[')
+                        && !name.contains('\n');
+                    if ok {
+                        let start = text.len();
+                        text.push_str(display);
+                        push_run(&mut runs, style, display.len());
+                        links.push(InlineLink {
+                            start,
+                            end: text.len(),
+                            href: target.to_string(),
+                            kind: LinkKind::Wiki,
+                        });
+                        i += 2 + close + 2;
+                        continue;
+                    }
+                }
+            }
             // 脚注引用 `[^1]`：文本里落一个上标字符，标签记进旁表
             if let Some(close) = rest.find(']') {
                 let raw = &rest[..close + 1];
@@ -386,8 +414,21 @@ pub fn serialize_inline(block: &Block) -> String {
         let mut p = acc;
         while p < end {
             for l in &block.links {
-                if l.start == p && l.kind != LinkKind::Bare {
-                    out.push('[');
+                if l.start == p {
+                    match l.kind {
+                        // 裸地址本来就在文本里，不加标记
+                        LinkKind::Bare => {}
+                        LinkKind::Wiki => {
+                            out.push_str("[[");
+                            // 有别名时把目标补在 `|` 前面：可见文字已经逐字输出了
+                            let shown = text.get(l.start..l.end).unwrap_or("");
+                            if shown != l.href {
+                                out.push_str(&l.href);
+                                out.push('|');
+                            }
+                        }
+                        _ => out.push('['),
+                    }
                 }
             }
             let ch = text[p..].chars().next().unwrap();
@@ -438,6 +479,7 @@ pub fn serialize_inline(block: &Block) -> String {
                             out.push(']');
                         }
                         LinkKind::Bare => {}
+                        LinkKind::Wiki => out.push_str("]]"),
                     }
                 }
             }
@@ -1392,6 +1434,63 @@ mod tests {
         assert_eq!(i.links[0].href, "https://example.com/a?b=1");
         assert_eq!(i.links[0].kind, LinkKind::Bare);
         assert_eq!(&i.text[i.links[0].start..i.links[0].end], "https://example.com/a?b=1");
+    }
+
+    #[test]
+    fn wiki_link_keeps_name_as_visible_text() {
+        let i = parse("参见 [[项目约定]] 和 [[文档/索引]] 两篇");
+        assert_eq!(i.text, "参见 项目约定 和 文档/索引 两篇", "双方括号要吃掉");
+        assert_eq!(i.links.len(), 2);
+        assert_eq!(i.links[0].href, "项目约定");
+        assert_eq!(i.links[0].kind, LinkKind::Wiki);
+        assert_eq!(&i.text[i.links[0].start..i.links[0].end], "项目约定");
+        assert_eq!(i.links[1].href, "文档/索引");
+    }
+
+    #[test]
+    fn wiki_link_supports_alias() {
+        // `[[目标|显示文字]]`：文字里放别名，href 存目标；写回要还原成同一形状
+        let i = parse("见 [[02-旧桥|那座桥]] 一页");
+        assert_eq!(i.text, "见 那座桥 一页");
+        assert_eq!(i.links.len(), 1);
+        assert_eq!(i.links[0].href, "02-旧桥");
+        assert_eq!(&i.text[i.links[0].start..i.links[0].end], "那座桥");
+        let b = crate::model::Block {
+            kind: BlockKind::Paragraph,
+            text: i.text,
+            runs: i.runs,
+            links: i.links,
+            ..crate::model::Block::new(1, BlockKind::Paragraph, "")
+        };
+        assert_eq!(serialize_block(&b), "见 [[02-旧桥|那座桥]] 一页");
+    }
+
+    #[test]
+    fn wiki_link_round_trips_through_serialize() {
+        // 写回必须还是 `[[名字]]`，不能退化成 `[名字](名字)`
+        let block = crate::model::Block::new(1, BlockKind::Paragraph, "");
+        let (kind, inline, _) = parse_document("看 [[约定]] 一眼\n").remove(0);
+        let b = crate::model::Block {
+            kind,
+            text: inline.text,
+            runs: inline.runs,
+            links: inline.links,
+            ..block
+        };
+        assert_eq!(serialize_block(&b), "看 [[约定]] 一眼");
+    }
+
+    #[test]
+    fn broken_wiki_syntax_stays_literal() {
+        // 没闭合、空名、嵌套方括号：都不当双链，原样显示
+        for src in ["[[没闭合", "[[]]", "[[a[b]]"] {
+            let i = parse(src);
+            assert!(i.links.is_empty(), "{src} 不该解析成双链：{:?}", i.links);
+        }
+        // 行内代码里的 `[[x]]` 是代码，不是链接
+        let i = parse("`[[x]]`");
+        assert!(i.links.is_empty());
+        assert_eq!(i.text, "[[x]]");
     }
 
     #[test]

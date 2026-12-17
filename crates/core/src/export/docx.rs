@@ -318,6 +318,8 @@ impl<'a> Builder<'a> {
 
     fn inline_runs_xml(&mut self, b: &Block, force_bold: bool) -> String {
         let mut out = String::new();
+        // 相邻、同样式、同链接（或都无链接）的纯文本先攒到一起，避免成稿里被切成碎片 run
+        let mut pending: Option<(String, Style, Option<String>)> = None;
         for seg in segments_of(b) {
             let mut style = seg.style;
             if force_bold {
@@ -332,6 +334,7 @@ impl<'a> Builder<'a> {
                     let href = seg
                         .link
                         .and_then(|i| b.links.get(i))
+                        .filter(|l| !matches!(l.kind, crate::model::LinkKind::Wiki))
                         .map(|l| l.href.clone());
                     // DOCX 不做包内锚点：wiki 只保留可读显示文字（不把 `[[ ]]` 括号带进成稿）
                     let text = if style.code {
@@ -339,9 +342,20 @@ impl<'a> Builder<'a> {
                     } else {
                         strip_wiki(raw)
                     };
-                    out.push_str(&self.run_xml(&text, style, href.as_deref(), false));
+                    match &mut pending {
+                        Some((t, s, h)) if *s == style && *h == href => t.push_str(&text),
+                        _ => {
+                            if let Some((t, s, h)) = pending.take() {
+                                out.push_str(&self.run_xml(&t, s, h.as_deref(), false));
+                            }
+                            pending = Some((text, style, href));
+                        }
+                    }
                 }
                 SegmentKind::Image(i) => {
+                    if let Some((t, s, h)) = pending.take() {
+                        out.push_str(&self.run_xml(&t, s, h.as_deref(), false));
+                    }
                     let Some(img) = b.images.get(*i) else { continue };
                     let Some(asset_idx) = self.images.by_url.get(&img.url).copied() else {
                         continue;
@@ -350,6 +364,9 @@ impl<'a> Builder<'a> {
                     out.push_str(&self.drawing_run(asset_idx, cx, cy, "行内图片"));
                 }
                 SegmentKind::Footnote(i) => {
+                    if let Some((t, s, h)) = pending.take() {
+                        out.push_str(&self.run_xml(&t, s, h.as_deref(), false));
+                    }
                     let Some((start, end, label)) = b.footnotes.get(*i) else {
                         continue;
                     };
@@ -361,9 +378,22 @@ impl<'a> Builder<'a> {
                     let Some((_, src)) = b.inline_math.get(*i) else {
                         continue;
                     };
-                    out.push_str(&self.run_xml(&format!("${src}$"), style, None, false));
+                    match &mut pending {
+                        Some((t, s, h)) if *s == style && h.is_none() => {
+                            t.push_str(&format!("${src}$"))
+                        }
+                        _ => {
+                            if let Some((t, s, h)) = pending.take() {
+                                out.push_str(&self.run_xml(&t, s, h.as_deref(), false));
+                            }
+                            pending = Some((format!("${src}$"), style, None));
+                        }
+                    }
                 }
             }
+        }
+        if let Some((t, s, h)) = pending.take() {
+            out.push_str(&self.run_xml(&t, s, h.as_deref(), false));
         }
         out
     }

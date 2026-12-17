@@ -318,6 +318,9 @@ pub enum LinkKind {
     Reference(String),
     /// 裸地址 `https://…`，可见文字就是地址本身
     Bare,
+    /// 双链 `[[文档名]]`：只写名字，路径由项目索引去解析。
+    /// 可见文字就是名字本身，命名冲突/找不到由视图层提示。
+    Wiki,
 }
 
 #[derive(Clone, Debug, PartialEq)]
