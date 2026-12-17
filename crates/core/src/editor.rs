@@ -15,6 +15,15 @@ pub struct Caret {
     pub byte: usize,
 }
 
+/// 块数超过这个量级才改走「首屏 + 后台补齐」的懒排版。
+/// 日常文档（几百到一两千块）全量排也就一两毫秒，没必要为了省这点钱牺牲
+/// 「打开即可精确跳转」——高度表一开始就是真的，滚动条、大纲、脚注跳转都不抖。
+pub const LAZY_LAYOUT_BLOCKS: usize = 2000;
+
+/// 每帧给补排留的时间预算（微秒）。1 ms 大约能排 1500~2000 块，
+/// 四万多块的文档十几帧就补齐，界面全程不会卡在某一帧。
+pub const WARM_BUDGET_US: u64 = 1000;
+
 #[derive(Clone, Debug)]
 pub enum Undo {
     Text {
@@ -67,10 +76,20 @@ impl Editor {
         };
         let n = e.doc.blocks.len();
         e.layout.sync_len(n);
-        // 打开文档时做一次全量排版：高度表必须真实，否则 y_of 全是 0
-        for i in 0..n {
-            let b = e.doc.blocks[i].clone();
-            e.layout.relayout(i, &b);
+        // 小文档（日常写作那种）直接全量排：高度表一开始就是真的，跳转、滚动条、
+        // 大纲定位全都不用等。大文档先只排首屏——46 万字的文档全排一次 30 ms 上下，
+        // 用户点开文件要等这一下；剩下的交给视图层每帧 `warm` 补，几帧就齐了。
+        if n <= LAZY_LAYOUT_BLOCKS {
+            let Editor { layout, doc, .. } = &mut e;
+            for (i, b) in doc.blocks.iter().enumerate() {
+                layout.relayout(i, b);
+            }
+        } else {
+            let viewport = e.viewport_height;
+            let Editor { layout, doc, .. } = &mut e;
+            layout.invalidate_all(n);
+            // 首屏 + 上下各一屏：滚动一点点也不会立刻撞到未排区域
+            layout.warm_until(&doc.blocks, viewport * 3.0);
         }
         e
     }
@@ -128,6 +147,31 @@ impl Editor {
         let b = self.doc.blocks.get(self.caret.block)?;
         let ghost = self.active_ghost();
         Some(crate::layout::layout_block(b, self.layout.metrics(), &ghost))
+    }
+
+    /// 继续补排剩下的块（视图层每帧调一次，给个小预算）。
+    /// 返回是否还有没排完的——`true` 就再要一帧。
+    pub fn warm(&mut self, budget_us: u64) -> bool {
+        if self.layout.pending_count() == 0 {
+            return false;
+        }
+        let Editor { layout, doc, .. } = self;
+        layout.warm(&doc.blocks, budget_us)
+    }
+
+    /// 还有多少块没精确排过（0 = 高度表已是全文真值）。
+    pub fn unlaid_blocks(&self) -> usize {
+        self.layout.pending_count()
+    }
+
+    /// 确保某块及其上方的块已精确排版（跳转前调，否则 `y_of` 会按未排块算成 0，
+    /// 一跳到文档末尾就落到顶上）。已经全量对齐时零成本。
+    pub fn ensure_laid_out(&mut self, idx: usize) {
+        if self.layout.pending_count() == 0 {
+            return;
+        }
+        let Editor { layout, doc, .. } = self;
+        layout.warm_to_index(&doc.blocks, idx);
     }
 
     fn push_undo(&mut self, entry: Undo) {
@@ -904,12 +948,22 @@ impl Editor {
     }
 
     pub fn scroll_by(&mut self, dy: f64) {
-        let max = (self.layout.total_height() - self.viewport_height).max(0.0);
+        let mut max = (self.layout.total_height() - self.viewport_height).max(0.0);
+        // 大文档还在补排：滚到「当前已知的底」时顺手把后面几屏排出来。
+        // 不这么做的话滚动条会卡在半路——总高度只统计到已排过的块。
+        if dy > 0.0 && self.scroll + dy > max + 1.0 && self.layout.pending_count() > 0 {
+            let target = self.layout.total_height() + self.viewport_height * 4.0;
+            let Editor { layout, doc, .. } = self;
+            layout.warm_until(&doc.blocks, target);
+            max = (self.layout.total_height() - self.viewport_height).max(0.0);
+        }
         self.scroll = (self.scroll + dy).clamp(0.0, max);
     }
 
     /// 把光标滚进视口
     pub fn reveal_caret(&mut self) {
+        // 大文档还在补排时，光标块的 y 可能按「未排 = 0 高」算出来，先把它上方补齐
+        self.ensure_laid_out(self.caret.block);
         let y = self.layout.y_of(self.caret.block);
         let h = self.layout.height_of(self.caret.block);
         if y < self.scroll {
@@ -967,6 +1021,44 @@ mod tests {
         assert_eq!(e.doc.blocks[0].text, "a中b");
         assert!(e.composition.is_none(), "上屏后不该还留着组合态");
         assert_eq!(e.caret, Caret { block: 0, byte: 4 }, "光标应停在插入的字后面");
+    }
+
+    /// 大文档打开时只排首屏，剩下的由 `warm` 补齐；补完的总高度必须和全量排版一致。
+    #[test]
+    fn big_document_opens_with_first_screen_only() {
+        let mut src = String::new();
+        for i in 0..2_500 {
+            src.push_str(&format!("第 {i} 段普通文字，用来测试大文档的首屏排版。\n\n"));
+        }
+        let mut e = Editor::from_markdown(&src);
+        let n = e.doc.blocks.len();
+        assert!(n > LAZY_LAYOUT_BLOCKS, "样本得真能触发懒排版：{n} 块");
+        assert!(e.unlaid_blocks() > 0, "打开时不该全量排");
+        assert!(
+            e.layout.total_height() > 0.0,
+            "首屏那几块必须是排过的，否则第一帧就是空白"
+        );
+
+        let lazy_total = {
+            let mut guard = 0;
+            while e.warm(u64::MAX) {
+                guard += 1;
+                assert!(guard < 10);
+            }
+            assert_eq!(e.unlaid_blocks(), 0, "warm 之后不该还有块没排");
+            e.layout.total_height()
+        };
+
+        let mut full = LayoutCache::new(Metrics::default());
+        full.sync_len(n);
+        for (i, b) in e.doc.blocks.iter().enumerate() {
+            full.relayout(i, b);
+        }
+        assert!(
+            (lazy_total - full.total_height()).abs() < 0.01,
+            "补排后的总高度必须等于全量排版：{lazy_total} vs {}",
+            full.total_height()
+        );
     }
 
     #[test]

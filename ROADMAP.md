@@ -26,6 +26,7 @@
 | Mermaid 流程图（自研分层布局） | `core/mermaid.rs`、`core/layout.rs`、`app/main.rs` | 10 项单测 + `markdocs-mermaid.png`、`markdocs-mermaid-lr.png`、`markdocs-mermaid-dark.png` |
 | 打开 Word / PDF / HTML（转 Markdown） | `core/import.rs`、`app/main.rs` | 8 项单测 + `markdocs-import-docx.png`、`markdocs-import-html.png`、`markdocs-import-pdf.png` |
 | 中文输入法组合态（拼音占位、下划线、Esc 取消） | `core/editor.rs`、`app/main.rs` | 2 项单测 + `markdocs-ime.png`、`markdocs-ime-esc.png` |
+| 增量排版（首屏 + 每帧 1 ms 补齐，改宽度不再全排） | `core/layout.rs`、`core/editor.rs`、`app/main.rs` | 4 项单测 + `bench` 对比 + `markdocs-bigfile.png`、`markdocs-bigfile-goto.png` |
 
 按「用户每天都会用到」→「偶尔用到」排序。每项都写清落点，避免又变成纸上分析。
 
@@ -79,7 +80,11 @@
 18. ~~**Mermaid 图**~~ ✅ 也没有走「外部进程渲染成图片」——`mmdc` 要拖一整个 Node + Chromium，本机还未必装得上，装上了也不该让打开文档依赖它。改成在 `crates/core/src/mermaid.rs` 里自己解析 + 自己分层：最长路径定层、层内居中、`BT`/`RL` 用层序反转（不镜像坐标）、边走正交折线且**中间层有节点挡路时绕到那一摞外侧**、标签贴「离目标最近的长段」中点。渲染成图的前提是解析得动，解析失败就照原样显示代码，所以写错语法不会丢内容。
     视图层的坑：`paint_path` 只能在 paint 阶段调（prepaint 里调直接 panic），`Path` 得先在 prepaint 里 build 好存进 `PrepaintState.paths`。
     未做：`sequenceDiagram` / `classDiagram` / `gantt` / `pie` 等其它图种、`subgraph` 分组、`classDef` 配色、超宽图缩放、导出 HTML 里把图带上。
-19. **增量解析（3 天）**：现在打开文档是「全量 parse + 全量首排」。长文档二次打开可以按块缓存 parse 结果（key = 源行哈希），首屏只排可见块。
+19. ~~**增量解析**~~ ✅ 落地成「**排版**增量」而不是 parse 缓存——解析本身（100 万字 25 ms 里占一半）没重复劳动，真正白干的是打开时把四万多块**全排一遍**：
+    `LayoutCache` 多了一张排队表（`pending` + 游标），`LAZY_LAYOUT_BLOCKS = 2000` 以上的文档打开时只 `warm_until(三屏)`，其余交给视图层每帧 `Editor::warm(WARM_BUDGET_US = 1 ms)` 补齐；`set_max_width` / `set_font_size` 也改成「整篇标脏 + 入队」，不再同步重排。
+    两个非显然的点：① 判据用「整篇过期」标志而不是清空 `cache`——四万多个 `Arc<ParaLayout>` 一次性 drop 要 10 ms，清缓存本身比排版还贵；② 跳转前必须 `ensure_laid_out(块号)` 把上方补齐，否则未排块高度是 0，「跳到末尾」会算成「跳到开头」。
+    实测（100 万字 / 46792 块）：打开 48.26 → **25.05 ms**，拖窗口一帧 10.5 → **0.03 ms**，补齐全文 21 帧 × 1 ms；单字符输入、滚动维持原速。
+    未做：parse 结果跨会话缓存（key = 源行哈希），以及「估算高度」让滚动条一开始就是最终长度——后者会引入滚动跳动，暂时不做。
 
 20. ~~**打开 Word / PDF / HTML**~~ ✅ 用户直接要的：`Ctrl+O` 或拖进来打开 `.docx` / `.pdf` / `.html`，自动转 Markdown，`Ctrl+S` 落成同目录同名的 `.md`（`报告.docx` → `报告.md`）。
     转换全在 `crates/core/src/import.rs`（纯函数 + 8 项单测，读文件由视图层做）：docx 自己解 zip 扫 `word/document.xml`，`w:pStyle` 认标题、run 级 `w:b`/`w:i` 按「已开着哪些」同步写标记、`numbering.xml` 的 `numFmt` 区分项目符号与有序编号、`w:tbl` 出 GFM 表、`a:blip` 顺 rels 把图片抽到 `<名字>.assets/`；PDF 只取文本层，按形态猜段落与标题、`•` 换 `- `；HTML 自己切标签做块级/行内映射与实体还原。

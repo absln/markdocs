@@ -1012,6 +1012,14 @@ pub struct LayoutCache {
     folded: std::collections::HashSet<u64>,
     /// 统计：累计真正做过几次段落排版（用来证明缓存生效）
     pub layout_ops: u64,
+    /// 排队等着精确排版的块（打开大文档时只排首屏，改宽度/字号后整篇重排）。
+    /// 用「队列 + 游标」而不是 `remove(0)`：四万多块时搬数组比排版还慢。
+    pending: Vec<usize>,
+    pending_pos: usize,
+    /// 整篇缓存已过期（宽度/字号变了）。**故意不立刻清空 `cache`**：
+    /// 四万多个 `Arc<ParaLayout>` 一次性 drop 要 10 ms，拖窗口每帧都付这笔钱就卡了。
+    /// 过期期间读缓存一律当没有，重排时把旧值就地换掉，析构成本摊到每块上。
+    stale: bool,
 }
 
 impl LayoutCache {
@@ -1023,6 +1031,9 @@ impl LayoutCache {
             cache: Vec::new(),
             folded: std::collections::HashSet::new(),
             layout_ops: 0,
+            pending: Vec::new(),
+            pending_pos: 0,
+            stale: false,
         }
     }
 
@@ -1032,32 +1043,108 @@ impl LayoutCache {
 
     /// 窗口尺寸变化后重设排版宽度：只改 max_width 时可保留字符度量，
     /// 但断行结果全变，所以必须清空缓存并整体重建高度表。
+    ///
+    /// 这里**不再同步排完**：四万多块全排一次 10 ms 上下，拖窗口时每一帧都要付这笔钱。
+    /// 改成「清缓存 + 全篇入队」，高度表暂时沿用旧值（滚动条先不动），
+    /// 之后由 `warm` 按帧预算补齐、`visible` 遇到可见块顺手精确——见 `warm`。
     pub fn set_max_width(&mut self, max_width: f32, blocks: &[Block]) {
         if (self.metrics.max_width - max_width).abs() < 0.5 {
             return;
         }
         self.metrics.max_width = max_width;
-        for c in self.cache.iter_mut() {
-            *c = None;
-        }
-        for i in 0..blocks.len().min(self.heights.len()) {
-            self.relayout(i, &blocks[i]);
-        }
+        self.invalidate_all(blocks.len());
     }
 
     /// 字号变化后重设排版参数：字宽（`measure`）本身按比例缩放，所以不用重新测量，
-/// 但每块的行高、断行位置全变了，必须清空缓存并按新字号把高度表重建一遍。
+    /// 但每块的行高、断行位置全变了，必须清空缓存；同样交给 `warm` 分批重建。
     pub fn set_font_size(&mut self, font_size: f32, blocks: &[Block]) {
         if (self.metrics.font_size - font_size).abs() < 0.05 {
             return;
         }
         self.metrics.font_size = font_size;
-        for c in self.cache.iter_mut() {
-            *c = None;
+        self.invalidate_all(blocks.len());
+    }
+
+    /// 把所有块标成「待精确排」：高度沿用旧值，缓存整体作废（不清内存，见 `stale`）。
+    pub fn invalidate_all(&mut self, n: usize) {
+        let n = n.min(self.cache.len());
+        self.stale = true;
+        self.pending.clear();
+        self.pending.extend(0..n);
+        self.pending_pos = 0;
+    }
+
+    /// 还有多少块没精确排过（0 表示已经全量对齐）。
+    pub fn pending_count(&self) -> usize {
+        self.pending.len().saturating_sub(self.pending_pos)
+    }
+
+    /// 把队首的块排到累计高度超过 `until_y` 为止（打开大文档时「只排首屏」）。
+    /// 返回是否已排完。
+    pub fn warm_until(&mut self, blocks: &[Block], until_y: f64) -> bool {
+        while self.pending_pos < self.pending.len() {
+            if self.y_of(self.pending[self.pending_pos]) >= until_y {
+                return false;
+            }
+            self.warm_step(blocks);
         }
-        for i in 0..blocks.len().min(self.heights.len()) {
-            self.relayout(i, &blocks[i]);
+        self.settle();
+        true
+    }
+
+    /// 按时间预算继续排一批，返回是否还有剩下的。
+    ///
+    /// 调用方（视图层）在每帧末尾给个 1 ms 左右的预算，几帧就能把一篇
+    /// 百万字文档补齐；期间窗口照常响应输入，不会再出现「打开要等一下」。
+    pub fn warm(&mut self, blocks: &[Block], budget_us: u64) -> bool {
+        let t0 = std::time::Instant::now();
+        while self.pending_pos < self.pending.len() {
+            self.warm_step(blocks);
+            if t0.elapsed().as_micros() as u64 >= budget_us {
+                break;
+            }
         }
+        self.settle();
+        self.pending_pos < self.pending.len()
+    }
+
+    /// 一路排到第 `idx` 块（含）为止，返回那一块是否已经精确排过。
+    /// 队列天生是从 0 递增的，所以「过了目标就当排完」，不会把后面的块白排。
+    pub fn warm_to_index(&mut self, blocks: &[Block], idx: usize) -> bool {
+        while self.pending_pos < self.pending.len() {
+            if self.pending[self.pending_pos] > idx {
+                break;
+            }
+            self.warm_step(blocks);
+        }
+        self.settle();
+        matches!(self.cache.get(idx), Some(Some(_)))
+    }
+
+    /// 排队首那一块（已经排过就只记账）。
+    fn warm_step(&mut self, blocks: &[Block]) {
+        let idx = self.pending[self.pending_pos];
+        self.pending_pos += 1;
+        let Some(b) = blocks.get(idx) else {
+            return;
+        };
+        if !self.stale && matches!(self.cache.get(idx), Some(Some(_))) {
+            return;
+        }
+        self.relayout(idx, b);
+    }
+
+    /// 队列排空即「全篇已按当前 metrics 排过」，过期标记可以撤了。
+    fn settle(&mut self) {
+        if self.pending_pos >= self.pending.len() {
+            self.stale = false;
+        }
+    }
+
+    /// 丢掉排队状态（队列是「按当前 metrics 重排」的清单，结构一变就得重建）。
+    fn clear_pending(&mut self) {
+        self.pending.clear();
+        self.pending_pos = 0;
     }
 
     /// 换一批折叠的块：只重排「折叠状态真的变了」的那几块。
@@ -1138,6 +1225,14 @@ impl LayoutCache {
         }
         self.heights.resize(n, 0.0);
         self.cache.resize_with(n, || None);
+        // 排队表存的是下标，块数一变就全错位。还有没排完的块时干脆按新块数重排一遍
+        // （已排过的 `warm_step` 会跳过，不会白算）；排完的空队列直接丢弃，零成本。
+        if self.pending_count() > 0 {
+            self.pending = (0..n).collect();
+            self.pending_pos = 0;
+        } else {
+            self.clear_pending();
+        }
         // 结构变化后整体重建前缀树（O(n)，只发生在增删块时）
         self.fenwick.reset(n);
         let mut fenwick = Fenwick::new(n);
@@ -1159,8 +1254,10 @@ impl LayoutCache {
     /// 取排版结果；没有就打一次。
     pub fn get(&mut self, idx: usize, block: &Block) -> Arc<ParaLayout> {
         self.sync_len_at_least(idx + 1);
-        if let Some(Some(l)) = self.cache.get(idx) {
-            return l.clone();
+        if !self.stale {
+            if let Some(Some(l)) = self.cache.get(idx) {
+                return l.clone();
+            }
         }
         let l = Arc::new(self.build(block, &[]));
         self.layout_ops += 1;
@@ -1199,6 +1296,9 @@ impl LayoutCache {
     }
 
     pub fn cache_peek(&self, idx: usize) -> Option<&Arc<ParaLayout>> {
+        if self.stale {
+            return None;
+        }
         self.cache.get(idx).and_then(|c| c.as_ref())
     }
 
@@ -1246,7 +1346,7 @@ impl LayoutCache {
         // 视口上方的块首行也要画（部分可见）
         let mut y = self.y_of(idx);
         while idx < blocks.len() && y < scroll + viewport {
-            if self.cache.get(idx).map(|c| c.is_none()).unwrap_or(true) {
+            if self.stale || self.cache.get(idx).map(|c| c.is_none()).unwrap_or(true) {
                 self.relayout(idx, &blocks[idx]);
             }
             // 重排可能改变高度，重新取一次 y
@@ -1282,10 +1382,15 @@ mod tests {
         }
         let before: f64 = (0..blocks.len()).map(|i| cache.height_of(i)).sum();
         cache.set_font_size(Metrics::default().font_size * 1.5, &blocks);
+        // 字号变了只清缓存、高度暂时还是旧值；真正重建靠 warm（视图层每帧调）
+        assert!(cache.pending_count() > 0, "改字号后要排队重排");
+        while cache.warm(&blocks, u64::MAX) {}
+        assert_eq!(cache.pending_count(), 0);
         let after: f64 = (0..blocks.len()).map(|i| cache.height_of(i)).sum();
         assert!(after > before * 1.2, "before={before} after={after}");
         // 再设回原字号应当回到原来的高度
         cache.set_font_size(Metrics::default().font_size, &blocks);
+        while cache.warm(&blocks, u64::MAX) {}
         let back: f64 = (0..blocks.len()).map(|i| cache.height_of(i)).sum();
         assert!((back - before).abs() < 0.5, "before={before} back={back}");
     }
@@ -1590,12 +1695,122 @@ mod tests {
             .map(|i| Block::new(i as u64, BlockKind::Paragraph, "这是一段普通长度的中文内容，用于测试视口查询。"))
             .collect();
         cache.sync_len(blocks.len());
-        // 高度表必须是真实的：打开文档时 Editor::new 会做一次全量排版
+        // 高度表必须是真实的（`visible` 靠前缀和定位，这一步测试里手工排全量）
         for (i, b) in blocks.iter().enumerate() {
             cache.relayout(i, b);
         }
         let vis = cache.visible(&blocks, 20_000.0, 900.0);
         assert!(!vis.is_empty());
         assert!(vis.len() < 40, "可见块数 = {}", vis.len());
+    }
+
+    /// 首屏只排可见那几屏：队列里还留着一大堆，滚动条先按已知高度算。
+    #[test]
+    fn warm_until_stops_after_the_first_screens() {
+        let mut cache = LayoutCache::new(Metrics::default());
+        let blocks: Vec<Block> = (0..5_000)
+            .map(|i| {
+                Block::new(
+                    i as u64,
+                    BlockKind::Paragraph,
+                    "这是一段普通长度的中文内容，用于测试首屏排版。",
+                )
+            })
+            .collect();
+        cache.sync_len(blocks.len());
+        cache.invalidate_all(blocks.len());
+        let done = cache.warm_until(&blocks, 900.0 * 3.0);
+        assert!(!done, "五千块不可能排完");
+        assert!(cache.pending_count() > 4_000, "应该只排了首屏那几十块");
+        assert!(cache.total_height() >= 900.0 * 3.0, "首屏高度要够三屏");
+
+        // 接着按预算补，最终必须收敛到「和全量排一模一样」
+        let mut guard = 0;
+        while cache.warm(&blocks, u64::MAX) {
+            guard += 1;
+            assert!(guard < 10, "warm 不应该死循环");
+        }
+        assert_eq!(cache.pending_count(), 0);
+        let mut full = LayoutCache::new(Metrics::default());
+        full.sync_len(blocks.len());
+        for (i, b) in blocks.iter().enumerate() {
+            full.relayout(i, b);
+        }
+        assert!(
+            (cache.total_height() - full.total_height()).abs() < 0.01,
+            "补排完的总高度必须和全量排版一致"
+        );
+    }
+
+    /// 跳转前用 `warm_to_index` 兑现目标块的 y：否则未排块高度是 0，会算到很前面。
+    #[test]
+    fn warm_to_index_makes_the_target_y_trustworthy() {
+        let mut cache = LayoutCache::new(Metrics::default());
+        let blocks: Vec<Block> = (0..3_000)
+            .map(|i| {
+                Block::new(
+                    i as u64,
+                    BlockKind::Paragraph,
+                    "一段用于测试跳转定位的正文内容。",
+                )
+            })
+            .collect();
+        cache.sync_len(blocks.len());
+        cache.invalidate_all(blocks.len());
+        cache.warm_until(&blocks, 1800.0);
+
+        let target = 2_500;
+        let real = {
+            let mut full = LayoutCache::new(Metrics::default());
+            full.sync_len(blocks.len());
+            for (i, b) in blocks.iter().enumerate() {
+                full.relayout(i, b);
+            }
+            full.y_of(target)
+        };
+        assert!(
+            cache.y_of(target) < real / 2.0,
+            "没排过的块高度是 0，y 会明显偏小：{} vs {}",
+            cache.y_of(target),
+            real
+        );
+        assert!(cache.warm_to_index(&blocks, target));
+        assert!(
+            (cache.y_of(target) - real).abs() < 0.01,
+            "兑现后 y 必须等于全量排版的真值：{} vs {}",
+            cache.y_of(target),
+            real
+        );
+    }
+
+    /// 改宽度只清缓存 + 排队，高度表先沿用旧值（滚动条不跳），补排后收敛。
+    #[test]
+    fn width_change_keeps_old_heights_until_warmed() {
+        let m = Metrics {
+            max_width: 300.0,
+            ..Metrics::default()
+        };
+        let mut cache = LayoutCache::new(m);
+        let text = "一段足够长的中文正文，在窄版心里会折成好几行，用来验证宽度变化。";
+        let blocks: Vec<Block> = (0..300)
+            .map(|i| Block::new(i as u64, BlockKind::Paragraph, text))
+            .collect();
+        cache.sync_len(blocks.len());
+        for (i, b) in blocks.iter().enumerate() {
+            cache.relayout(i, b);
+        }
+        let before = cache.total_height();
+
+        cache.set_max_width(600.0, &blocks);
+        assert_eq!(cache.pending_count(), 300, "改宽度要排队重排");
+        assert_eq!(cache.total_height(), before, "补排前先沿用旧高度");
+
+        while cache.warm(&blocks, u64::MAX) {}
+        assert!(
+            cache.total_height() < before * 0.9,
+            "版心变宽后总高度应明显变矮：{} → {}",
+            before,
+            cache.total_height()
+        );
     }
 }

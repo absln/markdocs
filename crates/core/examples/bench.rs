@@ -59,10 +59,24 @@ fn main() {
     let mut ed = Editor::from_markdown(&src);
     let load = t.elapsed().as_secs_f64() * 1e6;
     println!(
-        "| 打开（解析 + 首屏排版） | {:.2} ms | — |（{} 块）",
+        "| 打开（解析 + 首屏排版） | {:.2} ms | — |（{} 块，先只排首屏，余 {} 块排队）",
         load / 1000.0,
-        ed.doc.blocks.len()
+        ed.doc.blocks.len(),
+        ed.unlaid_blocks()
     );
+
+    // 1b. 后台补排：每帧 1 ms 预算，看要几帧才补齐
+    let t = Instant::now();
+    let mut frames = 0usize;
+    while ed.warm(markdocs_core::editor::WARM_BUDGET_US) {
+        frames += 1;
+    }
+    let warm_ms = t.elapsed().as_secs_f64() * 1e3;
+    println!(
+        "| 后台补排全文（1 ms/帧预算） | {:.2} ms | {} 帧 |",
+        warm_ms, frames
+    );
+
     ed.viewport_height = 900.0;
     ed.visible();
 
@@ -109,7 +123,23 @@ fn main() {
     }
     report("滚动（新进入视口的块按需排版）", samples);
 
-    // 6. 对照组：不做缓存，每次全量重排
+    // 7. 改宽度（拖窗口）：现在只清缓存 + 排队，不再同步重排全文
+    //    注意不能在计时区间里 clone 块表——那 8 ms 是拷贝，不是排版
+    let resize = {
+        let blocks = &ed.doc.blocks;
+        let layout = &mut ed.layout;
+        let t = Instant::now();
+        layout.set_max_width(600.0, blocks);
+        t.elapsed().as_secs_f64() * 1e6
+    };
+    println!(
+        "| 改宽度（拖窗口一帧） | {:.4} ms | — |（排队 {} 块，补排交给 warm）",
+        resize / 1000.0,
+        ed.layout.pending_count()
+    );
+    while ed.warm(markdocs_core::editor::WARM_BUDGET_US) {}
+
+    // 8. 对照组：不做缓存，每次全量重排
     let blocks = ed.doc.blocks.clone();
     let metrics = Metrics::default();
     let t = Instant::now();

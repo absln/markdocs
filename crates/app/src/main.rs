@@ -1116,6 +1116,8 @@ impl MarkDocs {
         // 大纲侧栏：点标题跳到那一块（把块顶滚到视口顶端）
         if let Some(idx) = self.outline_hit(e.position.x, e.position.y) {
             self.editor.set_caret(idx, 0);
+            // 大文档还在补排时，上面未排的块高度是 0，y_of 会把目标算到很前面
+            self.editor.ensure_laid_out(idx);
             let top = self.editor.layout.y_of(idx);
             self.editor.scroll = top;
             cx.notify();
@@ -1210,6 +1212,7 @@ impl MarkDocs {
         match target {
             Some(idx) => {
                 self.editor.set_caret(idx, 0);
+                self.editor.ensure_laid_out(idx);
                 let top = self.editor.layout.y_of(idx);
                 self.editor.scroll = top;
                 self.status = Some(format!("脚注 [^{label}]"));
@@ -2412,11 +2415,19 @@ impl Element for DocElement {
 
         // 勾选框的命中区域交给视图层：鼠标按下时按窗口坐标直接比对，
         // 不用再从坐标反推「这是第几块的方框」
-        view.update(cx, |v, _| {
+        let more = view.update(cx, |v, cx| {
             v.task_boxes = task_boxes;
             v.fold_boxes = fold_boxes;
             v.lang_boxes = lang_boxes;
+            // 大文档打开时只排了首屏，剩下的在这里按帧预算补；
+            // 还没排完就再要一帧（排完这一行就再也不进来了）
+            let more = v.editor.warm(markdocs_core::editor::WARM_BUDGET_US);
+            if more {
+                cx.notify();
+            }
+            more
         });
+        let _ = more;
 
         PrepaintState {
             lines,
@@ -3928,6 +3939,20 @@ fn main() {
                     tabs: vec![None],
                     active_tab: 0,
                 });
+                // 调试入口：MARKDOCS_GOTO="块号" 直接跳到某块并把它滚到视口顶。
+                // 大文档「首屏 + 后台补齐」的跳转定位（`ensure_laid_out`）靠它取证。
+                if let Ok(spec) = std::env::var("MARKDOCS_GOTO") {
+                    if let Ok(idx) = spec.trim().parse::<usize>() {
+                        view.update(cx, |v, cx| {
+                            let idx = idx.min(v.editor.doc.blocks.len().saturating_sub(1));
+                            v.editor.set_caret(idx, 0);
+                            v.editor.ensure_laid_out(idx);
+                            let top = v.editor.layout.y_of(idx);
+                            v.editor.scroll = top;
+                            cx.notify();
+                        });
+                    }
+                }
                 // 调试入口：MARKDOCS_TABS="a.md,b.md" 把这几份文件额外开成标签
                 // （物理按键注入在本机抢不到前台，没法用 Ctrl+N 造多标签场景截图）
                 if let Ok(spec) = std::env::var("MARKDOCS_TABS") {
