@@ -1520,7 +1520,20 @@ fn build_runs(
             } else {
                 links.iter().find(|(a, b)| p >= *a && p < *b).copied()
             };
-            let end = link.map(|(_, b)| b.min(e)).unwrap_or(e);
+            // 没有落在链接里时，也要在「下一个链接起点」处切一刀：
+            // 否则整段普通文字会被一次性吃掉，段里的链接永远轮不到被染色
+            let next_start = links
+                .iter()
+                .filter(|(a, _)| *a > p)
+                .map(|(a, _)| *a)
+                .min()
+                .unwrap_or(e)
+                .min(e);
+            let end = link
+                .map(|(_, b)| b.min(e))
+                .unwrap_or(next_start)
+                .max(p + 1)
+                .min(e);
             let lc: gpui::Hsla = if link.is_some() {
                 rgb(0x1a73e8).into()
             } else {
@@ -2414,4 +2427,65 @@ mod tests {
             "方框右边不算点中"
         );
     }
+
+    /// 回归：链接落在普通样式段中间时，必须被切出一道独立的 run。
+    ///
+    /// 之前 `build_runs` 只在「当前位置就是链接起点」时才切，普通段落一口气
+    /// 整段吞掉，链接永远不会染色——界面上表现为链接全是黑字，而且不报错。
+    #[test]
+    fn link_inside_plain_segment_gets_its_own_run() {
+        let text = "看文档吧";
+        let br = BlockRef {
+            idx: 0,
+            top: 0.0,
+            kind: BlockKind::Paragraph,
+            text: text.to_string(),
+            runs: vec![markdocs_core::model::Run {
+                len: text.len(),
+                style: markdocs_core::model::Style::PLAIN,
+            }],
+            links: vec![markdocs_core::model::InlineLink {
+                start: 3,
+                end: 9,
+                href: "https://x.dev".into(),
+                kind: markdocs_core::model::LinkKind::Inline,
+            }],
+            lines: Vec::new(),
+            ghost: Vec::new(),
+            lh: 29.75,
+            table: None,
+        };
+        let disp = build_display(&br);
+        let spans: Vec<(usize, usize)> = br
+            .links
+            .iter()
+            .map(|l| {
+                let last = disp.before.len().saturating_sub(1);
+                (disp.before[l.start.min(last)], disp.before[l.end.min(last)])
+            })
+            .collect();
+        let font = font("Microsoft YaHei");
+        let runs = build_runs(
+            &disp,
+            0..disp.text.len(),
+            &font,
+            rgb(0x2b2b2b).into(),
+            px(17.0),
+            &spans,
+            false,
+        );
+        // 把 run 摊平回字符区间，找出被染成链接蓝的那几段
+        let mut acc = 0usize;
+        let mut linked = Vec::new();
+        for r in &runs {
+            if r.color == rgb(0x1a73e8).into() {
+                linked.push(acc..acc + r.len);
+            }
+            acc += r.len;
+        }
+        assert_eq!(linked, vec![3..9], "链接区间要自成一段");
+        assert_eq!(acc, disp.text.len(), "run 长度必须铺满整行");
+    }
 }
+
+

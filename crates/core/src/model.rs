@@ -121,6 +121,11 @@ pub enum BlockKind {
     /// GFM 表格：`text` 为空，网格数据挂在 `Block.table` 上。
     /// 表格是**块级对象**，第一版只读：光标不进单元格，编辑一律拒收。
     Table,
+    /// 链接定义行 `[标签]: url`。
+    ///
+    /// 这一行在 Typora 里是不可见的，但**必须留在文档里**才能一字节不差写回，
+    /// 所以它仍是一个块（`text`/`source` 都是原始行），只是排版高度为 0、不绘制。
+    LinkDef,
 }
 
 /// 单元格水平对齐，来自分隔行里的冒号（`:---` / `:--:` / `---:`）。
@@ -275,6 +280,20 @@ pub struct InlineLink {
     pub start: usize,
     pub end: usize,
     pub href: String,
+    /// 链接的书写形式。序列化时要按原样吐回去，否则编辑一段文字会把
+    /// `[文字][a]` 改写成 `[文字](url)` —— 内容对、用户写的形状没了。
+    pub kind: LinkKind,
+}
+
+/// 行内链接的三种写法
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkKind {
+    /// `[文字](url)`
+    Inline,
+    /// `[文字][标签]`，标签指向文档里的 `[标签]: url`
+    Reference(String),
+    /// 裸地址 `https://…`，可见文字就是地址本身
+    Bare,
 }
 
 #[derive(Clone, Debug, PartialEq)]

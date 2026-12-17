@@ -393,17 +393,20 @@ impl Editor {
                         start: l.start - at,
                         end: l.end - at,
                         href: l.href,
+                        kind: l.kind,
                     });
                 } else if l.end > at {
                     kept.push(crate::model::InlineLink {
                         start: l.start,
                         end: at,
                         href: l.href.clone(),
+                        kind: l.kind.clone(),
                     });
                     moved.push(crate::model::InlineLink {
                         start: 0,
                         end: l.end - at,
-                        href: l.href,
+                        href: l.href.clone(),
+                        kind: l.kind,
                     });
                 } else {
                     kept.push(l);
@@ -481,17 +484,33 @@ impl Editor {
         if target >= 0 && (target as usize) < layout.lines.len() {
             let t = target as usize;
             self.caret.byte = layout.byte_at_x(t, goal, &self.doc.blocks[i], &metrics);
-        } else if dir < 0 && self.caret.block > 0 {
-            // 跨块向上：落到上一块的最后一行，同样按列还原
-            self.caret.block -= 1;
-            let j = self.caret.block;
-            let l2 = self.layout.get(j, &self.doc.blocks[j].clone());
-            let last = l2.lines.len().saturating_sub(1);
-            self.caret.byte = l2.byte_at_x(last, goal, &self.doc.blocks[j], &metrics);
-        } else if dir > 0 && self.caret.block + 1 < self.doc.blocks.len() {
+        } else if dir < 0 {
+            // 跨块向上：落到上一块的最后一行，同样按列还原。
+            // 定义行（`[a]: url`）高度为 0、看不见，光标不能停在上面，跳过。
+            let mut j = self.caret.block;
+            while j > 0 {
+                j -= 1;
+                if self.doc.blocks[j].kind == BlockKind::LinkDef {
+                    continue;
+                }
+                self.caret.block = j;
+                let l2 = self.layout.get(j, &self.doc.blocks[j].clone());
+                let last = l2.lines.len().saturating_sub(1);
+                self.caret.byte = l2.byte_at_x(last, goal, &self.doc.blocks[j], &metrics);
+                break;
+            }
+        } else if dir > 0 {
             // 跨块向下：落到下一块的第一行第一列
-            self.caret.block += 1;
-            self.caret.byte = 0;
+            let mut j = self.caret.block;
+            while j + 1 < self.doc.blocks.len() {
+                j += 1;
+                if self.doc.blocks[j].kind == BlockKind::LinkDef {
+                    continue;
+                }
+                self.caret.block = j;
+                self.caret.byte = 0;
+                break;
+            }
         }
     }
 
@@ -514,7 +533,10 @@ impl Editor {
         }
         let mut out = Vec::new();
         for (i, b) in self.doc.blocks.iter().enumerate() {
-            if matches!(b.kind, BlockKind::Image | BlockKind::ThematicBreak) {
+            if matches!(
+                b.kind,
+                BlockKind::Image | BlockKind::ThematicBreak | BlockKind::LinkDef
+            ) {
                 continue;
             }
             let hay = b.text.to_lowercase();
@@ -1205,3 +1227,4 @@ mod tests {
         );
     }
 }
+

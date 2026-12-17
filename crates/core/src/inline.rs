@@ -6,7 +6,7 @@
 //! - [`ghost_markers`]：光标落入该块时，在 run 边界现算出应该显示的标记字符，
 //!   只参与排版和绘制，不改数据 —— 所以「按 ⌫ 退回源码」不需要额外一条撤销记录。
 
-use crate::model::{Block, BlockKind, InlineImage, InlineLink, Lang, Run, Style};
+use crate::model::{Block, BlockKind, InlineImage, InlineLink, Lang, LinkKind, Run, Style};
 
 /// 解析结果：纯文本 + 样式区间 + 行内图片 + 行内链接。
 pub struct Inline {
@@ -86,11 +86,65 @@ fn scan_link(s: &str) -> Option<(String, String, usize)> {
     ))
 }
 
+/// `[文字][标签]` 的扫描：返回 (可见文字, 标签, 吃掉的原文字节数)
+fn scan_ref_link(s: &str) -> Option<(String, String, usize)> {
+    debug_assert!(s.starts_with('['));
+    let close = s.find("][")?;
+    let after = &s[close + 2..];
+    let end = after.find(']')?;
+    let label = after[..end].trim();
+    if label.is_empty() {
+        return None;
+    }
+    let visible = &s[1..close];
+    if visible.is_empty() {
+        return None;
+    }
+    Some((
+        visible.to_string(),
+        label.to_string(),
+        close + 2 + end + 1,
+    ))
+}
+
+/// 裸链接：`https://…`，吃到空白或中文标点为止。
+///
+/// 只在「词首」才认（前一个字符不是字母数字），否则 `xhttps://a` 这种会被误吃。
+fn scan_bare_url(s: &str) -> Option<(String, usize)> {
+    let mut len = 0usize;
+    for ch in s.chars() {
+        let stop = ch.is_whitespace()
+            || matches!(ch, '，' | '。' | '、' | '；' | '）' | '】' | '」' | '》' | '”' | '\u{3000}');
+        if stop {
+            break;
+        }
+        // 英文标点里的收尾括号不纳入地址（`(见 https://a.com)`）
+        if matches!(ch, ')' | ']' | '>' | '"' | ',' | ';' | '!') && len > 0 {
+            break;
+        }
+        len += ch.len_utf8();
+    }
+    if len <= 8 {
+        return None;
+    }
+    let url = &s[..len];
+    let scheme_ok = url.starts_with("https://") || url.starts_with("http://");
+    if !scheme_ok || url.len() <= url.find("//").map(|p| p + 2).unwrap_or(0) {
+        return None;
+    }
+    Some((url.to_string(), len))
+}
+
 /// 解析一行行内 Markdown。
 ///
-/// 支持 `**粗体**`、`*斜体*`、`` `代码` ``、`~~删除线~~`、`[文字](链接)`。
+/// 支持 `**粗体**`、`*斜体*`、`` `代码` ``、`~~删除线~~`、`[文字](链接)`，
+/// 以及在 `defs` 里能查到的 `[文字][标签]` 和裸地址 `https://…`。
 /// 代码片段内不再解析其余标记（与 CommonMark 一致）。
 pub fn parse(src: &str) -> Inline {
+    parse_with_defs(src, &std::collections::HashMap::new())
+}
+
+pub fn parse_with_defs(src: &str, defs: &std::collections::HashMap<String, String>) -> Inline {
     let mut text = String::with_capacity(src.len());
     let mut runs: Vec<Run> = Vec::new();
     let mut images: Vec<InlineImage> = Vec::new();
@@ -125,6 +179,46 @@ pub fn parse(src: &str) -> Inline {
                     start,
                     end: text.len(),
                     href,
+                    kind: LinkKind::Inline,
+                });
+                i += consumed;
+                continue;
+            }
+            // 引用式：`[文字][标签]`，标签必须能在文档定义里查到，否则当普通文字
+            if let Some((visible, label, consumed)) = scan_ref_link(rest) {
+                if let Some(href) = defs.get(&label.to_lowercase()) {
+                    let start = text.len();
+                    text.push_str(&visible);
+                    push_run(&mut runs, style, visible.len());
+                    links.push(InlineLink {
+                        start,
+                        end: text.len(),
+                        href: href.clone(),
+                        kind: LinkKind::Reference(label),
+                    });
+                    i += consumed;
+                    continue;
+                }
+            }
+        }
+        // 裸地址：可见文字就是地址本身，所以不改文本，只挂一条区间
+        if (rest.starts_with("https://") || rest.starts_with("http://"))
+            && !style.code
+            && {
+                // 词首才认
+                let prev = src[..i].chars().next_back();
+                !matches!(prev, Some(c) if c.is_alphanumeric() || c == '/' || c == '.' || c == '-')
+            }
+        {
+            if let Some((url, consumed)) = scan_bare_url(rest) {
+                let start = text.len();
+                text.push_str(&url);
+                push_run(&mut runs, style, url.len());
+                links.push(InlineLink {
+                    start,
+                    end: text.len(),
+                    href: url.clone(),
+                    kind: LinkKind::Bare,
                 });
                 i += consumed;
                 continue;
@@ -185,7 +279,7 @@ pub fn serialize_inline(block: &Block) -> String {
         let mut p = acc;
         while p < end {
             for l in &block.links {
-                if l.start == p {
+                if l.start == p && l.kind != LinkKind::Bare {
                     out.push('[');
                 }
             }
@@ -203,9 +297,20 @@ pub fn serialize_inline(block: &Block) -> String {
             p += ch.len_utf8();
             for l in &block.links {
                 if l.end == p {
-                    out.push_str("](");
-                    out.push_str(&l.href);
-                    out.push(')');
+                    // 按原写法吐回去：`[t](u)` / `[t][a]`；裸地址本来就在文本里，不加标记
+                    match &l.kind {
+                        LinkKind::Inline => {
+                            out.push_str("](");
+                            out.push_str(&l.href);
+                            out.push(')');
+                        }
+                        LinkKind::Reference(label) => {
+                            out.push_str("][");
+                            out.push_str(label);
+                            out.push(']');
+                        }
+                        LinkKind::Bare => {}
+                    }
                 }
             }
         }
@@ -249,6 +354,8 @@ pub fn block_prefix(kind: BlockKind) -> String {
         BlockKind::Image => "![](".to_string(),
         // 表格整块由 `serialize_table` 负责，没有单行前缀
         BlockKind::Table => String::new(),
+        // 定义行的原文本身就是整行
+        BlockKind::LinkDef => String::new(),
     }
 }
 
@@ -337,7 +444,11 @@ pub fn serialize_block(block: &Block) -> String {
 /// 文件里的每个空行都会翻倍。
 pub fn serialize_document(doc: &crate::model::Document) -> String {
     let mut out = String::new();
-    let blank = |b: &Block| b.text.is_empty() && !matches!(b.kind, BlockKind::CodeFence(_));
+    let blank = |b: &Block| {
+        // 定义行不占视觉空间，写回时也不该在它两侧补空行——否则每读一次写一次
+        // 就会往文件里插一堆空行
+        matches!(b.kind, BlockKind::LinkDef) || (b.text.is_empty() && !matches!(b.kind, BlockKind::CodeFence(_)))
+    };
     for (i, b) in doc.blocks.iter().enumerate() {
         if i > 0 {
             out.push('\n');
@@ -361,7 +472,10 @@ pub fn serialize_document(doc: &crate::model::Document) -> String {
 /// 所以排版/命中测试只需在插入这些字符后的坐标系里算一次。
 pub fn ghost_markers(block: &Block) -> Vec<(usize, String)> {
     let mut out = Vec::new();
-    if matches!(block.kind, BlockKind::CodeFence(_) | BlockKind::Image | BlockKind::Table) {
+    if matches!(
+        block.kind,
+        BlockKind::CodeFence(_) | BlockKind::Image | BlockKind::Table | BlockKind::LinkDef
+    ) {
         return out;
     }
     let mut acc = 0usize;
@@ -413,6 +527,8 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
     let mut in_fence: Option<Option<Lang>> = None;
     let mut fence_buf = String::new();
     let mut fence_raw = String::new();
+    // 定义表要先扫一遍：正文里的 `[文字][a]` 得能查到目标才能变成链接
+    let defs = collect_defs(src);
 
     // 用 peekable 而不是 `for`：表格判定要看下一行是不是分隔行（`| --- | --- |`）
     let mut lines = src.lines().map(|l| l.trim_end_matches('\r')).peekable();
@@ -510,7 +626,22 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
         }
 
         let (kind, rest) = split_prefix(line);
-        let inline = parse(rest);
+        // 定义行仍然是一个块（写回时原样吐），但排版高度为 0、不绘制
+        if link_def(line).is_some() {
+            out.push((
+                BlockKind::LinkDef,
+                Inline {
+                    text: line.to_string(),
+                    runs: vec![],
+                    images: vec![],
+                    links: Vec::new(),
+                    table: None,
+                },
+                line.to_string(),
+            ));
+            continue;
+        }
+        let inline = parse_with_defs(rest, &defs);
         out.push((kind, inline, line.to_string()));
     }
 
@@ -537,6 +668,42 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
     }
 
     out
+}
+
+/// `[标签]: url` 的定义行 → (标签, 地址)
+fn link_def(line: &str) -> Option<(String, String)> {
+    let t = line.trim();
+    let rest = t.strip_prefix('[')?;
+    let close = rest.find(']')?;
+    let label = rest[..close].trim();
+    let after = rest[close + 1..].trim_start();
+    let url = after.strip_prefix(':')?.trim();
+    if label.is_empty() || url.is_empty() {
+        return None;
+    }
+    // 地址里的空白之后通常是 `"标题"`，标题先不解析
+    let url = url.split_whitespace().next().unwrap_or(url);
+    Some((label.to_string(), url.to_string()))
+}
+
+/// 文档里的定义表：标签统一小写做 key（GFM 里标签大小写不敏感）
+pub fn collect_defs(src: &str) -> std::collections::HashMap<String, String> {
+    let mut defs = std::collections::HashMap::new();
+    let mut in_fence = false;
+    for line in src.lines() {
+        let t = line.trim_end_matches('\r').trim_start();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if let Some((label, url)) = link_def(line) {
+            defs.entry(label.to_lowercase()).or_insert(url);
+        }
+    }
+    defs
 }
 
 /// 把一行表格拆成单元格：去掉首尾竖线，再按 `|` 切。
@@ -741,12 +908,91 @@ mod tests {
     }
 
     #[test]
+    fn reference_link_resolves_through_document_defs() {
+        let src = "看[官方文档][doc]吧\n\n[doc]: https://example.com/ref\n";
+        let v = parse_document(src);
+        let i = &v[0].1;
+        assert_eq!(i.text, "看官方文档吧", "标签和括号要从可见文字里吃掉");
+        assert_eq!(i.links.len(), 1);
+        assert_eq!(i.links[0].href, "https://example.com/ref");
+        assert_eq!(i.links[0].kind, LinkKind::Reference("doc".into()));
+        assert_eq!(v[2].0, BlockKind::LinkDef, "定义行单独成块、不绘制");
+    }
+
+    #[test]
+    fn unknown_reference_label_stays_literal_text() {
+        let i = parse("[没有定义][nope]");
+        assert!(i.links.is_empty());
+        assert_eq!(i.text, "[没有定义][nope]");
+    }
+
+    #[test]
+    fn bare_url_becomes_a_link_without_changing_text() {
+        let i = parse("见 https://example.com/a?b=1 这段");
+        assert_eq!(i.text, "见 https://example.com/a?b=1 这段");
+        assert_eq!(i.links.len(), 1);
+        assert_eq!(i.links[0].href, "https://example.com/a?b=1");
+        assert_eq!(i.links[0].kind, LinkKind::Bare);
+        assert_eq!(&i.text[i.links[0].start..i.links[0].end], "https://example.com/a?b=1");
+    }
+
+    #[test]
+    fn bare_url_stops_at_chinese_punctuation_and_brackets() {
+        let i = parse("（见 https://a.dev/x）。");
+        assert_eq!(i.links[0].href, "https://a.dev/x");
+        let j = parse("(见 https://a.dev/x)");
+        assert_eq!(j.links[0].href, "https://a.dev/x");
+    }
+
+    #[test]
+    fn link_def_lines_roundtrip_byte_exact() {
+        let src = "[doc]: https://example.com/ref\n看[官方文档][doc]\n";
+        let v = parse_document(src);
+        let mut doc = crate::model::Document::default();
+        for (kind, inl, raw) in v {
+            let id = doc.alloc_id();
+            let mut b = Block::new(id, kind, inl.text);
+            b.runs = inl.runs;
+            b.links = inl.links;
+            b.table = inl.table;
+            b.source = Some(raw);
+            doc.blocks.push(b);
+        }
+        assert_eq!(serialize_document(&doc), src);
+    }
+
+    #[test]
+    fn reference_link_serializes_back_in_its_own_shape() {
+        // 改过正文之后重新拼行，也不能把 `[t][a]` 改写成 `[t](url)`
+        let mut b = Block::new(1, BlockKind::Paragraph, "看文档");
+        b.runs = vec![Run { len: 9, style: Style::PLAIN }];
+        b.links = vec![InlineLink {
+            start: 3,
+            end: 9,
+            href: "https://example.com/ref".into(),
+            kind: LinkKind::Reference("doc".into()),
+        }];
+        assert_eq!(serialize_block(&b), "看[文档][doc]");
+        // 裸地址：文本里本来就有地址，序列化不该再加一层括号
+        let mut c = Block::new(2, BlockKind::Paragraph, "见 https://a.dev/x");
+        c.runs = vec![Run { len: 19, style: Style::PLAIN }];
+        c.links = vec![InlineLink {
+            start: 3,
+            end: 19,
+            href: "https://a.dev/x".into(),
+            kind: LinkKind::Bare,
+        }];
+        assert_eq!(serialize_block(&c), "见 https://a.dev/x");
+    }
+
+    #[test]
     fn link_ghost_markers_show_brackets() {
         let mut b = Block::new(1, BlockKind::Paragraph, "看文档吧");
         b.links = vec![InlineLink {
             start: 3,
             end: 9,
             href: "https://x.dev".into(),
+            kind: LinkKind::Inline,
         }];
         let g = ghost_markers(&b);
         assert_eq!(g[0], (3, "[".to_string()));
@@ -975,3 +1221,5 @@ mod table_tests {
         assert_eq!(back[0].1.table.as_ref().unwrap().header[0], "改a");
     }
 }
+
+

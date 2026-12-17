@@ -581,6 +581,17 @@ pub fn layout_block(
         return layout_block_table(block, metrics, lh);
     }
 
+    if matches!(block.kind, BlockKind::LinkDef) {
+        // 链接定义行：留在文档里才能原样写回，但用户看不见它（和 Typora 一样）
+        return ParaLayout {
+            lines: Vec::new(),
+            height: 0.0,
+            width: 0.0,
+            ghost_width: 0.0,
+            table: None,
+        };
+    }
+
     if matches!(block.kind, BlockKind::Image) {
         // 块级图片：不产生任何文本行，整块高度就是图片显示高度 + 块间距
         // 尺寸未知（还没解码出来）时按「满版心 + 2:1」占位，
