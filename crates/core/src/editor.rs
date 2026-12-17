@@ -691,6 +691,27 @@ pub fn markdown(&self) -> String {
 
     /// 全文搜一遍（大小写不敏感），返回 (块, 起, 止) 的源字节区间。
     /// 图片块、分隔线没有可搜文本，跳过。
+    /// 全篇字数：中文按字、拉丁按词，表格单元格也算。
+    ///
+    /// 只依赖块模型，不依赖排版——所以没滚动到的段落也算进去，状态栏不会随视口跳数字。
+    pub fn word_count(&self) -> usize {
+        let mut n = 0;
+        for b in &self.doc.blocks {
+            n += crate::index::count_words(&b.text);
+            if let Some(t) = &b.table {
+                for c in &t.header {
+                    n += crate::index::count_words(c);
+                }
+                for r in &t.rows {
+                    for c in r {
+                        n += crate::index::count_words(c);
+                    }
+                }
+            }
+        }
+        n
+    }
+
     pub fn find_all(&self, query: &str) -> Vec<(usize, usize, usize)> {
         let q = query.to_lowercase();
         if q.is_empty() {

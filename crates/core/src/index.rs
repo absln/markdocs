@@ -323,6 +323,29 @@ fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
 }
 
+/// 字数：中文按字、拉丁按词。状态栏与写作进度用。
+///
+/// 和检索同一套判定：中文一个字就是一个单位，`Markdown` 这样的连续拉丁算一个词。
+/// 全角标点不计（它不该让人"多写了几个字"）。
+pub fn count_words(s: &str) -> usize {
+    let mut n = 0usize;
+    let mut in_word = false;
+    for c in s.chars() {
+        if is_cjk(c) {
+            n += 1;
+            in_word = false;
+        } else if c.is_ascii_alphanumeric() || (c.is_alphanumeric() && !is_cjk(c)) {
+            if !in_word {
+                n += 1;
+                in_word = true;
+            }
+        } else {
+            in_word = false;
+        }
+    }
+    n
+}
+
 /// 查询串 → 检索 term。中文单字 + 2-gram，拉丁词小写。
 fn query_terms(q: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -469,5 +492,15 @@ mod tests {
     fn fnv_is_stable() {
         assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
         assert_ne!(fnv1a(b"a"), fnv1a(b"b"));
+    }
+
+    #[test]
+    fn counts_cjk_chars_and_latin_words() {
+        assert_eq!(count_words("长夜漫漫"), 4);
+        assert_eq!(count_words("Markdown 编辑器"), 1 + 3);
+        assert_eq!(count_words("a, b; c"), 3);
+        // 全角标点不计数
+        assert_eq!(count_words("好，很好。"), 3);
+        assert_eq!(count_words(""), 0);
     }
 }

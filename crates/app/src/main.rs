@@ -31,6 +31,7 @@ use markdocs_core::offsets;
 
 
 mod assoc;
+mod drafts;
 mod fonts;
 mod image;
 mod outline;
@@ -210,6 +211,26 @@ struct MarkDocs {
     tabs: Vec<Option<Doc>>,
     /// 当前活动标签在 `tabs` 里的下标
     active_tab: usize,
+    /// 打开/上次保存时磁盘文件的 (路径, 修改时间)。保存前比对它来判断
+    /// 「文件被外部改过」——不使用文件监听，因为改名的文件不会产生内容变化事件。
+    disk_seen: Option<(std::path::PathBuf, u64)>,
+    /// 冲突提示已经出现过一次：再按一次保存就照写。不做自动合并。
+    confirm_overwrite: bool,
+    /// 上一次写草稿时的 (revision, 时间)。用来节流：同一版本不重复写，
+    /// 两版之间至少隔 3 秒，避免每帧序列化整篇文档。
+    draft_last: Option<(u64, std::time::Instant)>,
+    /// 字数缓存：(revision, 字数)。只在 revision 变化时重算——
+    /// 100 万字文档每帧全量数一遍会把输入延迟拉起来。
+    word_cache: (u64, usize),
+}
+
+/// 文件的修改时间（毫秒）。读不到就是 `None`。
+fn mtime_of(path: &std::path::Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
 }
 
 impl Focusable for MarkDocs {
@@ -490,7 +511,21 @@ impl MarkDocs {
     }
 
     /// 序列化并写盘。成功时把 `saved_rev` 追上当前版本，脏标记自己就消失了。
+    ///
+    /// 写之前先比一次 mtime：文件被外部编辑器/网盘改过就只提示、不写，
+    /// 第二次按保存才覆盖。二选一是刻意的——自动合并会两边都毁。
     fn save_to(&mut self, path: std::path::PathBuf) -> bool {
+        if self.path.as_deref() == Some(path.as_path()) {
+            if let (Some((seen_path, seen_at)), Some(now)) = (self.disk_seen.as_ref(), mtime_of(&path))
+            {
+                if seen_path == &path && *seen_at != now && !self.confirm_overwrite {
+                    self.confirm_overwrite = true;
+                    self.status =
+                        Some("文件已被外部修改 · 再按一次 Ctrl+S 覆盖，Esc 取消".to_string());
+                    return false;
+                }
+            }
+        }
         let md = self.editor.markdown();
         let ok = match std::fs::write(&path, md) {
             Ok(_) => {
@@ -498,18 +533,48 @@ impl MarkDocs {
                 // 换了目录，相对路径图片的解析基准也要跟着换
                 self.base_dir = path.parent().map(|d| d.to_path_buf());
                 self.images.clear();
-        self.image_pending.clear();
+                self.image_pending.clear();
+                self.confirm_overwrite = false;
+                self.disk_seen = mtime_of(&path).map(|m| (path.clone(), m));
+                // 已经落盘，草稿没有必要再留
+                drafts::clear(&path);
+                self.draft_last = None;
                 self.status = Some(format!("已保存 → {}", path.display()));
                 recent_touch(&mut self.recent, &path);
                 self.path = Some(path);
                 true
             }
             Err(e) => {
-                self.status = Some(format!("保存失败：{e}"));
+                let hint = match e.kind() {
+                    std::io::ErrorKind::PermissionDenied => "（只读或没有权限）",
+                    _ => "",
+                };
+                self.status = Some(format!("保存失败{hint}：{e} · Ctrl+S 重试"));
                 false
             }
         };
         ok
+    }
+
+    /// 脏内容写一份崩溃草稿。节流规则：同一 revision 不写、两版之间至少 3 秒。
+    ///
+    /// 放在每帧的入口调用：只在真的改过之后才会走到序列化，正常浏览零开销。
+    fn maybe_write_draft(&mut self) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        if self.editor.revision == self.saved_rev {
+            return;
+        }
+        let rev = self.editor.revision;
+        if let Some((last_rev, at)) = self.draft_last {
+            if last_rev == rev || at.elapsed().as_secs() < 3 {
+                return;
+            }
+        }
+        let md = self.editor.markdown();
+        drafts::put(&path, &md);
+        self.draft_last = Some((rev, std::time::Instant::now()));
     }
 
     /// Ctrl+Shift+S：换一个路径写，写成功后当前文档就指向新文件。
@@ -630,6 +695,9 @@ impl MarkDocs {
         } else {
             0
         };
+        // 记下打开时的磁盘时间：之后保存前用它判断文件有没有被别人改过
+        self.disk_seen = mtime_of(&picked).map(|m| (picked.clone(), m));
+        self.confirm_overwrite = false;
         self.title_cache.clear();
         self.status = if note.is_empty() {
             None
@@ -3192,6 +3260,8 @@ impl EntityInputHandler for MarkDocs {
 
 impl Render for MarkDocs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 脏内容节流写草稿（同一版本不写、两版间隔 ≥3 秒），崩溃后能恢复
+        self.maybe_write_draft();
         // 别的实例递过来的文件（双击第二个 .md 时走这里）：现在开成新标签。
         // `defer_in` 把动作推到本帧之后，避免在绘制中途改文档状态。
         for p in take_incoming() {
@@ -3223,6 +3293,14 @@ impl Render for MarkDocs {
                     format!("链接 → {h}")
                 })
             });
+        // 字数缓存：只在 revision 变化时重算。100 万字每帧全量数一遍足以把输入延迟拉起来。
+        let words = if self.word_cache.0 == self.editor.revision {
+            self.word_cache.1
+        } else {
+            let n = self.editor.word_count();
+            self.word_cache = (self.editor.revision, n);
+            n
+        };
         let status_text = if self.search_open {
             let n = self.search_hits.len();
             if n == 0 {
@@ -3240,7 +3318,8 @@ impl Render for MarkDocs {
         } else if let Some(h) = link_hint {
             h
         } else {
-            self.status.clone().unwrap_or_else(|| "Ctrl+S 保存".to_string())
+            let base = self.status.clone().unwrap_or_else(|| "Ctrl+S 保存".to_string());
+            format!("{base} · {words} 字")
         };
         let status_color = if self.search_open {
             rgb(th().accent)
@@ -4093,10 +4172,45 @@ fn main() {
                         && !recent_load().is_empty(),
                     tabs: vec![None],
                     active_tab: 0,
+                    disk_seen: path.as_ref().and_then(|p| mtime_of(p).map(|m| (p.clone(), m))),
+                    confirm_overwrite: false,
+                    draft_last: None,
+                    word_cache: (u64::MAX, 0),
                 });
                 // 启动即写一次会话：只开一个文件时也要留痕，
                 // 否则「开一个文件 → 关掉 → 再双击 exe」这条最常见的路径恢复不出来
                 view.update(cx, |v, _| v.save_session());
+                // 崩溃恢复：上次异常退出留下的脏内容，作为标签恢复。
+                // 不弹窗问「要不要恢复」——内容直接摆在那儿，用户看一眼就知道该怎么办；
+                // 保存成功后 `save_to` 会自己删掉草稿。
+                let pending_drafts = drafts::list();
+                let n_drafts = pending_drafts.len();
+                for (orig, text) in pending_drafts {
+                    let ed = build_editor(window, &text, orig.parent(), None);
+                    let n = n_drafts;
+                    view.update(cx, |v, _| {
+                        let doc = Doc {
+                            editor: ed,
+                            path: Some(orig.clone()),
+                            saved_rev: 0,
+                            base_dir: orig.parent().map(|d| d.to_path_buf()),
+                        };
+                        if v.path.is_none() && v.editor.revision == v.saved_rev {
+                            v.editor = doc.editor;
+                            v.path = doc.path;
+                            v.base_dir = doc.base_dir;
+                            v.saved_rev = 0;
+                            v.images.clear();
+                            v.image_pending.clear();
+                        } else {
+                            let cur = v.swap_active(doc);
+                            v.tabs[v.active_tab] = Some(cur);
+                            v.tabs.push(None);
+                            v.active_tab = v.tabs.len() - 1;
+                        }
+                        v.status = Some(format!("已恢复 {n} 份未保存草稿 · Ctrl+S 保存"));
+                    });
+                }
                 // 调试入口：MARKDOCS_GOTO="块号" 直接跳到某块并把它滚到视口顶。
                 // 大文档「首屏 + 后台补齐」的跳转定位（`ensure_laid_out`）靠它取证。
                 if let Ok(spec) = std::env::var("MARKDOCS_GOTO") {
