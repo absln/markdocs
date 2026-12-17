@@ -518,6 +518,12 @@ impl MarkDocs {
         }
         // Ctrl+点击链接：交系统浏览器打开（和 Typora 一致，普通点击还是放光标）
         if e.modifiers.control && !e.modifiers.alt {
+            // 脚注引用优先：点了上标就跳到文末定义处（和 Typora 一样就地跳转，不开浏览器）
+            if let Some(label) = self.footnote_at(point(e.position.x, e.position.y)) {
+                self.jump_to_footnote(&label);
+                cx.notify();
+                return;
+            }
             if let Some(href) = self.link_at(point(e.position.x, e.position.y)) {
                 self.open_link(&href);
                 cx.notify();
@@ -553,6 +559,37 @@ impl MarkDocs {
             .iter()
             .find(|l| byte >= l.start && byte < l.end)
             .map(|l| l.href.clone())
+    }
+
+    /// 命中的脚注引用（点上标数字才算）
+    fn footnote_at(&self, p: Point<Pixels>) -> Option<String> {
+        let (block, byte) = self.hit_test(p.x, p.y)?;
+        let b = self.editor.doc.blocks.get(block)?;
+        b.footnotes
+            .iter()
+            .find(|(s, e, _)| byte >= *s && byte < *e)
+            .map(|(_, _, label)| label.clone())
+    }
+
+    /// 跳到该标签的脚注定义行（定义行本身不可见，落在它前一块的末尾附近更符合直觉：
+    /// 直接滚到定义行的排版位置，光标停在定义块上）。
+    fn jump_to_footnote(&mut self, label: &str) {
+        let target = self.editor.doc.blocks.iter().position(|b| {
+            b.kind == BlockKind::FootnoteDef
+                && b.footnotes
+                    .first()
+                    .map(|(_, _, l)| l.as_str() == label)
+                    .unwrap_or(false)
+        });
+        match target {
+            Some(idx) => {
+                self.editor.set_caret(idx, 0);
+                let top = self.editor.layout.y_of(idx);
+                self.editor.scroll = top;
+                self.status = Some(format!("脚注 [^{label}]"));
+            }
+            None => self.status = Some(format!("找不到脚注 [^{label}] 的定义")),
+        }
     }
 
     /// 用系统默认程序打开链接。只放行网络协议，避免文档里的 `file:`、`javascript:` 乱来。
@@ -782,6 +819,8 @@ struct BlockRef {
     runs: Vec<markdocs_core::model::Run>,
     /// 行内链接（源字节区间 + 目标）
     links: Vec<markdocs_core::model::InlineLink>,
+    /// 脚注引用（源字节区间 + 标签）
+    footnotes: Vec<(usize, usize, String)>,
     lines: Vec<LineRef>,
     /// 光标块要显示的语法标记（源字节位置 → 标记文本），其他块为空
     ghost: Vec<(usize, String)>,
@@ -899,11 +938,24 @@ impl Element for DocElement {
                 let block = v.editor.doc.blocks[idx].clone();
                 let lh = FONT_SIZE * LINE_RATIO * Metrics::scale_for(block.kind);
                 // 光标所在块要把 `**` `## ` 之类标记算进排版，才能和屏幕完全对上
-                let ghost = if idx == active {
+                let mut ghost = if idx == active {
                     v.editor.active_ghost()
                 } else {
                     Vec::new()
                 };
+                // 脚注定义行：永久显示一个灰色上标标签，读起来就是「¹  说明」
+                if block.kind == BlockKind::FootnoteDef {
+                    if let Some(sup) = block
+                        .footnotes
+                        .first()
+                        .and_then(|(_, _, label)| markdocs_core::inline::footnote_superscript(label))
+                    {
+                        if !ghost.iter().any(|(p, _)| *p == 0) {
+                            ghost.push((0usize, format!("{sup}  ")));
+                            ghost.sort_by_key(|(p, _)| *p);
+                        }
+                    }
+                }
                 let layout = if idx == active {
                     Arc::new(markdocs_core::layout::layout_block(
                         &block,
@@ -975,6 +1027,7 @@ impl Element for DocElement {
                     text: block.text,
                     runs: block.runs,
                     links: block.links,
+                    footnotes: block.footnotes.clone(),
                     lines,
                     ghost,
                     lh,
@@ -1238,6 +1291,11 @@ impl Element for DocElement {
                         disp.before[l.end.min(last)],
                     )
                 })
+                .chain(br.footnotes.iter().map(|(s, e, _)| {
+                    // 脚注也一样用链接蓝：它是「可以点过去的引用」
+                    let last = disp.before.len().saturating_sub(1);
+                    (disp.before[(*s).min(last)], disp.before[(*e).min(last)])
+                }))
                 .collect();
             // 代码块只做一次词法扫描，逐行切出着色区间
             let codelang = match br.kind {
@@ -2338,6 +2396,7 @@ fn build_editor(
         let mut b = Block::new(id, kind, inl.text);
         b.runs = inl.runs;
         b.links = inl.links;
+        b.footnotes = inl.footnotes;
         // 表格网格：漏了这一句，块高留出来了但画不出内容
         b.table = inl.table;
         b.source = Some(raw);
@@ -2589,6 +2648,7 @@ mod tests {
                 href: "https://x.dev".into(),
                 kind: markdocs_core::model::LinkKind::Inline,
             }],
+            footnotes: Vec::new(),
             lines: Vec::new(),
             ghost: Vec::new(),
             lh: 29.75,

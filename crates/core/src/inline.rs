@@ -14,6 +14,8 @@ pub struct Inline {
     pub runs: Vec<Run>,
     pub images: Vec<InlineImage>,
     pub links: Vec<InlineLink>,
+    /// 脚注引用：(文本字节位置, 标签)
+    pub footnotes: Vec<(usize, usize, String)>,
     /// 表格网格（只有 `BlockKind::Table` 会填）
     pub table: Option<crate::model::Table>,
 }
@@ -25,6 +27,7 @@ impl Default for Inline {
             runs: Vec::new(),
             images: Vec::new(),
             links: Vec::new(),
+            footnotes: Vec::new(),
             table: None,
         }
     }
@@ -149,6 +152,7 @@ pub fn parse_with_defs(src: &str, defs: &std::collections::HashMap<String, Strin
     let mut runs: Vec<Run> = Vec::new();
     let mut images: Vec<InlineImage> = Vec::new();
     let mut links: Vec<InlineLink> = Vec::new();
+    let mut footnotes: Vec<(usize, usize, String)> = Vec::new();
     let mut style = Style::PLAIN;
 
     let bytes = src.as_bytes();
@@ -171,6 +175,21 @@ pub fn parse_with_defs(src: &str, defs: &std::collections::HashMap<String, Strin
         }
         // 行内链接：标记吃掉，只留可见文字 + 区间表
         if rest.starts_with('[') {
+            // 脚注引用 `[^1]`：文本里落一个上标字符，标签记进旁表
+            if let Some(close) = rest.find(']') {
+                let raw = &rest[..close + 1];
+                if raw.starts_with("[^") {
+                    let label = &raw[2..raw.len() - 1];
+                    if let Some(sup) = superscript(label) {
+                        let start = text.len();
+                        text.push_str(&sup);
+                        push_run(&mut runs, style, sup.len());
+                        footnotes.push((start, text.len(), label.to_string()));
+                        i += raw.len();
+                        continue;
+                    }
+                }
+            }
             if let Some((label, href, consumed)) = scan_link(rest) {
                 let start = text.len();
                 text.push_str(&label);
@@ -256,7 +275,7 @@ pub fn parse_with_defs(src: &str, defs: &std::collections::HashMap<String, Strin
         i += len;
     }
 
-    Inline { text, runs, images, links, table: None }
+    Inline { text, runs, images, links, footnotes, table: None }
 }
 
 /// 把模型的 runs 还原成 Markdown 行内串。
@@ -284,6 +303,19 @@ pub fn serialize_inline(block: &Block) -> String {
                 }
             }
             let ch = text[p..].chars().next().unwrap();
+            // 脚注引用：上标字符换回 `[^标签]`，整段跳过。
+            // 定义块里那条 `(0, 0, 标签)` 是标签备忘、不是引用（end == start），跳过它。
+            if let Some((_, end, label)) = block
+                .footnotes
+                .iter()
+                .find(|(pos, end, _)| *pos == p && *end > p)
+            {
+                out.push_str("[^");
+                out.push_str(label);
+                out.push(']');
+                p = *end;
+                continue;
+            }
             if ch == crate::model::OBJ_CHAR {
                 if let Some(img) = block.images.iter().find(|i| i.pos == p) {
                     out.push_str("![](");
@@ -356,6 +388,7 @@ pub fn block_prefix(kind: BlockKind) -> String {
         BlockKind::Table => String::new(),
         // 定义行的原文本身就是整行
         BlockKind::LinkDef => String::new(),
+        BlockKind::FootnoteDef => String::new(),
     }
 }
 
@@ -396,6 +429,15 @@ pub fn serialize_table(t: &crate::model::Table) -> String {
 pub fn serialize_block(block: &Block) -> String {
     if let Some(src) = &block.source {
         return src.clone();
+    }
+    if block.kind == BlockKind::FootnoteDef {
+        // 改过正文的脚注定义：用块里记着的标签重新长成 `[^1]: 正文`
+        let label = block
+            .footnotes
+            .first()
+            .map(|(_, _, l)| l.clone())
+            .unwrap_or_else(|| "1".to_string());
+        return format!("[^{}]: {}", label, serialize_inline(block));
     }
     if block.kind == BlockKind::Table {
         // 编辑过的表格：按 TSV 文本 + 对齐表重建 Markdown
@@ -438,6 +480,14 @@ pub fn serialize_block(block: &Block) -> String {
     s
 }
 
+/// 列表项与引用行：相邻时按「紧凑写法」拼接，中间不补空行。
+fn is_list_like(b: &Block) -> bool {
+    matches!(
+        b.kind,
+        BlockKind::Bullet | BlockKind::Task(_) | BlockKind::Ordered(_) | BlockKind::Quote
+    )
+}
+
 /// 文档序列化：块之间用空行分隔（与 Typora/ArcMD 一致）。
 ///
 /// 空块本身就是「一个空行」，所以它两侧不再额外补空行——否则读进来再写出去，
@@ -447,14 +497,17 @@ pub fn serialize_document(doc: &crate::model::Document) -> String {
     let blank = |b: &Block| {
         // 定义行不占视觉空间，写回时也不该在它两侧补空行——否则每读一次写一次
         // 就会往文件里插一堆空行
-        matches!(b.kind, BlockKind::LinkDef) || (b.text.is_empty() && !matches!(b.kind, BlockKind::CodeFence(_)))
+        matches!(b.kind, BlockKind::LinkDef | BlockKind::FootnoteDef) || (b.text.is_empty() && !matches!(b.kind, BlockKind::CodeFence(_)))
     };
     for (i, b) in doc.blocks.iter().enumerate() {
         if i > 0 {
             out.push('\n');
             let prev = &doc.blocks[i - 1];
             let prev_fence = matches!(prev.kind, BlockKind::CodeFence(_));
-            if !blank(prev) && !blank(b) && !prev_fence {
+            // 紧凑列表 / 连续引用行之间不能补空行：`- a` `- b` 之间补一个空行，
+            // 写回去就从紧凑列表变成松散列表，每存一次文件都在变大
+            let tight = is_list_like(prev) && is_list_like(b);
+            if !blank(prev) && !blank(b) && !prev_fence && !tight {
                 out.push('\n');
             }
         }
@@ -547,6 +600,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     },
                     images: vec![],
                     links: vec![],
+footnotes: Vec::new(),
                     table: None,
                 };
                 out.push((BlockKind::CodeFence(lang), inline, fence_raw.clone()));
@@ -575,14 +629,14 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
         }
 
         if line.trim().is_empty() {
-            out.push((BlockKind::Paragraph, Inline { text: String::new(), runs: vec![], images: vec![] , links: Vec::new(), table: None }, String::new()));
+            out.push((BlockKind::Paragraph, Inline { text: String::new(), runs: vec![], images: vec![] , links: Vec::new(), footnotes: Vec::new(), table: None }, String::new()));
             continue;
         }
 
         if line.trim() == "---" || line.trim() == "***" {
             out.push((
                 BlockKind::ThematicBreak,
-                Inline { text: String::new(), runs: vec![], images: vec![], links: Vec::new(), table: None },
+                Inline { text: String::new(), runs: vec![], images: vec![], links: Vec::new(), footnotes: Vec::new(), table: None },
                 line.to_string(),
             ));
             continue;
@@ -592,7 +646,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
         if let Some(url) = parse_image_line(line.trim()) {
             out.push((
                 BlockKind::Image,
-                Inline { text: url.to_string(), runs: vec![], images: vec![], links: Vec::new(), table: None },
+                Inline { text: url.to_string(), runs: vec![], images: vec![], links: Vec::new(), footnotes: Vec::new(), table: None },
                 line.to_string(),
             ));
             continue;
@@ -618,6 +672,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     },
                     images: vec![],
                     links: Vec::new(),
+            footnotes: Vec::new(),
                     table: Some(table),
                 },
                 raw,
@@ -627,6 +682,31 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
 
         let (kind, rest) = split_prefix(line);
         // 定义行仍然是一个块（写回时原样吐），但排版高度为 0、不绘制
+        if let Some((label, body)) = footnote_def(line) {
+            let len = body.len();
+            out.push((
+                BlockKind::FootnoteDef,
+                Inline {
+                    text: body,
+                    // runs 铺满正文：序列化要按 runs 走，界面上的样式段也靠它
+                    runs: if len == 0 {
+                        vec![]
+                    } else {
+                        vec![Run {
+                            len,
+                            style: Style::PLAIN,
+                        }]
+                    },
+                    images: vec![],
+                    links: Vec::new(),
+                    // 标签存进 footnotes[0]，序列化和界面上的灰色上标都用它
+                    footnotes: vec![(0, 0, label)],
+                    table: None,
+                },
+                line.to_string(),
+            ));
+            continue;
+        }
         if link_def(line).is_some() {
             out.push((
                 BlockKind::LinkDef,
@@ -635,6 +715,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     runs: vec![],
                     images: vec![],
                     links: Vec::new(),
+                    footnotes: Vec::new(),
                     table: None,
                 },
                 line.to_string(),
@@ -661,6 +742,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                 },
                 images: vec![],
                 links: vec![],
+footnotes: Vec::new(),
                 table: None,
             },
             fence_raw,
@@ -686,6 +768,35 @@ fn link_def(line: &str) -> Option<(String, String)> {
     Some((label.to_string(), url.to_string()))
 }
 
+/// 上标数字：脚注引用在正文里显示成 `¹²`，不用改排版——Unicode 上标字形本身就是小字抬高。
+fn superscript(label: &str) -> Option<String> {
+    const DIGITS: [char; 10] = ['\u{2070}', '\u{00b9}', '\u{00b2}', '\u{00b3}', '\u{2074}', '\u{2075}', '\u{2076}', '\u{2077}', '\u{2078}', '\u{2079}'];
+    if label.is_empty() || !label.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    // 前导 0 没意义（`[^01]` 按 1 算）
+    let trimmed = label.trim_start_matches('0');
+    let digits = if trimmed.is_empty() { "0" } else { trimmed };
+    Some(digits.chars().map(|c| DIGITS[c as usize - '0' as usize]).collect())
+}
+
+/// 给 UI 用：标签 → 上标字符（`1` → `¹`）。非数字标签返回 `None`。
+pub fn footnote_superscript(label: &str) -> Option<String> {
+    superscript(label)
+}
+
+/// 脚注定义行 `[^标签]: 正文`
+fn footnote_def(line: &str) -> Option<(String, String)> {
+    let t = line.trim();
+    let rest = t.strip_prefix("[^")?;
+    let close = rest.find("]:")?;
+    let label = &rest[..close];
+    if label.is_empty() {
+        return None;
+    }
+    Some((label.to_string(), rest[close + 2..].trim().to_string()))
+}
+
 /// 文档里的定义表：标签统一小写做 key（GFM 里标签大小写不敏感）
 pub fn collect_defs(src: &str) -> std::collections::HashMap<String, String> {
     let mut defs = std::collections::HashMap::new();
@@ -697,6 +808,9 @@ pub fn collect_defs(src: &str) -> std::collections::HashMap<String, String> {
             continue;
         }
         if in_fence {
+            continue;
+        }
+        if footnote_def(line).is_some() {
             continue;
         }
         if let Some((label, url)) = link_def(line) {
@@ -1219,6 +1333,88 @@ mod table_tests {
         // 再解析回来，网格拿到的是新值
         let back = parse_document(&out);
         assert_eq!(back[0].1.table.as_ref().unwrap().header[0], "改a");
+    }
+
+    #[test]
+    fn footnote_ref_becomes_superscript_and_survives_roundtrip() {
+        let inl = parse("正文[^1]和[^12]");
+        // 标记吃掉，只留上标字符
+        assert_eq!(inl.text, "正文\u{00b9}和\u{00b9}\u{00b2}");
+        assert_eq!(inl.footnotes.len(), 2);
+        assert_eq!(inl.footnotes[0], (6, 8, "1".to_string()));
+        // 原文不丢：按原写法吐回去
+        let mut doc = crate::model::Document::default();
+        let id = doc.alloc_id();
+        let mut b = crate::model::Block::new(id, BlockKind::Paragraph, inl.text);
+        b.runs = inl.runs;
+        b.footnotes = inl.footnotes;
+        doc.blocks.push(b);
+        assert_eq!(serialize_document(&doc), "正文[^1]和[^12]\n");
+    }
+
+    #[test]
+    fn footnote_def_line_becomes_invisible_block_and_roundtrips() {
+        let src = "正文[^a]\n\n[^a]: 说明文字\n";
+        let v = parse_document(src);
+        let kinds: Vec<_> = v.iter().map(|(k, _, _)| *k).collect();
+        assert!(kinds.contains(&BlockKind::FootnoteDef));
+        // 定义行不能被当成引用式链接的定义
+        assert!(collect_defs(src).is_empty());
+        // 写回原样（定义行两侧不补空行）
+        let mut doc = crate::model::Document::default();
+        for (kind, inl, raw) in v {
+            let id = doc.alloc_id();
+            let mut b = crate::model::Block::new(id, kind, inl.text);
+            b.runs = inl.runs;
+            b.footnotes = inl.footnotes;
+            b.source = Some(raw);
+            doc.blocks.push(b);
+        }
+        assert_eq!(serialize_document(&doc), "正文[^a]\n\n[^a]: 说明文字\n");
+    }
+
+    #[test]
+    fn tight_list_roundtrips_without_gaining_blank_lines() {
+        let src = "- a\n- b\n\n1. x\n2. y\n";
+        let v = parse_document(src);
+        let mut doc = crate::model::Document::default();
+        for (kind, inl, raw) in v {
+            let id = doc.alloc_id();
+            let mut b = crate::model::Block::new(id, kind, inl.text);
+            b.runs = inl.runs;
+            b.source = Some(raw);
+            doc.blocks.push(b);
+        }
+        assert_eq!(serialize_document(&doc), src);
+    }
+
+    #[test]
+    fn edited_footnote_def_keeps_its_label_when_written_back() {
+        let v = parse_document("[^7]: 旧说明\n");
+        let mut doc = crate::model::Document::default();
+        for (kind, inl, raw) in v {
+            let id = doc.alloc_id();
+            let mut b = crate::model::Block::new(id, kind, inl.text);
+            b.runs = inl.runs;
+            b.footnotes = inl.footnotes;
+            b.source = Some(raw);
+            doc.blocks.push(b);
+        }
+        let b = &mut doc.blocks[0];
+        b.text.push_str("，改过了");
+        // 真实编辑路径由 editor 维护 runs，这里手动补齐
+        if let Some(r) = b.runs.last_mut() {
+            r.len = b.text.len();
+        }
+        b.source = None;
+        assert_eq!(serialize_document(&doc), "[^7]: 旧说明，改过了\n");
+    }
+
+    #[test]
+    fn superscript_rejects_non_numeric_labels() {
+        assert!(superscript("abc").is_none());
+        assert_eq!(superscript("007").unwrap(), "\u{2077}");
+        assert_eq!(superscript("0").unwrap(), "\u{2070}");
     }
 }
 

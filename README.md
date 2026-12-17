@@ -22,6 +22,7 @@ demo.md               功能演示：块级图片与加粗对照
 demo-inline.md        功能演示：段落内与文字同 baseline 的行内图片
 demo-links.md        功能演示：行内链接、幽灵方括号、Ctrl+点击
 demo-heading.md      功能演示：标题折行不缩进 vs 正文续行缩进
+demo-footnotes.md    功能演示：脚注上标 + 文末定义区
 demo-icon.png         72×24 的小图标，专为演示"和文字同一行"准备
 shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知）
 ```
@@ -40,9 +41,9 @@ shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知
 | `Ctrl+A` | 全选 |
 | `Tab` / `Shift+Tab` | 插入 / 退掉 4 个空格缩进（在表格里 `Tab` 是跳到下一格） |
 | `Ctrl+Shift+O` | 开关左侧大纲（点标题跳到那一节） |
-| `Tab` / `Shift+Tab` | 插入 / 退掉 4 个空格缩进 |
 | `Home` / `End` | 智能行首 / 行尾：先到当前折行的两端，再按一次到段落两端 |
 | `Ctrl+点击链接` | 用系统浏览器打开 |
+| `Ctrl+点击脚注上标` | 跳到文末对应的脚注定义 |
 
 ## 运行
 
@@ -56,6 +57,7 @@ cargo run -p markdocs-app -- .\demo-heading.md # 标题折行不缩进 vs 正文
 cargo run -p markdocs-app -- .\demo-tasks.md  # 任务列表：勾选框、已完成灰字、点击切换
 cargo run -p markdocs-app -- .\demo-table.md  # 表格：表头、网格线、三列对齐
 cargo run -p markdocs-app -- .\demo-links-ref.md  # 引用式链接、裸地址、隐藏的定义行
+cargo run -p markdocs-app -- .\demo-footnotes.md  # 脚注：上标、文末定义区、Ctrl+点击跳转
 $env:MARKDOCS_OUTLINE=1; cargo run -p markdocs-app -- .\README.md  # 左侧大纲侧栏
 cargo test -p markdocs-core
 cargo run --release --example bench -p markdocs-core
@@ -151,6 +153,10 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - **任务列表 `- [ ]` / `- [x]`**：解析成 `BlockKind::Task(bool)`，`text` 里只有正文、没有勾选框——所以偏移量、行内样式、光标、选区全都不用动，这是选 `bool` 而不是往文本里塞 `☐` 的理由。
   勾选框是绘图层画的 13px 圆角方框（未勾选白底灰边、勾选蓝底白勾），它不参与排版，但需要能被点中：每帧 prepaint 把方框的**窗口坐标矩形**记进 `task_boxes`，鼠标按下时先按坐标比一遍（`task_box_at`），命中就翻转状态并 `return`——点方框不挪光标，这是和点正文最重要的区别。
   翻转只改 `kind` 的一位，撤销走现成的 `Undo::Structure`（它本来就是「整块替换」语义，正好装得下类型变化），所以 `Ctrl+Z` 能退回去。已完成的行整行灰掉（`0x9aa0a6`），靠颜色和方框一起表达「做完了」。
+- **脚注 `[^1]`**：正文里 `[^1]` 直接换成 Unicode 上标字符（`¹`、`¹²`）写进 `text`，标签记在旁表 `Block.footnotes: Vec<(起, 止, 标签)>` 里。用上标码点而不是「小字号 + 抬 baseline」，是因为前者不用改变行高、不用第二套排版参数，光标和折行照旧。
+  序列化时按区间把上标还原成 `[^1]`，所以没编辑过的段落仍然写回原文；改过正文的脚注定义用块里记着的标签重新长成 `[^标签]: 正文`。
+  定义行 `[^1]: 说明` 是 `BlockKind::FootnoteDef` 块：正文存在 `text` 里（可编辑），`source` 存原始行（写回时原样吐）。它在界面上**是可见的**——和链接定义行不同，文末不留一块灰色空白更符合阅读习惯；每行开头由一个常驻 ghost 标出灰色上标标签（`¹  `），看起来就是 Typora 文末的脚注区。
+  上标和链接共用同一套染色与命中：`Ctrl+点击` 上标 → 光标跳到对应定义块并把块顶滚到视口顶（不开浏览器，走 `jump_to_footnote`）。
 
 ## 已知缺口
 

@@ -121,6 +121,9 @@ pub enum BlockKind {
     /// GFM 表格：`text` 为空，网格数据挂在 `Block.table` 上。
     /// 表格是**块级对象**，第一版只读：光标不进单元格，编辑一律拒收。
     Table,
+    /// 脚注定义行 `[^1]: 说明文字`。和链接定义一样：留在文档里才能原样写回，
+    /// 排版高度为 0、不绘制。
+    FootnoteDef,
     /// 链接定义行 `[标签]: url`。
     ///
     /// 这一行在 Typora 里是不可见的，但**必须留在文档里**才能一字节不差写回，
@@ -316,6 +319,9 @@ pub struct Block {
     pub links: Vec<InlineLink>,
     /// 表格网格（仅 `BlockKind::Table` 有值）
     pub table: Option<Table>,
+    /// 脚注引用：(文本起始字节, 结束字节, 标签)。区间里放的是上标数字（`¹²`），
+    /// 原始写法 `[^1]` 记在标签里，写回时按它还原。
+    pub footnotes: Vec<(usize, usize, String)>,
 }
 
 impl Block {
@@ -340,6 +346,7 @@ impl Block {
             images: Vec::new(),
             links: Vec::new(),
             table: None,
+            footnotes: Vec::new(),
         }
     }
 

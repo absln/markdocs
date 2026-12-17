@@ -535,7 +535,10 @@ impl Editor {
         for (i, b) in self.doc.blocks.iter().enumerate() {
             if matches!(
                 b.kind,
-                BlockKind::Image | BlockKind::ThematicBreak | BlockKind::LinkDef
+                BlockKind::Image
+                    | BlockKind::ThematicBreak
+                    | BlockKind::LinkDef
+                    | BlockKind::FootnoteDef
             ) {
                 continue;
             }
