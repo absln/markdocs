@@ -16,6 +16,7 @@
 | 查找 `Ctrl+F`、列表语义、撤销合并、缩进、智能 Home/End | `core/editor.rs`、`app/main.rs` | 62 项单测 + `markdocs-find.png` |
 | 任务列表 `- [ ]` / `- [x]` | `core/model.rs`、`core/inline.rs`、`core/editor.rs`、`app/main.rs` | 单测 + `markdocs-tasks.png` |
 | 表格（可编辑） | `core/model.rs`、`core/inline.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 8 项单测 + `markdocs-table.png`、`markdocs-table-edit.png` |
+| 引用式链接 / 裸地址、大纲侧栏、脚注、缩进代码块 | `core/*`、`app/main.rs` | 88 项单测 + `markdocs-links-ref.png`、`markdocs-outline.png`、`markdocs-footnotes.png`、`markdocs-code-indent.png` |
 
 ## 优先级队列
 
