@@ -31,6 +31,10 @@ pub struct FileEntry {
     pub text: String,
     /// 扁平 frontmatter 字段（只认 `key: value`，嵌套/数组/多行一律跳过）。
     pub fields: HashMap<String, String>,
+    /// 本文件里出现过哪些 `[[双链]]`：`(text 行号, 目标名)`。
+    /// `text` 是剥掉标记后的纯文本，所以反链不能回头去 text 里扫 `[[ ]]`，
+    /// 必须在解析时就把目标名记下来。
+    pub wikis: Vec<(usize, String)>,
 }
 
 /// 一条命中。`file` 是 `WorkspaceIndex::files` 的下标。
@@ -207,12 +211,20 @@ impl WorkspaceIndex {
 pub fn parse_entry(path: &Path, src: &str) -> FileEntry {
     let mut headings: Vec<(usize, String)> = Vec::new();
     let mut text = String::with_capacity(src.len());
+    let mut wikis: Vec<(usize, String)> = Vec::new();
     for (i, (kind, inline, _raw)) in crate::inline::parse_document(src).into_iter().enumerate() {
         if let BlockKind::Heading(_) = kind {
             headings.push((i, inline.text.trim().to_string()));
         }
         let t = inline.text.trim_end();
         if !t.is_empty() {
+            // 这一块落在 text 的哪一行：反链要指回可读的那一行
+            let line = text.lines().count();
+            for l in &inline.links {
+                if matches!(l.kind, crate::model::LinkKind::Wiki) {
+                    wikis.push((line, l.href.clone()));
+                }
+            }
             text.push_str(t);
             text.push('\n');
         }
@@ -235,6 +247,7 @@ pub fn parse_entry(path: &Path, src: &str) -> FileEntry {
         headings,
         text,
         fields: parse_fields(src),
+        wikis,
     }
 }
 
@@ -269,6 +282,59 @@ fn parse_fields(src: &str) -> HashMap<String, String> {
         }
     }
     out
+}
+
+/// 一条反向链接：谁在第几行提到了我，那一行长什么样。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Backlink {
+    /// 引用方的文件下标（对 `WorkspaceIndex::files`）
+    pub file: usize,
+    /// 0 起的行号
+    pub line: usize,
+    /// 该行原文（去掉行首缩进，太长会截断）
+    pub text: String,
+}
+
+impl WorkspaceIndex {
+    /// 反链：哪些文件里的 `[[名字]]` 指到我。
+    ///
+    /// 同一文件同一行只报一次；`skip` 是当前文件自身（自己指自己不算反链，
+    /// 但仍会在正文里显示双链，不在这里重复）。返回顺序按文件下标、行号排。
+    pub fn backlinks(&self, name: &str, skip: Option<usize>) -> Vec<Backlink> {
+        let want = name.trim().trim_end_matches(".md").to_lowercase();
+        if want.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<Backlink> = Vec::new();
+        for (i, f) in self.files.iter().enumerate() {
+            if Some(i) == skip {
+                continue;
+            }
+            let mut reported: Vec<usize> = Vec::new();
+            let lines: Vec<&str> = f.text.lines().collect();
+            for (ln, target) in &f.wikis {
+                if target.trim().trim_end_matches(".md").to_lowercase() != want {
+                    continue;
+                }
+                if reported.contains(ln) {
+                    continue;
+                }
+                reported.push(*ln);
+                let raw = lines.get(*ln).copied().unwrap_or("");
+                let mut text = raw.trim_start().to_string();
+                if text.chars().count() > 80 {
+                    text = text.chars().take(80).collect::<String>() + "…";
+                }
+                out.push(Backlink { file: i, line: *ln, text });
+            }
+        }
+        out
+    }
+
+    /// 某个文件在索引里的下标（按路径比，用于 `backlinks(skip)`）
+    pub fn index_of(&self, path: &Path) -> Option<usize> {
+        self.files.iter().position(|f| f.path == path)
+    }
 }
 
 /// 抽 `[[名字]]`。返回去重后的名字列表，顺序按出现先后。
@@ -390,6 +456,45 @@ mod tests {
 
     fn entry(name: &str, src: &str) -> FileEntry {
         parse_entry(Path::new(&format!("D:/book/{name}")), src)
+    }
+
+    #[test]
+    fn backlinks_finds_referrers_with_line_numbers() {
+        let idx = WorkspaceIndex::build(vec![
+            entry("01-旧桥.md", "# 旧桥\n\n正文\n"),
+            entry(
+                "02-索引.md",
+                "# 索引\n\n见 [[01-旧桥]]。\n\n又见 [[01-旧桥|那座桥]] 一次。\n",
+            ),
+            entry("03-无关.md", "# 无关\n\n没有引用\n"),
+            entry("04-自己.md", "# 自己\n\n[[04-自己]]\n"),
+        ]);
+        let bl = idx.backlinks("01-旧桥", None);
+        assert_eq!(bl.len(), 2, "同一文件的两行各算一条：{bl:?}");
+        assert_eq!(bl[0].file, 1);
+        assert_eq!(bl[0].line, 1, "text 里空块被跳过，所以是第 1 行");
+        assert!(bl[0].text.contains("01-旧桥"), "{:?}", bl[0].text);
+        assert_eq!(bl[1].line, 2);
+        // 带别名也算引用，且按目标名匹配
+        assert!(bl[1].text.contains("那座桥"));
+        // 自己指自己不算反链：skip 掉当前文件就没有了
+        assert_eq!(idx.backlinks("04-自己", Some(3)).len(), 0);
+        assert_eq!(idx.backlinks("04-自己", None).len(), 1, "不 skip 时自己也是引用者");
+        assert_eq!(idx.backlinks("不存在", None).len(), 0);
+    }
+
+    #[test]
+    fn backlinks_accepts_suffix_and_ignores_self() {
+        let idx = WorkspaceIndex::build(vec![
+            entry("甲.md", "# 甲\n\n[[乙]]\n"),
+            entry("乙.md", "# 乙\n\n[[乙.md]]\n"),
+        ]);
+        assert_eq!(idx.backlinks("乙", None).len(), 2, "甲引用 + 乙自己");
+        let self_idx = idx.index_of(&std::path::PathBuf::from("D:/book/乙.md"));
+        assert_eq!(self_idx, Some(1));
+        let only_others = idx.backlinks("乙.md", self_idx);
+        assert_eq!(only_others.len(), 1);
+        assert_eq!(only_others[0].file, 0);
     }
 
     #[test]

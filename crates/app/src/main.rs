@@ -108,6 +108,7 @@ actions!(
         TogglePalette,
         ToggleNav,
         ToggleExportPanel,
+        ToggleBacklinks,
     ]
 );
 
@@ -487,6 +488,12 @@ impl MarkDocs {
             cx.notify();
             return;
         }
+        // 反链面板：Esc 只收面板
+        if self.palette.backlinks_open {
+            self.palette.backlinks_open = false;
+            cx.notify();
+            return;
+        }
         // 快速打开面板：Esc 只收面板
         if self.palette.open {
             self.palette.close();
@@ -564,6 +571,41 @@ impl MarkDocs {
     /// 面板里没有索引数据时（无路径文档）给个提示
     fn palette_hint_needed(&self) -> bool {
         self.path.is_none()
+    }
+
+    /// 反链面板（`Ctrl+Shift+I`）：哪些笔记用 `[[本文]]` 指过来
+    fn toggle_backlinks(&mut self, _: &ToggleBacklinks, _: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.backlinks_open {
+            self.palette.backlinks_open = false;
+            cx.notify();
+            return;
+        }
+        let Some(p) = self.path.clone() else {
+            self.status = Some("当前文档还没保存：反链要靠文件名匹配".to_string());
+            cx.notify();
+            return;
+        };
+        // 反链要先有索引；没建就顺手建一次（和双链着色一致）
+        if !self.palette.ready() {
+            self.palette.sync_doc(&p);
+        }
+        self.palette.load_backlinks(&p);
+        self.palette.backlinks_open = true;
+        let n = self.palette.backlinks.len();
+        self.status = Some(match n {
+            0 => "没有其他笔记引用本文".to_string(),
+            _ => format!("反链 {n} 处 · ↑↓ 选 · Enter 打开 · Esc 关闭"),
+        });
+        cx.notify();
+    }
+
+    /// 反链面板里回车：切到引用方那份文件
+    fn open_backlink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.palette.backlink_path_at(self.palette.backlink_cur) else {
+            return;
+        };
+        self.palette.backlinks_open = false;
+        self.open_path(&p, window, cx);
     }
 
     /// 最近打开浮层（`Ctrl+Shift+R`）
@@ -812,6 +854,11 @@ impl MarkDocs {
     }
 
     fn newline(&mut self, _: &InsertNewline, window: &mut Window, cx: &mut Context<Self>) {
+        // 反链面板开着时，回车 = 打开选中的引用方
+        if self.palette.backlinks_open {
+            self.open_backlink(window, cx);
+            return;
+        }
         // 快速打开面板开着时，回车 = 打开选中项
         if self.palette.open {
             if let Some(p) = self.palette.cur_path() {
@@ -861,12 +908,22 @@ impl MarkDocs {
             cx.notify();
             return;
         }
+        if self.palette.backlinks_open {
+            self.palette.backlink_prev();
+            cx.notify();
+            return;
+        }
         self.editor.move_vertical(-1, false);
         cx.notify();
     }
     fn down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
         if self.palette.open {
             self.palette.next();
+            cx.notify();
+            return;
+        }
+        if self.palette.backlinks_open {
+            self.palette.backlink_next();
             cx.notify();
             return;
         }
@@ -4868,6 +4925,118 @@ impl Render for MarkDocs {
             } else {
                 div()
             })
+            // 反链面板（Ctrl+Shift+I）：列出引用本文的每一处，↑↓ 选、Enter 打开
+            .child(if self.palette.backlinks_open && !self.pending_close {
+                let mut panel = div()
+                    .w(px(620.0))
+                    .p_3()
+                    .rounded(px(10.0))
+                    .bg(rgb(th().on_accent))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(th().muted))
+                                    .child("反链"),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .text_color(rgb(th().text))
+                                    .child(format!(
+                                        "{} 处引用",
+                                        self.palette.backlinks.len()
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(th().muted))
+                                    .child("Ctrl+Shift+I 或 Esc 关闭"),
+                            ),
+                    );
+                let rows = self.palette.backlink_rows();
+                if rows.is_empty() {
+                    panel = panel.child(
+                        div()
+                            .py_2()
+                            .text_sm()
+                            .text_color(rgb(th().muted))
+                            .child("没有其他笔记引用本文"),
+                    );
+                }
+                for (i, (name, where_, snip, sel)) in rows.into_iter().enumerate() {
+                    let mut row = div()
+                        .id(format!("md-backlink-{i}"))
+                        .flex()
+                        .flex_col()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(th().code_bg)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .text_color(rgb(th().wiki_link))
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(th().muted))
+                                        .child(where_),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(th().muted))
+                                .child(snip),
+                        );
+                    if sel {
+                        row = row.bg(rgb(th().code_bg));
+                    }
+                    row = row.on_click(cx.listener(
+                        move |this, _: &gpui::ClickEvent, window, cx| {
+                            this.palette.backlink_cur = i;
+                            this.open_backlink(window, cx);
+                        },
+                    ));
+                    panel = panel.child(row);
+                }
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgba(th().mask))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            this.palette.backlinks_open = false;
+                            cx.notify();
+                        }),
+                    )
+                    .child(panel)
+            } else {
+                div()
+            })
             // 最近打开浮层：盖一层遮罩，点空白处关掉，点一行就打开那个文件
             .child(if self.show_recent && !self.pending_close {
                 let mut panel = div()
@@ -5341,6 +5510,7 @@ fn main() {
         KeyBinding::new("ctrl-p", TogglePalette, None),
         KeyBinding::new("ctrl-shift-b", ToggleExportPanel, None),
         KeyBinding::new("ctrl-shift-n", ToggleNav, None),
+        KeyBinding::new("ctrl-shift-i", ToggleBacklinks, None),
         ]);
 
         let bounds = Bounds::centered(None, size(px(700.0), px(462.0)), cx);
@@ -5708,6 +5878,19 @@ fn main() {
                         v.palette.toggle();
                         if !q.is_empty() {
                             v.palette.push(&q);
+                        }
+                        cx.notify();
+                    });
+                }
+                // 调试入口：MARKDOCS_BACKLINKS=1 启动即打开反链面板（截图用）
+                if std::env::var("MARKDOCS_BACKLINKS").is_ok() {
+                    view.update(cx, |v, cx| {
+                        if let Some(p) = v.path.clone() {
+                            if !v.palette.ready() {
+                                v.palette.sync_doc(&p);
+                            }
+                            v.palette.load_backlinks(&p);
+                            v.palette.backlinks_open = true;
                         }
                         cx.notify();
                     });

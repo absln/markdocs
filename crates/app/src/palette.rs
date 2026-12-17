@@ -42,6 +42,10 @@ pub struct Palette {
     root: Option<PathBuf>,
     /// 小写文件名（不含 .md）→ 出现次数：双链的着色要每帧查，不能走线性扫描
     stems: std::collections::HashMap<String, usize>,
+    /// 反链面板：谁引用了当前这篇
+    pub backlinks_open: bool,
+    pub backlinks: Vec<(PathBuf, usize, String)>,
+    pub backlink_cur: usize,
 }
 
 impl Palette {
@@ -80,6 +84,62 @@ impl Palette {
     /// 索引建过没有（双链着色需要它判断「指得到吗」）
     pub fn ready(&self) -> bool {
         self.index.is_some()
+    }
+
+    /// 重算反链：谁在用 `[[当前文件名]]` 指我。
+    ///
+    /// `doc` 是当前文档；没保存过的文档没有名字，反链自然为空。
+    pub fn load_backlinks(&mut self, doc: &Path) {
+        self.backlinks.clear();
+        self.backlink_cur = 0;
+        let Some(idx) = self.index.as_ref() else { return };
+        let Some(stem) = doc.file_stem().map(|s| s.to_string_lossy().to_string()) else {
+            return;
+        };
+        let skip = idx
+            .index_of(doc)
+            .or_else(|| idx.index_of(&std::path::PathBuf::from(doc)));
+        for b in idx.backlinks(&stem, skip) {
+            let Some(f) = idx.files.get(b.file) else { continue };
+            self.backlinks.push((f.path.clone(), b.line, b.text));
+        }
+    }
+
+    /// 反链面板一行：(文件名, `第 N 行`, 片段, 是否选中)
+    pub fn backlink_rows(&self) -> Vec<(String, String, String, bool)> {
+        self.backlinks
+            .iter()
+            .enumerate()
+            .map(|(i, (p, line, text))| {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                (
+                    name,
+                    format!("第 {} 行", line + 1),
+                    text.clone(),
+                    i == self.backlink_cur,
+                )
+            })
+            .collect()
+    }
+
+    pub fn backlink_path_at(&self, i: usize) -> Option<PathBuf> {
+        self.backlinks.get(i).map(|(p, _, _)| p.clone())
+    }
+
+    pub fn backlink_next(&mut self) {
+        if !self.backlinks.is_empty() {
+            self.backlink_cur = (self.backlink_cur + 1) % self.backlinks.len();
+        }
+    }
+
+    pub fn backlink_prev(&mut self) {
+        if !self.backlinks.is_empty() {
+            self.backlink_cur = (self.backlink_cur + self.backlinks.len() - 1)
+                % self.backlinks.len();
+        }
     }
 
     /// 双链指得到指不到（O(1)，渲染每帧调用）
@@ -347,6 +407,37 @@ mod tests {
         assert!(p.wiki_target("01-旧桥").unwrap().ends_with("01-旧桥.md"));
         assert!(p.wiki_target("不存在的笔记").is_err());
         assert!(p.wiki_target("重复").is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn backlinks_rows_carry_file_line_and_snippet() {
+        let d = tmpdir("backlinks");
+        std::fs::write(d.join("01-旧桥.md"), "# 旧桥\n\n正文\n").unwrap();
+        std::fs::write(
+            d.join("02-索引.md"),
+            "# 索引\n\n见 [[01-旧桥]] 与 [[01-旧桥|那座桥]]\n",
+        )
+        .unwrap();
+        std::fs::write(d.join("03-无关.md"), "# 无关\n").unwrap();
+
+        let mut p = Palette::default();
+        p.rebuild(&d);
+        p.load_backlinks(&d.join("01-旧桥.md"));
+
+        let rows = p.backlink_rows();
+        assert_eq!(rows.len(), 1, "同一行里的多处双链只算一条上下文");
+        assert_eq!(rows[0].0, "02-索引.md");
+        assert!(rows[0].1.starts_with("第"), "要带行号：{}", rows[0].1);
+        assert!(rows[0].2.contains("01-旧桥"), "片段带原文：{}", rows[0].2);
+        assert!(rows[0].3, "第一行默认选中");
+        assert!(p.backlink_path_at(0).unwrap().ends_with("02-索引.md"));
+
+        // 只有一条时上下键不能把它选丢
+        p.backlink_next();
+        assert_eq!(p.backlink_cur, 0);
+        p.backlink_prev();
+        assert_eq!(p.backlink_cur, 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 
