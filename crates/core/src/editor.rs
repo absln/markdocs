@@ -101,6 +101,7 @@ impl Editor {
             let mut b = Block::new(id, kind, inl.text);
             b.runs = inl.runs;
             b.images = inl.images;
+            b.inline_math = inl.maths;
             b.links = inl.links;
             // 脚注表也必须在：漏了它，正文里的上标就成了没有来源的孤立字符，
             // 导出的 HTML 也就没有 `#fn-x` 可指（视图层自己另拷了一份，所以界面看不出来）
@@ -127,7 +128,27 @@ impl Editor {
         Self::new(doc, Metrics::default())
     }
 
-    pub fn markdown(&self) -> String {
+    /// 从文件打开：命中解析缓存就跳过 `parse_document`，直接复用块树。
+///
+/// 缓存只认「路径 + 大小 + mtime」，所以保存之后再打开一定重解析；
+/// 块 id 是按最大 id 往后接的，不会和新建的块撞号。
+pub fn from_file(src: &str, path: &std::path::Path) -> Self {
+    let key = crate::cache::FileKey::of(path);
+    if let Some(key) = key.clone() {
+        let cached = crate::cache::global().lock().unwrap().get(&key);
+        if let Some(blocks) = cached {
+            return Self::new(Document::from_blocks(blocks), Metrics::default());
+        }
+    }
+    let editor = Self::from_markdown(src);
+    if let Some(key) = key {
+        let blocks = editor.doc.blocks.clone();
+        crate::cache::global().lock().unwrap().put(key, blocks);
+    }
+    editor
+}
+
+pub fn markdown(&self) -> String {
         inline::serialize_document(&self.doc)
     }
 
@@ -310,6 +331,7 @@ impl Editor {
         block.text.insert_str(at, s);
         block.insert_run_at(at, style, s.len());
         block.shift_images_after_insert(at, s.len());
+        block.shift_math_after_insert(at, s.len());
         block.shift_links_after_insert(at, s.len());
         block.touch();
         self.caret = Caret {
@@ -357,6 +379,7 @@ impl Editor {
             let block = &mut self.doc.blocks[idx];
             block.text.replace_range(from..to, "");
             block.shift_images_after_remove(from, to);
+            block.shift_math_after_remove(from, to);
             block.shift_links_after_remove(from, to);
             let mut runs = block.slice_runs(0, from);
             runs.extend(block.slice_runs(to, before.text.len()));
@@ -402,6 +425,10 @@ impl Editor {
                 l.start += prev_len;
                 l.end += prev_len;
                 prev.links.push(l);
+            }
+            // 行内公式表也一起搬（它就是一个占位字符的位置）
+            for (pos, src) in cur.inline_math.clone() {
+                prev.inline_math.push((pos + prev_len, src));
             }
             prev.runs.extend(cur.runs);
             prev.normalize_runs();
@@ -532,6 +559,20 @@ impl Editor {
             moved
         };
         let new_id = self.doc.alloc_id();
+        // 行内公式：切分点之后的跟着尾段走
+        let tail_math: Vec<(usize, String)> = {
+            let b = &mut self.doc.blocks[idx];
+            let mut moved = Vec::new();
+            b.inline_math.retain(|(pos, src)| {
+                if *pos >= at {
+                    moved.push((*pos - at, src.clone()));
+                    false
+                } else {
+                    true
+                }
+            });
+            moved
+        };
         let mut new_block = Block::new(new_id, next_kind, tail);
         // 新条目继承父项的层级；空条目退出列表时层级归零（否则退出来一个
         // 缩进的普通段落，看着像没退）
@@ -541,6 +582,7 @@ impl Editor {
             self.doc.blocks[idx].indent
         };
         new_block.images = tail_images;
+        new_block.inline_math = tail_math;
         new_block.links = tail_links;
         new_block.runs = tail_runs;
         new_block.normalize_runs();
@@ -783,6 +825,7 @@ impl Editor {
         runs.extend(block.slice_runs(n, before.text.len()));
         block.runs = runs;
         block.shift_images_after_remove(0, n);
+        block.shift_math_after_remove(0, n);
         block.shift_links_after_remove(0, n);
         block.normalize_runs();
         block.touch();
@@ -857,6 +900,7 @@ impl Editor {
             let block = &mut self.doc.blocks[from.block];
             block.text.replace_range(from.byte..to.byte, "");
             block.shift_images_after_remove(from.byte, to.byte);
+            block.shift_math_after_remove(from.byte, to.byte);
             block.shift_links_after_remove(from.byte, to.byte);
             let mut runs = block.slice_runs(0, from.byte);
             runs.extend(block.slice_runs(to.byte, before.text.len()));
@@ -1056,6 +1100,54 @@ mod tests {
         let e = Editor::from_markdown("- a\n  - b\n    - c\n");
         let levels: Vec<u8> = e.doc.blocks.iter().map(|b| b.indent).collect();
         assert_eq!(levels, vec![0, 1, 2]);
+    }
+
+    /// 行内公式：文本里落一个占位字符、源码进旁表，写回原样复原；
+    /// 编辑（插入 / 删除）时占位位置跟着挪，整段被删掉就一起丢掉
+    #[test]
+    fn inline_math_roundtrips_and_follows_edits() {
+        let mut e = Editor::from_markdown("前 $x^2$ 后\n");
+        let b = &e.doc.blocks[0];
+        assert_eq!(
+            b.text,
+            format!("前 {} 后", crate::model::OBJ_CHAR),
+            "公式换成占位符"
+        );
+        assert_eq!(b.inline_math.len(), 1);
+        assert_eq!(b.inline_math[0].1, "x^2");
+        assert_eq!(e.markdown(), "前 $x^2$ 后\n", "写回按原样还原");
+
+        // 在公式前面插字：占位位置整体右移，写回还是对的
+        e.set_caret(0, 0);
+        e.insert_text("啊");
+        assert_eq!(
+            e.doc.blocks[0].inline_math[0].0,
+            "啊前 ".len(),
+            "占位符跟着右移"
+        );
+        assert_eq!(e.markdown(), "啊前 $x^2$ 后\n");
+
+        // 整个占位符删掉：公式表里那条也要消失，不能留成孤儿
+        let pos = e.doc.blocks[0].inline_math[0].0;
+        e.set_caret(0, pos);
+        e.move_right(false);
+        e.backspace();
+        assert!(e.doc.blocks[0].inline_math.is_empty(), "字符没了映射也要清掉");
+        assert!(!e.markdown().contains("x^2"));
+    }
+
+    /// `$ ` 开头、`x$ ` 结尾、空内容、`$$` 都不当行内公式
+    #[test]
+    fn inline_math_rejects_lookalikes() {
+        let e = Editor::from_markdown("价格是 $ 5 元\n");
+        assert!(e.doc.blocks[0].inline_math.is_empty());
+        let e = Editor::from_markdown("a $$ b\n");
+        assert!(e.doc.blocks[0].inline_math.is_empty());
+        let e = Editor::from_markdown("空 $ $ 公式\n");
+        assert!(e.doc.blocks[0].inline_math.is_empty());
+        // 反引号里的 `$` 属于代码，不解析
+        let e = Editor::from_markdown("`$x$` 是代码\n");
+        assert!(e.doc.blocks[0].inline_math.is_empty());
     }
 
     /// 列表项里的 Tab 是「降一级」：改层级、不碰文本，Shift+Tab 对称退回

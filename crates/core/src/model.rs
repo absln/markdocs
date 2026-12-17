@@ -342,6 +342,9 @@ pub struct Block {
     pub image: Option<(f32, f32)>,
     /// 行内图片（按 `pos` 升序）
     pub images: Vec<InlineImage>,
+    /// 行内公式：`U+FFFC` 在 `text` 里的字节位置 → LaTeX 源码。
+    /// 和图片共用替换字符，所以偏移量、光标、撤销全都不用第二套坐标。
+    pub inline_math: Vec<(usize, String)>,
     /// 行内链接（按 `start` 升序）
     pub links: Vec<InlineLink>,
     /// 表格网格（仅 `BlockKind::Table` 有值）
@@ -377,6 +380,7 @@ impl Block {
             source: None,
             image: None,
             images: Vec::new(),
+            inline_math: Vec::new(),
             links: Vec::new(),
             table: None,
             footnotes: Vec::new(),
@@ -462,6 +466,32 @@ impl Block {
         for im in &mut self.images {
             if im.pos >= to {
                 im.pos -= to - from;
+            }
+        }
+    }
+
+    /// 插入文本时行内公式表跟着挪（和图片同一套规则：就是个占位字符）
+    pub fn shift_math_after_insert(&mut self, at: usize, n: usize) {
+        if self.inline_math.is_empty() || n == 0 {
+            return;
+        }
+        for (pos, _) in &mut self.inline_math {
+            if *pos >= at {
+                *pos += n;
+            }
+        }
+    }
+
+    /// 删除区间时：落在区间里的公式一并丢掉，后面的左移。
+    pub fn shift_math_after_remove(&mut self, from: usize, to: usize) {
+        if self.inline_math.is_empty() || to <= from {
+            return;
+        }
+        self.inline_math
+            .retain(|(pos, _)| !(*pos >= from && *pos < to));
+        for (pos, _) in &mut self.inline_math {
+            if *pos >= to {
+                *pos -= to - from;
             }
         }
     }
@@ -649,6 +679,18 @@ impl Document {
     pub fn alloc_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
+    }
+
+    /// 用一整份块树直接建文档（解析缓存命中时走这里）：
+    /// `next_id` 接到最大 id 之后，新建块不会和旧块撞号。
+    pub fn from_blocks(blocks: Vec<Block>) -> Self {
+        let next_id = blocks.iter().map(|b| b.id).max().unwrap_or(0);
+        let mut d = Document { blocks, next_id };
+        if d.blocks.is_empty() {
+            let id = d.alloc_id();
+            d.blocks.push(Block::new(id, BlockKind::Paragraph, ""));
+        }
+        d
     }
 
     /// 由外部（如文件加载）给定 id 的块直接推入。

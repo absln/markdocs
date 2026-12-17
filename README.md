@@ -1,10 +1,12 @@
 # MarkDocs
 
-用 **Rust + GPUI** 写的 Typora 类 Markdown 编辑器原型。目标不是"能跑"，而是验证三件最难的事能不能扛住：
+**一个为中文写作打磨的、零依赖、秒开的 Markdown 编辑器。**
 
-1. 文档模型与渲染分离（Markdown 只是序列化格式）
-2. 段落级排版缓存（改一个字只重排一个段落）
-3. UTF-8 / UTF-16 / 字素簇 三套偏移量互转（中文输入法的基础）
+写给受不了"打开等三秒、中文标点断行难看、输入法一打字就跳"的人。你只管写：所见即所得，光标指哪改哪，Markdown 源文件原地读写、不产生第二份私有格式；一百万字的长文档里敲一个字，重排的只有那一个段落。
+
+双击就能用，不需要装运行时、不需要账号、不需要联网。数据就是你磁盘上那些 `.md`，用别的编辑器打开、git 管理、网盘同步都照旧——MarkDocs 从不把你的文字锁进自己的格式里。
+
+> 技术验证是手段，不是卖点。README 后半段会讲它怎么用 Rust + GPUI 扛住三件最难的事：文档模型与渲染分离、段落级排版缓存、UTF-8 / UTF-16 / 字素簇三套偏移量互转。产品定位与取舍见 [PRODUCT_ADVICE.md](PRODUCT_ADVICE.md)。
 
 ## 结构
 
@@ -16,6 +18,7 @@ crates/core/          编辑器内核库（可单测、可基准）
   layout.rs           断行 + 段落高度缓存（Fenwick 前缀树）
   offsets.rs          UTF-8 ↔ UTF-16 ↔ 字素簇
   editor.rs           光标、选区、输入、撤销、IME 组合
+  cache.rs            解析缓存：路径 + 大小 + mtime → 块树（进程内 LRU，最多 8 份）
   math.rs             行间公式：LaTeX 子集解析 + TeX 盒子模型排版
   mermaid.rs          Mermaid flowchart 子集：解析 + 分层布局（不跑外部渲染器）
   import.rs           Word(.docx) / PDF / HTML → Markdown
@@ -30,6 +33,7 @@ demo-footnotes.md    功能演示：脚注上标 + 文末定义区
 demo-code-indent.md  功能演示：四空格缩进代码块
 demo-code-fold.md    功能演示：代码块语言标签条与折叠
 demo-math.md         功能演示：行间公式（分式、根号、上下标、求和号）
+demo-math-inline.md  功能演示：行内公式 `$…$`（与正文同基线、参与断行）
 demo-mermaid.md      功能演示：Mermaid 流程图（TD / LR、菱形判断、带标签的边）
 demo-nested.md       功能演示：四层嵌套列表（阶梯缩进 + 末级折行）
 demo-nested-tasks.md 功能演示：嵌套任务列表与列表续段
@@ -65,6 +69,7 @@ shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知
 | 点代码块头部 | 折叠 / 展开（折叠后显示`语言 · N 行`） |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 字号变大 / 变小 / 回到 17px |
 | `Ctrl+Shift+R` | 最近打开列表（点一行直接打开） |
+| 点右下角「反馈」 | 用默认邮件客户端写一封反馈信（不上报任何数据） |
 | `Ctrl+Shift+E` | 导出 HTML（存到当前文档同名 .html） |
 | `Ctrl+N` / `Ctrl+W` | 新建标签 / 关掉当前标签（脏标签会被拦下） |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 循环切换标签 |
@@ -75,7 +80,7 @@ shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知
 ## 运行
 
 ```powershell
-cargo run -p markdocs-app                     # 内置示例文档
+cargo run -p markdocs-app                     # 空白文档（MARKDOCS_SAMPLE=1 才加载示例稿）
 cargo run -p markdocs-app -- .\README.md      # 打开任意 md
 cargo run -p markdocs-app -- .\demo.md        # 图片与加粗的演示
 cargo run -p markdocs-app -- .\demo-inline.md # 段落内的行内图片对象
@@ -92,9 +97,10 @@ $env:MARKDOCS_OUTLINE=1; cargo run -p markdocs-app -- .\README.md  # 左侧大�
 $env:MARKDOCS_OUTLINE='1'; $env:MARKDOCS_SCROLL='4200'; cargo run -p markdocs-app -- .\demo-outline-long.md   # 大纲跟随正文滚
 $env:MARKDOCS_OUTLINE='1'; $env:MARKDOCS_OUTLINE_FILTER='第 3'; cargo run -p markdocs-app -- .\demo-outline-long.md  # 大纲过滤
 $env:MARKDOCS_TABS='demo-table.md,demo-footnotes.md'; cargo run -p markdocs-app -- .\demo.md   # 标签栏（每格带 ×，可拖拽重排）
-cargo run -p markdocs-app                        # 不带文件：有历史记录就弹「最近打开」
+cargo run -p markdocs-app                        # 不带文件：直接进空白文档，Ctrl+Shift+R 看最近打开
 cargo test -p markdocs-core
 cargo run --release --example bench -p markdocs-core
+cargo run --release --example cachebench -p markdocs-core   # 解析缓存实测（不给参数就自己造百万字文档）
 
 # 六个验证用的小工具
 cargo run -p markdocs-core --example roundtrip -- README.md   # 改一块再写回，看哪些行变了
@@ -117,7 +123,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 
 `MARKDOCS_TOGGLE="2,4"` 启动即翻转这几块任务项的勾选状态，用来给勾选框渲染截图；它顺手把 `saved_rev` 对齐，所以截图里不会出现脏标记。
 
-`MARKDOCS_RECENT=0` 关掉"不带文件启动就弹最近打开"，截图不受历史记录干扰；`MARKDOCS_RECENT_FILE=<路径>` 把最近列表指到别处（单测就是靠它不碰用户真实的那份）。
+`MARKDOCS_RECENT=1` 让「不带文件启动」也把最近打开浮层摆出来（默认是空白文档，截图要拍这张列表时才需要它）；`MARKDOCS_SAMPLE=1` 加载内置示例稿；`MARKDOCS_RECENT_FILE=<路径>` 把最近列表指到别处（单测就是靠它不碰用户真实的那份）。
 
 `MARKDOCS_SAVE=1` 启动后立刻保存一次（`Ctrl+S` 的物理按键路径在本机抢不到前台），用来验「打开 docx 后落成同名 .md」这条路。
 
@@ -157,6 +163,10 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 
 对照全量重排 9.07 ms，单字符编辑提速约 **2600×**。
 
+再开一次同一份文件（解析缓存命中）**8.93 ms**，比重新解析那版的 31.33 ms 快 3.5 倍；首次打开多花约 10 ms 把块树存进缓存。这份数据来自 `examples/cachebench`（100 万字符 / 55914 块，release）。
+
+发布产物：`cargo build --release` 得到单个 `target/release/markdocs-app.exe`，**14.55 MB**，没有附带的 DLL、不需要运行时，拷到别的机器双击就能开。
+
 ## 为什么能这么快
 
 - 每次输入只脏化一个块，`LayoutCache` 只重排它，高度差通过 Fenwick 前缀树 `O(log n)` 更新，`y_of` 也是 `O(log n)`。
@@ -165,6 +175,8 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - **改宽度/字号不再同步重排**：`set_max_width` / `set_font_size` 只把整篇标脏 + 入队，高度表先沿用旧值（滚动条不跳），精确高度照样由 `warm` 补。四万多个 `Arc<ParaLayout>` 一次性 drop 要 10 ms，所以判据用「整篇过期」标志、重排时就地换掉旧值，析构成本摊到每块。
 - 跳转（大纲、脚注、查找、`MARKDOCS_GOTO`）前先 `ensure_laid_out(块号)`：未排块高度是 0，不补就会把「跳到文档末尾」算成「跳到开头」。
 - 排版用的字符宽度来自 GPUI 真实字形度量：把所有出现的字符排序去重拼成一串、只 shape 一次，用 `x_for_index` 的差值反推每个字符的推进宽度，喂回核心 `Metrics.measure`，所以核心算出来的断行和屏幕上的完全一致。
+- **重开同一份文件不再重新解析**：`cache.rs` 记「路径 + 字节数 + mtime」到块树的映射，进程内 LRU 最多 8 份。键里带 mtime 而不是内容哈希——算全量哈希本身的代价就和解析差不多，而保存后 mtime 必然变，失效判据足够准。命中时 `Document::from_blocks` 把 `next_id` 接到最大 id 之后，新建块不会和缓存里的块撞号。局限如实写在文档里：**只在当前进程内有效**，重启后第一次打开还是走完整解析。
+- **图片逐帧解码**：一屏十几张图时，一次全解会把首帧拖到几百毫秒。现在 `prepaint` 每帧只给 1 张的解码额度（`IMAGE_DECODE_PER_FRAME`），放不下的进 `image_pending` 队列、结束时清空并 `cx.notify()` 让下一帧继续解一张。版面高度用的是文件头里的原始像素尺寸，和解码无关，所以图和占位不会「跳」。
 
 ## 已经做到
 
@@ -272,6 +284,9 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
   支持的子集：`\frac`、`\sqrt[n]{}`、`\sum`/`\prod`/`\int`/`\oint`/`\lim` 的上下限（大运算符按 1.35 倍画、上下限居中摆正上下方）、上下标（0.66 倍）、希腊字母与常用关系符/运算符、`\sin` 等函数名正体、`\text{}`、`\,` `\;` `\!` `\quad` `\qquad` 间距、`\left`/`\right`。关系符与二元运算符两侧自动留气口。
   认不出的命令**按字面画出来**，不吞字——写错一个 `\foo` 你会在屏幕上看见 `\foo`，而不是一片空白。
   光标进公式块就退回显示 LaTeX 源码（和其他块「光标处语法显形」一致），移开又变回公式；模型里 `text` 只存剥掉 `$$` 的源码，没编辑过的块写回一字节不差。
+- **行内公式 `$…$`**：和行内图片同一套做法——`text` 里落一个 `U+FFFC`，源码进旁表 `Block.inline_math`，所以偏移量、光标、选区、撤销都不需要第二套坐标；序列化时把对象字符还原成 `$源码$`。
+  排版时 `math::parse` + `math::layout` 拿到宽高，当作一个「不可拆的对象」参与行宽累计：放得下就跟文字同 baseline 挤在一行，放不下先断行；行高按公式的 asc+desc 涨（上限 2.4 倍行高，避免一个 `\frac` 把整段撑开）。
+  识别规则刻意保守：`$$` 拒（那是块级）、`$ ` 开头拒、`x$ ` 结尾拒、跨行拒、空内容拒、`\` 转义跳过——所以「花了 $5 元」「$x` 这种误判不会发生（单测 `inline_math_rejects_lookalikes`）；带态维护另有一份 `inline_math_roundtrips_and_follows_edits` 管「打一个字公式右移、删掉区间就丢弃」。导出 HTML 时不渲染成图，原样吐回 `$…$` 交给页面自己挂 MathJax。
 - **Mermaid 流程图**：` ```mermaid ` 代码块不再是代码——有把握解析就画成图，解析不了（`sequenceDiagram`、写坏了）就照原样当代码块显示，**绝不吞内容**。
   同样不跑外部进程：`crates/core/src/mermaid.rs` 自己解析 + 自己布局。解析器认得 `graph/flowchart TD|TB|BT|LR|RL`、四种节点形状（`[]` 矩形、`()` 圆角、`{}` 菱形、`(())` 圆，外加 `>]` 尖角）、六种边（`-->` / `---` / `-.->` / `-.-` / `==>` / `===`）、边标签（`-->|文字|` 与 `A -- 文字 --> B`）、`<br/>` 换行；`subgraph` / `classDef` / `style` / `click` 这些装饰语句直接跳过。
   布局是「最长路径分层 + 层内居中」：每条边的目标层 = 源层 + 1（取最大，环形图靠迭代上限收敛），层沿主轴累加、层内沿副轴排开；`BT` / `RL` 靠**层序反转**实现，不镜像坐标（镜像会把字也翻过去）。边走正交折线：出口 → 半空 → 入口，**中间层挡着别的节点时自动绕到那一摞的上边或下边**（否则线会穿框、标签会压在别人的字上），标签贴在「离目标最近的那段长线」中间。
@@ -294,7 +309,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 大纲支持跟随滚动与关键词过滤了（`Ctrl+Shift+L`），但还不支持折叠/展开子级，也没有「只看 h1/h2」的级别开关；过滤是子串匹配，不是正则或模糊匹配；只有一级到三级的字号区分，更深的小节按三级算。
 - 标签上有关闭按钮、也能拖拽重排了，但不能拆分窗口；拖拽没有插入位置的指示线（松手才知道落到哪），也不能拖出窗口变成新窗口。导出只做 HTML，没有 PDF——按 ROADMAP 的冻结决定走系统打印，不自研排版（否则要引 pdfium，几 MB 换一个低频功能）；导出时图片路径按原样写出去，所以 HTML 要和文档、图片放在一起才看得到图，也不做图片内联成 base64。
 - 表格：跨单元格选区只能整块选（选区高亮按单块区间画，跨行的部分会连成一整条），格内链接不认点击。
-- 只支持 `**` `*` `` ` `` `~~` 四种行内样式；链接支持行内式、引用式与裸地址（`http(s)://`、`www.`、`mailto:`），但**不支持**行内公式 `$…$`（规划 #23），也不保留 `[文字](url "标题")` 里的标题——地址是对的，标题只是不进模型。
+- 只支持 `**` `*` `` ` `` `~~` 四种行内样式；链接支持行内式、引用式与裸地址（`http(s)://`、`www.`、`mailto:`），行内公式支持 `$…$`，但**不保留** `[文字](url "标题")` 里的标题——地址是对的，标题只是不进模型；`$…$` 里的公式同样只认行间公式那套 LaTeX 子集。
 - 引用嵌套只到排版层：`> > x` 画两条竖线、正文右移，但「引用里再嵌列表」仍是平铺（列表块不会因为前面有 `>` 就多缩一层）。
 - 任务列表的点击只在本机验证到「几何命中 + 状态翻转 + 渲染」这三段：合成鼠标事件在这台机器上打不到 GPUI 窗口（`SetCursorPos` 与 `GetWindowRect` 的坐标虚拟化不一致），所以鼠标那段靠 `MARKDOCS_TOGGLE` 钩子截图、命中逻辑靠 `task_box_at` 单测覆盖。
 - 图片只支持本地文件（相对路径按文档所在目录解析），网络图、GIF 动画、SVG 都不处理；不能拖拽缩放，alt 不会保存（编辑后再序列化会变成 `![](url)`）。行内图片的行高规则是固定阈值（1.6 倍行高），不做 baseline 的精确对齐——图片底边贴行底，而不是严格的字母基线。
@@ -302,14 +317,18 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 输入法组合串只加宽度、不参与折行：拼音长到超过版心时会向右溢出（正常拼音很短，没为此再拆一层断行逻辑）；候选窗位置用的是上一帧 `prepaint` 记下的光标矩形，所以窗口刚滚动完、还没重绘的那一瞬间会偏一帧。
 - 导入只做「结构保真」：docx 不读 `w:styles.xml` 的样式继承（默认字体/字号）、不转页眉页脚/批注/文本框/OMML 公式/脚注，中文编号（`一、`/`（1）`）一律写成 `1. 2.`，表格单元格里不做行内样式；PDF 只有文本层，标题一律 `##`、表格拍平成一行行文字、粗斜体丢失；HTML 不跑 CSS（`display:none` 的内容也会被转出来，`<span style>` 里的粗斜体认不出来）。
 - 代码块着色是词法级：多行字符串、宏、泛型嵌套这类上下文相关的东西不保证正确。
-- 公式只认上面列的 LaTeX 子集：不支持行内 `$…$`（会被当普通文本）、`\begin{aligned}` 之类的环境、`\hat{}`/`\bar{}`/`\vec{}` 重音，`\left(`/`\right)` 也不会自动长高（只当普通括号）；导出 HTML 时公式写成 `<div class="math">\[…\]</div>`，需要在页面里自己挂 MathJax/KaTeX 才会渲染。
+- 公式只认上面列的 LaTeX 子集：`\begin{aligned}` 之类的环境、`\hat{}`/`\bar{}`/`\vec{}` 重音都不支持，`\left(`/`\right)` 也不会自动长高（只当普通括号）；导出 HTML 时公式写成 `<div class="math">\[…\]</div>`，需要在页面里自己挂 MathJax/KaTeX 才会渲染。
+- 解析缓存只在**当前进程内**有效（不做磁盘序列化）：重启后第一次打开同一份文件仍然是完整解析。块树字段多，落盘格式的维护成本比它省下的时间贵，而且那时系统文件缓存已经热了。
+- 图片逐帧解码没有做后台线程：解码仍在本帧的 `prepaint` 里完成，只是每帧限量一张。所以「一屏 30 张大图」全部出齐要 30 帧（约半秒），期间位置留着占位框而不是空白跳版。
 - Mermaid 只做 flowchart：`sequenceDiagram` / `classDiagram` / `gantt` / `pie` / `stateDiagram` 都不认（会退回显示源码），`subgraph` 分组、`classDef` 配色、点击跳转也不支持；图宽超过版心不缩放（会溢出），不导出到 HTML（导出时仍按代码块写 `<pre>`）。
 - `Ctrl+S` 的物理按键路径没在本机做过自动化验证（Windows 前台锁定，脚本抢不到焦点），但按键映射与"序列化 → 写盘"这条链路已由 `examples/roundtrip` 覆盖。
 
 ## GPUI 0.3.0 在本机编译的补丁
 
 `gpui-macros` 用了未稳定的 `trim_prefix_suffix`，`gpui` 用了未稳定的 `std::mem::DropGuard`，所以
-`vendor/` 下各拷一份打了补丁，走 `[patch.crates-io]`。等上游发版或上 nightly 就能删掉。## 路线图
+`vendor/` 下各拷一份打了补丁，走 `[patch.crates-io]`。等上游发版或上 nightly 就能删掉。
+
+## 路线图
 
 后续功能规划、优先级与每项的落点见 [ROADMAP.md](ROADMAP.md)：P0 查找替换/列表语义/撤销粒度，P1 表格与结构语法，P2 大纲、主题、多标签，P3 公式与 Mermaid；
-已完成的 26 项在下半部分，**待排期的写在「下一步」**：P4 修写作手感（行内公式、长文档 parse 缓存、图片后台解码），P5 做分发（绿色版单文件 exe、首启空白文档、反馈入口），另有一份「明确冻结」清单说明哪些功能不再投入。
+已完成的 33 项在下半部分，P4（行内公式、解析缓存、图片逐帧解码）与 P5（绿色版单文件 exe、首启空白文档、反馈入口）都已落地；另有一份「明确冻结」清单说明哪些功能不再投入，以及两项目前只能靠真人试用度量的留存指标。

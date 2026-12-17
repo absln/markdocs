@@ -307,6 +307,11 @@ struct MarkDocs {
     title_cache: String,
     /// 图片缓存：URL → 解码好的位图（失败也缓存 None，避免每帧重试读盘）
     images: HashMap<String, Option<Arc<RenderImage>>>,
+    /// 本帧还剩几张图片的解码额度（每次 prepaint 开头重置）
+    image_budget: u32,
+    /// 排到「下一帧再解」的图片。首屏同时出现多张大图时，
+    /// 一次全解码会把首帧拖到几百毫秒，逐帧各解一张既出版面又不阻塞输入
+    image_pending: Vec<String>,
     /// 相对路径图片的基准目录（文档所在目录）
     base_dir: Option<std::path::PathBuf>,
     /// 关窗时发现有未保存改动，挂起关闭并弹确认层
@@ -674,6 +679,7 @@ impl MarkDocs {
                 // 换了目录，相对路径图片的解析基准也要跟着换
                 self.base_dir = path.parent().map(|d| d.to_path_buf());
                 self.images.clear();
+        self.image_pending.clear();
                 self.status = Some(format!("已保存 → {}", path.display()));
                 recent_touch(&mut self.recent, &path);
                 self.path = Some(path);
@@ -777,7 +783,7 @@ impl MarkDocs {
         };
         let asset_note = write_assets(&picked, &assets);
         let base_dir = picked.parent().map(|d| d.to_path_buf());
-        let editor = build_editor(window, &source, base_dir.as_deref());
+        let editor = build_editor(window, &source, base_dir.as_deref(), Some(picked.as_path()));
         let new_doc = Doc {
             editor,
             path: Some(picked.clone()),
@@ -796,6 +802,7 @@ impl MarkDocs {
             self.path = new_doc.path;
             self.base_dir = new_doc.base_dir;
             self.images.clear();
+        self.image_pending.clear();
         }
         // 导入来的文档在硬盘上还不存在，要先当成「有未保存改动」，
         // 否则标签不显示 ● 、关窗也不提醒，用户会以为已经落盘了
@@ -929,6 +936,7 @@ impl MarkDocs {
     /// 全程 move：`std::mem::replace` 换出去的是旧值，装进来的是新值，没有一次 clone。
     fn swap_active(&mut self, incoming: Doc) -> Doc {
         self.images.clear();
+        self.image_pending.clear();
         Doc {
             editor: std::mem::replace(&mut self.editor, incoming.editor),
             path: std::mem::replace(&mut self.path, incoming.path),
@@ -1043,7 +1051,7 @@ impl MarkDocs {
 
     /// Ctrl+N：新开一个空白标签
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let blank = build_editor(window, "", None);
+        let blank = build_editor(window, "", None, None);
         let fresh = Doc {
             editor: blank,
             path: None,
@@ -1071,12 +1079,13 @@ impl MarkDocs {
         }
         if self.tabs.len() == 1 {
             // 只剩一个：换成空白文档，而不是把窗口关掉
-            let blank = build_editor(window, "", None);
+            let blank = build_editor(window, "", None, None);
             self.editor = blank;
             self.path = None;
             self.base_dir = None;
             self.saved_rev = self.editor.revision;
             self.images.clear();
+        self.image_pending.clear();
             self.status = None;
             self.search_open = false;
             cx.notify();
@@ -1198,6 +1207,15 @@ impl MarkDocs {
         if let Some(hit) = self.images.get(url) {
             return hit.clone();
         }
+        // 已经排进队列：这一帧先留空，等下一帧的额度
+        if self.image_pending.iter().any(|u| u == url) {
+            return None;
+        }
+        if self.image_budget == 0 {
+            self.image_pending.push(url.to_string());
+            return None;
+        }
+        self.image_budget -= 1;
         let loaded = load_image(url, self.base_dir.as_deref());
         self.images.insert(url.to_string(), loaded.clone());
         loaded
@@ -1542,6 +1560,8 @@ struct FramePlan {
     hits: Vec<(usize, Range<usize>, bool)>,
     /// 有待绘制的图片：(版心内左偏移, 块顶 y, 显示宽, 显示高, URL)
     images: Vec<(f32, f32, f32, f32, String)>,
+    /// 行内公式：(版心内左偏移, 盒子顶 y, 盒子宽, 盒子高, LaTeX 源码)
+    inline_maths: Vec<(f32, f32, f32, f32, String)>,
 }
 
 /// 一处可见文本行：字节区间 + 行顶相对块顶的偏移 + 行高 + 片段。
@@ -1633,6 +1653,8 @@ struct PrepaintState {
     check_marks: Vec<(Point<Pixels>, ShapedLine)>,
     /// 大纲侧栏：(行顶, 左沿, 已 shape 的标题, 字号)
     outline_rows: Vec<(Pixels, Pixels, ShapedLine, Pixels)>,
+    /// 行内公式：(左沿, 盒子顶, 宽, 高, 源码)
+    inline_maths: Vec<(Pixels, Pixels, f32, f32, String)>,
     caret_bounds: Option<Bounds<Pixels>>,
     /// (版心内左偏移, 块顶 y, 显示宽, 显示高, 位图；None 表示加载失败)
     images: Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>)>,
@@ -1708,6 +1730,7 @@ impl Element for DocElement {
             let active = v.editor.caret.block;
             let mut refs = Vec::new();
             let mut images: Vec<(f32, f32, f32, f32, String)> = Vec::new();
+            let mut inline_maths: Vec<(f32, f32, f32, f32, String)> = Vec::new();
             for (idx, y) in visible {
                 let block = v.editor.doc.blocks[idx].clone();
                 let lh = fs() * LINE_RATIO * Metrics::scale_for(block.kind);
@@ -1798,7 +1821,7 @@ impl Element for DocElement {
                         block.text.clone(),
                     ));
                 }
-                // 行内图片：逐个片段摆位置。独占一行的对象要补上下留白，
+                // 行内图片 / 行内公式：逐个片段摆位置。独占一行的对象要补上下留白，
                 // 和文字同行的对象贴着行底（baseline 对齐）
                 let block_top = y as f32 - v.editor.scroll as f32;
                 for lr in &lines {
@@ -1812,6 +1835,14 @@ impl Element for DocElement {
                                     block_top + lr.dy + (lr.h - h).max(0.0)
                                 };
                                 images.push((x, top, w, h, im.url.clone()));
+                            } else if let Some((_, src)) = block.inline_math.iter().find(|(p2, _)| *p2 == pos) {
+                                // 行内公式：垂直居中在这条行里，绘制时按源码现算字形
+                                let top = if obj_line {
+                                    block_top + lr.dy + markdocs_core::layout::OBJ_VGAP * 0.5
+                                } else {
+                                    block_top + lr.dy + (lr.h - h).max(0.0)
+                                };
+                                inline_maths.push((x, top, w, h, src.clone()));
                             }
                         }
                     }
@@ -1864,16 +1895,27 @@ impl Element for DocElement {
                 selection,
                 hits,
                 images,
+                inline_maths,
             }
         });
 
         let content_x = bounds.left() + plan_content_left(bounds, outline_open);
-        // 图片解码在 prepaint 里做：这里能改 view，缓存也挂在 view 上
+        // 图片解码在 prepaint 里做：这里能改 view，缓存也挂在 view 上。
+        // 每帧只解 IMAGE_DECODE_PER_FRAME 张，剩下的排到后续帧：
+        // 一屏十几张大图时先保证版面出来，再逐帧把图补上。
+        view.update(cx, |v, _| v.image_budget = IMAGE_DECODE_PER_FRAME);
         let mut images: Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>)> = Vec::new();
         for (dx, top, w, h, url) in plan.images {
             let data = view.update(cx, |v, _| v.image_for(&url));
             images.push((dx, top, w, h, data));
         }
+        // 还有没解完的：清掉待办清单并请求重绘，下一帧继续解一张
+        view.update(cx, |v, cx| {
+            if !v.image_pending.is_empty() {
+                v.image_pending.clear();
+                cx.notify();
+            }
+        });
         let mut lines = Vec::new();
         let mut markers: Vec<(f32, ShapedLine, f32)> = Vec::new();
         let mut bgs: Vec<PaintQuad> = Vec::new();
@@ -2698,6 +2740,19 @@ impl Element for DocElement {
             cells,
             check_marks,
             outline_rows,
+            inline_maths: plan
+                .inline_maths
+                .into_iter()
+                .map(|(x, top, w, h, src)| {
+                    (
+                        content_x + px(x),
+                        bounds.top() + px(top),
+                        w,
+                        h,
+                        src,
+                    )
+                })
+                .collect(),
             caret_bounds,
             images,
         }
@@ -2732,6 +2787,61 @@ impl Element for DocElement {
 
         for (top, left, line, px_size) in prepaint.outline_rows.drain(..) {
             let _ = line.paint(point(left, top), px_size, TextAlign::Left, None, window, cx);
+        }
+
+        // 行内公式：和自己的行间公式共用一套「核心给位置、这里只搬上去」的画法
+        for (left, top, _w, _h, src) in prepaint.inline_maths.drain(..) {
+            let expr = markdocs_core::math::parse(&src);
+            let metrics = self.view.read(cx).editor.layout.metrics().clone();
+            let mb = markdocs_core::math::layout(&expr, &metrics, fs());
+            let base_y = top + px(mb.asc);
+            let mut mfont = font("Microsoft YaHei");
+            for it in &mb.items {
+                match &it.glyph {
+                    None => window.paint_quad(fill(
+                        Bounds::new(
+                            point(left + px(it.x), base_y + px(it.y)),
+                            size(px(it.w.max(1.0)), px(it.h.max(1.0))),
+                        ),
+                        rgb(th().text),
+                    )),
+                    Some(g) => {
+                        mfont.style = if g.italic {
+                            FontStyle::Italic
+                        } else {
+                            FontStyle::Normal
+                        };
+                        let run = TextRun {
+                            len: g.text.len(),
+                            font: mfont.clone(),
+                            color: rgb(th().text).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let shaped = window.text_system().shape_line(
+                            SharedString::from(g.text.clone()),
+                            px(g.size),
+                            &[run],
+                            None,
+                        );
+                        let ts = window.text_system();
+                        let fid = ts.resolve_font(&mfont);
+                        let fa = ts.ascent(fid, px(g.size)).as_f32();
+                        let fd = ts.descent(fid, px(g.size)).as_f32();
+                        // 行盒顶 = 基线 - 字体 ascent，行盒高 = asc + desc：
+                        // 这样 paint 时基线正好回到 `base_y + it.y + it.asc`
+                        let _ = shaped.paint(
+                            point(left + px(it.x), base_y + px(it.y + it.asc - fa)),
+                            px(fa + fd),
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
         }
 
         for (top, left, line, h) in prepaint.cells.drain(..) {
@@ -3507,11 +3617,49 @@ impl Render for MarkDocs {
                             .border_t_1()
                             .border_color(rgb(th().status_sep))
                             .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(status_color)
-                                    .child(status_text),
-                            ),
+                                    div()
+                                        .text_sm()
+                                        .text_color(status_color)
+                                        .child(status_text),
+                                )
+                                // 「反馈」：状态栏右侧的常驻入口，点了拉起默认邮件客户端。
+                                // 这里没有内嵌反馈表单，也不上报任何数据——发不发、说什么由人决定。
+                                .child(
+                                    div()
+                                        .id("md-feedback")
+                                        .text_sm()
+                                        .ml_4()
+                                        .text_color(rgb(th().muted))
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(rgb(th().accent)))
+                                        .child("反馈")
+                                        .on_click(cx.listener(
+                                            |this, _: &gpui::ClickEvent, _, cx| {
+                                                let subject = format!(
+                                                    "MarkDocs 反馈（v{}）",
+                                                    env!("CARGO_PKG_VERSION")
+                                                );
+                                                let url = format!(
+                                                    "mailto:hi@markdocs.dev?subject={}",
+                                                    urlencode(&subject)
+                                                );
+                                                match std::process::Command::new("cmd")
+                                                    .args(["/C", "start", "", &url])
+                                                    .spawn()
+                                                {
+                                                    Ok(_) => {
+                                                        this.status =
+                                                            Some("已打开邮件客户端".into())
+                                                    }
+                                                    Err(e) => {
+                                                        this.status =
+                                                            Some(format!("打不开邮件客户端：{e}"))
+                                                    }
+                                                }
+                                                cx.notify();
+                                            },
+                                        )),
+                                ),
                     ),
             )
             // 关窗确认层：盖在正文之上，三选一
@@ -3897,6 +4045,8 @@ fn build_editor(
     window: &mut Window,
     source: &str,
     base_dir: Option<&std::path::Path>,
+    // 已落盘的文件路径：有它就查解析缓存，重开同一份文件跳过逐行扫描
+    cache_key: Option<&std::path::Path>,
 ) -> Editor {
     let widths = measure_chars(window, source);
     // 图片尺寸按窗口缩放因子折算成逻辑像素，200% 屏上才是 1:1 设备像素
@@ -3916,6 +4066,34 @@ fn build_editor(
         base * (fs() / FONT_SIZE)
     });
 
+    // 解析缓存：重开同一份文件（多标签来回切、最近列表里点回上一次的稿子）
+    // 直接复用上次的块树。键是「路径 + 大小 + mtime」，所以保存后一定重解析。
+    let cached = cache_key
+        .and_then(markdocs_core::cache::FileKey::of)
+        .and_then(|k| markdocs_core::cache::global().lock().unwrap().get(&k));
+    let doc = match cached {
+        Some(blocks) => Document::from_blocks(blocks),
+        None => {
+            let doc = build_doc_from_source(source, base_dir, scale);
+            if let Some(k) = cache_key.and_then(markdocs_core::cache::FileKey::of) {
+                let blocks = doc.blocks.clone();
+                markdocs_core::cache::global().lock().unwrap().put(k, blocks);
+            }
+            doc
+        }
+    };
+    Editor::new(doc, metrics)
+}
+
+/// 把 Markdown 源文切成块树。
+///
+/// 视图层不走 `Editor::from_markdown`，因为还要多做三件事：图片要按真实文件头
+/// 和当前 DPI 折算尺寸、围栏语言名要留给标签栏、嵌套层数要就位。
+fn build_doc_from_source(
+    source: &str,
+    base_dir: Option<&std::path::Path>,
+    scale: f32,
+) -> Document {
     let mut doc = Document::default();
     for (kind, inl, raw) in inline::parse_document(source) {
         let id = doc.alloc_id();
@@ -3923,6 +4101,7 @@ fn build_editor(
         b.runs = inl.runs;
         b.links = inl.links;
         b.footnotes = inl.footnotes;
+        b.inline_math = inl.maths;
         // 表格网格：漏了这一句，块高留出来了但画不出内容
         b.table = inl.table;
         // 围栏语言名（` ```rust ` → `rust`）。视图层自己建块，漏了这句界面上
@@ -3961,7 +4140,7 @@ fn build_editor(
     if doc.blocks.is_empty() {
         doc.push(BlockKind::Paragraph, "");
     }
-    Editor::new(doc, metrics)
+    doc
 }
 
 fn sample_document() -> String {
@@ -3984,8 +4163,29 @@ fn sample_document() -> String {
     .to_string()
 }
 
+/// 最小 percent-encoding：只给 mailto 的 subject 用。
+///
+/// 不用第三方 crate 是因为这里只需要「把非约安字符转成 %XX」这一条规则；
+/// 空格按 `%20` 而不是 `+`，邮件客户端的 subject 解析对 `+` 并不统一。
+fn urlencode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 /// 最近打开的条数上限
 const RECENT_MAX: usize = 8;
+
+/// 每帧最多解码几张图片。1 张是最稳的选择：位图解码是纯 CPU，一张 4K 照片
+/// 也要十几毫秒，多张一起解就会掉帧；改成 2 以上只在「一屏小图很多」时才有收益。
+const IMAGE_DECODE_PER_FRAME: u32 = 1;
 
 /// 「最近打开」的存放位置：`%APPDATA%\MarkDocs\recent.txt`。
 ///
@@ -4136,7 +4336,17 @@ fn main() {
                 };
                 (src, Some(target), note)
             }
-            None => (sample_document(), None, None),
+            // 不带文件启动就是一张空白文档：示例稿只在 `MARKDOCS_SAMPLE=1` 时加载，
+            // 免得每天打开编辑器都先看到一段不认识的字。
+            None => (
+                if std::env::var("MARKDOCS_SAMPLE").is_ok() {
+                    sample_document()
+                } else {
+                    String::new()
+                },
+                None,
+                None,
+            ),
         };
         let title = match &path {
             Some(p) => format!(
@@ -4198,7 +4408,7 @@ fn main() {
                     .as_ref()
                     .and_then(|p| p.parent().map(|d| d.to_path_buf()))
                     .or_else(|| std::env::current_dir().ok());
-                let mut editor = build_editor(window, &source, base_dir.as_deref());
+                let mut editor = build_editor(window, &source, base_dir.as_deref(), path.as_deref());
                 // 调试入口：MARKDOCS_DIRTY=1 让文档一启动就是「已改动」状态，
                 // 用来验证关窗确认层（正常路径要真敲键盘才会变脏）。
                 if std::env::var("MARKDOCS_DIRTY").is_ok() {
@@ -4235,6 +4445,8 @@ fn main() {
                     saved_rev: 0,
                     title_cache: title.clone(),
                     images: HashMap::new(),
+                    image_budget: IMAGE_DECODE_PER_FRAME,
+                    image_pending: Vec::new(),
                     base_dir: base_dir.clone(),
                     pending_close: false,
                     force_close: false,
@@ -4252,9 +4464,11 @@ fn main() {
                     outline_filter_on: false,
                     outline_scroll_rows: 0.0,
                     recent: recent_load(),
-                    // 没带文件启动、又存过最近列表：直接把「最近打开」摆出来
+                    // 不带文件启动就进一张空白文档：Typora 之类编辑器的默认行为，
+                    // 打开旧稿走 `Ctrl+Shift+R`（不再一启动就把浮层糊在正文上）。
+                    // `MARKDOCS_RECENT=1` 可把浮层拉回来，方便截最近列表。
                     show_recent: path.is_none()
-                        && std::env::var("MARKDOCS_RECENT").map(|v| v != "0").unwrap_or(true)
+                        && std::env::var("MARKDOCS_RECENT").map(|v| v == "1").unwrap_or(false)
                         && !recent_load().is_empty(),
                     tabs: vec![None],
                     active_tab: 0,

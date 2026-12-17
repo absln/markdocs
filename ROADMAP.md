@@ -77,7 +77,7 @@
     未做：超过 N 行自动折叠、折叠集持久化到文件、按语言分组的自定义列表。
 17. ~~**数学公式**~~ ✅ **没走「`latex` → SVG → 图片」那条路**：引一个 LaTeX 引擎加一个 SVG 光栅化器，为了几十个符号要背上几万行 C/C++，和这个项目「零依赖、能单测」的底色相反。改成自己在 `crates/core/src/math.rs` 里写：手写解析器 → `MExpr` 语法树 → TeX 盒子模型（`MBox`）→ 一串绘制项（字形 + 规则线），视图层只把字形 `shape_line` 上去、把横线铺成矩形。所以公式是**真文字**，跟着主题变色、跟着字号缩放、能选中（进块即显源码），也不需要图片缓存。
     支持：`\frac`、`\sqrt[n]{}`、`\sum`/`\prod`/`\int`/`\oint`/`\lim` 上下限、上下标、希腊字母、常用关系符与运算符（自动加两侧气口）、`\sin` 等函数名正体、`\text{}`、`\,` `\;` `\!` `\quad` `\qquad`、`\left`/`\right`；认不出的命令按字面画，不吞字。踩到的坑：`arg()` 若用 `atom()` 解析参数，`x_i^2` 里 `i` 会把 `^2` 抢走变成嵌套——拆出 `naked()`（不带后缀）才对；根号的 `√` 字形墨迹顶不到 em 框顶，得按比例下移才和横线接上。
-    未做：行内 `$...$`（现在会被当普通文本）、`\begin{aligned}` 等环境、`\hat{}`/`\bar{}`/`\vec{}` 重音、`\left(\frac{a}{b}\right)` 的括号自动长高、导出 HTML 里的公式渲染（只写成 `<div class="math">\[…\]</div>`，要页面自己挂 MathJax）。
+    未做：`\begin{aligned}` 等环境、`\hat{}`/`\bar{}`/`\vec{}` 重音、`\left(\frac{a}{b}\right)` 的括号自动长高、导出 HTML 里的公式渲染（只写成 `<div class="math">\[…\]</div>`，要页面自己挂 MathJax）。行内 `$…$` 已在 #23 落地。
 18. ~~**Mermaid 图**~~ ✅ 也没有走「外部进程渲染成图片」——`mmdc` 要拖一整个 Node + Chromium，本机还未必装得上，装上了也不该让打开文档依赖它。改成在 `crates/core/src/mermaid.rs` 里自己解析 + 自己分层：最长路径定层、层内居中、`BT`/`RL` 用层序反转（不镜像坐标）、边走正交折线且**中间层有节点挡路时绕到那一摞外侧**、标签贴「离目标最近的长段」中点。渲染成图的前提是解析得动，解析失败就照原样显示代码，所以写错语法不会丢内容。
     视图层的坑：`paint_path` 只能在 paint 阶段调（prepaint 里调直接 panic），`Path` 得先在 prepaint 里 build 好存进 `PrepaintState.paths`。
     未做：`sequenceDiagram` / `classDiagram` / `gantt` / `pie` 等其它图种、`subgraph` 分组、`classDef` 配色、超宽图缩放、导出 HTML 里把图带上。
@@ -85,7 +85,7 @@
     `LayoutCache` 多了一张排队表（`pending` + 游标），`LAZY_LAYOUT_BLOCKS = 2000` 以上的文档打开时只 `warm_until(三屏)`，其余交给视图层每帧 `Editor::warm(WARM_BUDGET_US = 1 ms)` 补齐；`set_max_width` / `set_font_size` 也改成「整篇标脏 + 入队」，不再同步重排。
     两个非显然的点：① 判据用「整篇过期」标志而不是清空 `cache`——四万多个 `Arc<ParaLayout>` 一次性 drop 要 10 ms，清缓存本身比排版还贵；② 跳转前必须 `ensure_laid_out(块号)` 把上方补齐，否则未排块高度是 0，「跳到末尾」会算成「跳到开头」。
     实测（100 万字 / 46792 块）：打开 48.26 → **25.05 ms**，拖窗口一帧 10.5 → **0.03 ms**，补齐全文 21 帧 × 1 ms；单字符输入、滚动维持原速。
-    未做：parse 结果跨会话缓存（key = 源行哈希），以及「估算高度」让滚动条一开始就是最终长度——后者会引入滚动跳动，暂时不做。
+    未做：解析结果跨**进程**缓存（#28 只在进程内做了，重启后第一次打开仍是完整解析），以及「估算高度」让滚动条一开始就是最终长度——后者会引入滚动跳动，暂时不做。
 
 20. ~~**打开 Word / PDF / HTML**~~ ✅ 用户直接要的：`Ctrl+O` 或拖进来打开 `.docx` / `.pdf` / `.html`，自动转 Markdown，`Ctrl+S` 落成同目录同名的 `.md`（`报告.docx` → `报告.md`）。
     转换全在 `crates/core/src/import.rs`（纯函数 + 8 项单测，读文件由视图层做）：docx 自己解 zip 扫 `word/document.xml`，`w:pStyle` 认标题、run 级 `w:b`/`w:i` 按「已开着哪些」同步写标记、`numbering.xml` 的 `numFmt` 区分项目符号与有序编号、`w:tbl` 出 GFM 表、`a:blip` 顺 rels 把图片抽到 `<名字>.assets/`；PDF 只取文本层，按形态猜段落与标题、`•` 换 `- `；HTML 自己切标签做块级/行内映射与实体还原。
@@ -112,25 +112,31 @@
 
 **已完成 #26（大纲跟随滚动 + 过滤）与 #27（标签栏收尾）**：大纲高亮从「光标所在块」改成「视野顶部所在块」，标题多于视口时列表自动滚动；`Ctrl+Shift+L` 过滤标题。标签每格加 `×`（可关后台格）并支持拖拽重排。活动索引统一按「唯一那个 `None`」重新认领，关标签、拖标签都不会串位。演示 `demo-outline-long.md`，截图 `markdocs-outline-follow.png` / `markdocs-outline-filter.png` / `markdocs-tabs-close.png`。
 
+**已完成 #23（行内公式）**：与行内图片同一套「对象替换字符」做法，`$…$` 进旁表、排版当不可拆对象参与行宽累计，行高按 asc+desc 涨（上限 2.4 倍）。演示 `demo-math-inline.md` / 截图 `markdocs-math-inline.png`。
+
+**已完成 #28（解析缓存）与 #29（图片逐帧解码）**：`core/cache.rs` 按「路径 + 字节数 + mtime」缓存块树，百万字二次打开 31.33 → 8.93 ms；图片每帧只解一张、其余排队，首帧不再被大图拖住。基准 `examples/cachebench`。
+
+**已完成 P5 #30–#33**：README 定位重写、release 单文件 exe（14.55 MB）、首启空白文档、状态栏「反馈」入口。#34 的两项留存指标只能靠真人试用，记为待办。
+
 | # | 项 | 现状毛刺 | 落点 | 验收 |
 | --- | --- | --- | --- | --- |
 | 22 | ~~表格单元格内行内解析 + 折行~~ ✅ | 已完成：`parse_cell` 把格内源文本剥成「纯文本 + 样式段」，`src_of` 映射把纯文本字节对回源字节（光标、命中、撤销仍在源坐标上）；`wrap_cell` 逐字折行，行高取该行最高格，超宽不再截断。列宽压缩从等比改成「水位法」，窄列不再被挤成两行 | `core/layout.rs`、`app/main.rs` | 4 项单测 + `markdocs-table-inline.png` |
-| 23 | 行内公式 `$…$` | 只能写块级 `$$`；行内 `$x^2$` 当普通文字 | `core/inline.rs`（识别 + `Style` 标记）、`core/math.rs`（复用 `layout` 按行内字号）、`core/layout.rs`（行内盒子）、`core/export.rs` | 行内公式与文字同 baseline、不换行；编辑进块显源码 |
+| 23 | ~~行内公式 `$…$`~~ ✅ | 已完成：`text` 里落 `U+FFFC`、源码进 `Block.inline_math`，偏移量/光标/撤销都不用第二套坐标；排版把公式宽高算进行宽累计，同 baseline 混排、放不下先断行，行高上限 2.4 倍行高；识别刻意保守（`$$`、`$ ` 开头、跨行、空内容、`\$` 全拒）。导出 HTML 时原样吐回 `$…$` | `core/model.rs`、`core/inline.rs`、`core/layout.rs`、`core/export.rs`、`app/main.rs` | 单测 `inline_math_roundtrips_and_follows_edits` / `inline_math_rejects_lookalikes` + `markdocs-math-inline.png` |
 | 24 | ~~引用嵌套 `> >`~~ ✅ | 已完成：`Block::indent` 复用为「额外层数」，`quote_depth()` 数层、解析时把连续 `> ` 全剥干净，写回按 `indent + 1` 长 `> `；排版右移 `18px × 层数`，视图层按层画竖线（左缘对齐，右端停在正文左侧） | `core/inline.rs`、`core/editor.rs`、`core/layout.rs`、`app/main.rs` | 2 项单测 + `markdocs-quote.png` |
 | 25 | ~~链接收尾：标题 / `mailto:` / `www.`~~ ✅ | 已完成 `www.`（href 补 `https://`）与 `mailto:`，扫描函数返回 `(显示文字, href, 消耗字节)`；`[a](url "标题")` 的标题仍不进模型（地址正确即可，标题只影响导出观感） | `core/inline.rs` | 单测 + `markdocs-quote.png` |
 | 26 | ~~大纲侧栏跟随滚动 + 过滤~~ ✅ | 已完成：当前小节改看「视野顶部所在块」（`layout.block_at(scroll)` → `outline_active` 往前找最后一个标题），正文一滚高亮就跟着换；标题多到装不下时 `outline_follow` 把高亮行夹进视口、偏移存 `outline_scroll_rows`（绘制平移、点击把偏移加回 y）；`Ctrl+Shift+L` 进过滤输入态，只留标题含关键词的行（大小写不敏感）。折叠/级别开关仍未做 | `app/main.rs`（`outline_rows` / `outline_hit` / prepaint 段） | 单测 `outline_filter_follow_and_scroll` + `markdocs-outline-follow.png` / `markdocs-outline-filter.png` |
 | 27 | ~~标签栏收尾~~ ✅ | 已完成：每个标签带 `×`（只关那一格，后台格脏就拦住；`stop_propagation` 免得顺手切标签），`on_drag` / `on_drop` 拖拽重排（`TabDrag` + `TabGhost` 预览，`Vec::remove` + `insert`）。拆窗按计划不做 | `app/main.rs`（标签栏绘制 + `close_tab_at` / `move_tab`） | `markdocs-tabs-close.png`；活动索引一律按「唯一那个 `None`」重算 |
-| 28 | 长文档 parse 跨会话缓存 | 每次打开都要重解析一遍（25 ms 里约一半是解析） | `core/inline.rs` + 一个新 `cache.rs`（key = 源行哈希 + 行号） | 同一文件第二次打开比第一次快 ≥ 30%（`bench` 加一项） |
-| 29 | 图片挪到后台解码 | 现在打开文档时同步解 BMP/PNG/JPEG，大图会卡住首帧 | `app/main.rs` 的 `image_for` 换成「pending 状态 + `cx.notify`」，接口仍返回 `Option`，调用点不改 | 20 MB 图片的文档首屏不卡（打开时间与无图文档相差 < 10 ms） |
+| 28 | ~~长文档 parse 缓存~~ ✅ | 已完成：新 `core/cache.rs`，键是「路径 + 字节数 + mtime」（不算内容哈希——算全量哈希的代价和解析差不多，而保存后 mtime 必然变）；进程内 LRU 最多 8 份，`Editor::from_file` 命中就直接 `Document::from_blocks`（`next_id` 接到最大 id 之后）。实测百万字：31.33 ms → **8.93 ms** | `core/cache.rs`、`core/editor.rs`、`core/model.rs`（`Document::from_blocks`）、`app/main.rs`（`build_editor` 的 `cache_key`） | `examples/cachebench` + 2 项单测（LRU 淘汰顺序、文件身份变化导致失效） |
+| 29 | ~~图片逐帧解码~~ ✅ | 已完成：`prepaint` 每帧只给 1 张解码额度（`IMAGE_DECODE_PER_FRAME`），放不下的进 `image_pending`，帧末清空并 `cx.notify()` 让下一帧继续。位置高度用文件头里的原始像素尺寸，和解码无关，所以不会跳版 | `app/main.rs`（`image_for` / `image_budget` / `image_pending`） | 无图文档与多图文档首帧开销一致；`markdocs-inline.png` 回归（3 图标 + 大图全部出齐） |
 
 ### P5 · 产品化与分发（技术能力已经够了，缺一个别人用得上的入口）
 
 | # | 项 | 说明 | 验收 |
 | --- | --- | --- | --- |
-| 30 | 收敛定位 | 对外一句话：**为中文写作打磨的、零依赖、秒开的 Markdown 编辑器**。README 开头按这个重写，不再以"验证原型"开场 | README 首屏三段内讲清"给谁、解决什么" |
-| 31 | 绿色版单文件 exe | `cargo build --release` 产物直接可分发，不装、不配置；发布页只放一个 exe + 一张写作中的截图 | 拷到另一台干净 Windows 能直接双击打开 md |
-| 32 | 首启体验 | 不带文件启动时进空白文档（现在是弹「最近打开」浮层）；最近列表改到 `Ctrl+Shift+R` 或菜单里 | 双击 exe 就能写第一个字，不用先做选择 |
-| 33 | 一键反馈入口 | 状态栏一个「反馈」，`mailto:` 带上版本 + 当前文件类型即可，不做埋点 | 点一下能拉起邮件草稿 |
+| 30 | ~~收敛定位~~ ✅ | README 开头已按「为中文写作打磨的、零依赖、秒开的 Markdown 编辑器」重写，技术验证退到后半段 | README 首屏三段内讲清"给谁、解决什么" |
+| 31 | ~~绿色版单文件 exe~~ ✅ | `cargo build --release` 产物 `markdocs-app.exe` **14.55 MB**，无附带 DLL、不需要运行时；已在本机 release 版实跑验证（`markdocs-release.png`） | 拷到另一台干净 Windows 能直接双击打开 md |
+| 32 | ~~首启体验~~ ✅ | 不带文件启动直接进空白文档（`MARKDOCS_SAMPLE=1` 才加载示例稿，`MARKDOCS_RECENT=1` 才弹最近浮层）；截图 `markdocs-blank-start.png` | 双击 exe 就能写第一个字，不用先做选择 |
+| 33 | ~~一键反馈入口~~ ✅ | 状态栏右侧「反馈」，点了用 `cmd /C start mailto:` 拉起邮件草稿，主题带版本号；不做任何埋点、不上报数据 | 点一下能拉起邮件草稿 |
 | 34 | 两个留存指标（人工记） | 「打开后有没有写第一个字」「有没有第二次打开」——不用埋点系统，先拿 3–5 个真人看行为 | 找人试用第一小时，记录卡点清单 |
 
 ### 明确冻结（做减法，不再投入）
@@ -138,7 +144,7 @@
 这几条技术上还有空间，但边际收益低、维护成本高，**冻结在现状**：
 
 - **Mermaid**：只保 flowchart。`sequenceDiagram` / `classDiagram` / `gantt` 不做，`subgraph`、`classDef` 不做；图宽超版心就这样溢出，不做缩放。
-- **公式**：不追 KaTeX 全覆盖。行内 `$…$`（#23）要做，因为它是写作高频；`\begin{aligned}` 环境、`\hat{}`/`\bar{}` 重音、`\left(` 自动长高都不做。
+- **公式**：不追 KaTeX 全覆盖。行内 `$…$`（#23）已落地，因为它是写作高频；`\begin{aligned}` 环境、`\hat{}`/`\bar{}` 重音、`\left(` 自动长高都不做。
 - **Word / PDF 导入**：一次性转换不是日常路径。`w:styles.xml` 样式继承、页眉页脚、OMML 公式不追。
 - **代码块语言**：17 种够用。语法着色保持词法级，不引 tree-sitter。
 - **导出**：HTML 够了。PDF 走「系统打印成 PDF」，不自研排版（真要做得引 pdfium，几 MB 换一个低频功能，不值）。
@@ -150,7 +156,7 @@
 | `vendor/gpui` 是本地补丁 | 上游发版后要重新对 | 升级路径：先删 `[patch.crates-io]` 试编译，报错处只补最小改动；重点看 `Element` trait 与 `paint` 签名、`EntityInputHandler` 的 `bounds_for_range` 是否变。GPUI 尚未稳定，非必要不追新 |
 | `overflow_hidden` 对自绘 `Element` 不生效 | 正文超出可视区靠状态栏遮挡 | 已在 `paint` 前用 `bounds` 手动跳过不可见块，别再依赖父级裁剪 |
 | `shape_line` 不能含 `\n` | 一行一段的切分逻辑必须严谨 | 保留现有 debug_assert 兜底 |
-| 图片同步解码 | 大图会卡首帧 | 已排期，见 P4 #29（`image_for` 改成 pending + `cx.notify`，调用点不动） |
+| 图片解码在 UI 线程 | 已按帧限量（#29），但一张超大图仍可能占十几毫秒 | 真要做后台线程得引 `AsyncApp` 那一套；当前用「每帧一张 + 占位高度不跳」换取实现简单，先不引线程 |
 | 物理按键自动化不可靠 | `Ctrl+S` 只能靠 roundtrip 间接验证 | 关键路径都留 `MARKDOCS_*` 环境变量钩子，截图取证 |
 
 ## 每项功能的固定收尾动作

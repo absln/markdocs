@@ -261,6 +261,12 @@ fn segments(b: &Block) -> Vec<Seg> {
         ));
     }
     objects.sort_by_key(|(s, _, _)| *s);
+    // 行内公式：导出 HTML 里不渲染成图（那要内置排版器），原样吐回 `$…$`，
+    // 阅读端（Typora/Obsidian/网页的 MathJax）自己认得
+    for (pos, src) in &b.inline_math {
+        objects.push((*pos, *pos + obj_char_len, format!("${}$", escape(src))));
+    }
+    objects.sort_by_key(|(s, _, _)| *s);
 
     let mut segs = Vec::new();
     let mut pos = 0usize;

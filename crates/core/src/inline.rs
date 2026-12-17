@@ -16,6 +16,8 @@ pub struct Inline {
     pub links: Vec<InlineLink>,
     /// 脚注引用：(文本字节位置, 标签)
     pub footnotes: Vec<(usize, usize, String)>,
+    /// 行内公式：(文本字节位置, LaTeX 源码)。位置上是 `U+FFFC`。
+    pub maths: Vec<(usize, String)>,
     /// 表格网格（只有 `BlockKind::Table` 会填）
     pub table: Option<crate::model::Table>,
 }
@@ -28,6 +30,7 @@ impl Default for Inline {
             images: Vec::new(),
             links: Vec::new(),
             footnotes: Vec::new(),
+            maths: Vec::new(),
             table: None,
         }
     }
@@ -184,6 +187,7 @@ pub fn parse_with_defs(src: &str, defs: &std::collections::HashMap<String, Strin
     let mut images: Vec<InlineImage> = Vec::new();
     let mut links: Vec<InlineLink> = Vec::new();
     let mut footnotes: Vec<(usize, usize, String)> = Vec::new();
+    let mut maths: Vec<(usize, String)> = Vec::new();
     let mut style = Style::PLAIN;
 
     let bytes = src.as_bytes();
@@ -287,6 +291,17 @@ pub fn parse_with_defs(src: &str, defs: &std::collections::HashMap<String, Strin
                 continue;
             }
         }
+        // 行内公式 `$x^2$`：和行内图片一样换成对象替换字符，源码进旁表。
+        // 放在代码片段之后——反引号里的 `$` 不该被当成公式
+        if rest.starts_with('$') && !style.code {
+            if let Some((src_math, consumed)) = scan_inline_math(rest) {
+                maths.push((text.len(), src_math));
+                text.push(crate::model::OBJ_CHAR);
+                push_run(&mut runs, style, crate::model::OBJ_CHAR.len_utf8());
+                i += consumed;
+                continue;
+            }
+        }
         if rest.starts_with("**") {
             style.bold = !style.bold;
             i += 2;
@@ -309,7 +324,46 @@ pub fn parse_with_defs(src: &str, defs: &std::collections::HashMap<String, Strin
         i += len;
     }
 
-    Inline { text, runs, images, links, footnotes, table: None }
+    Inline {
+        text,
+        runs,
+        images,
+        links,
+        footnotes,
+        maths,
+        table: None,
+    }
+}
+
+/// 扫一段行内公式：`rest` 以 `$` 开头，返回 (源码, 吃掉字节数)。
+///
+/// 故意的保守：`$$`（行间）、`$ ` 开头、`x$ ` 结尾、跨行、内容为空都当普通字符，
+/// 宁可让用户多打一个空格重新写，也不要把一句带美元符号的正文整段吞进公式。
+fn scan_inline_math(rest: &str) -> Option<(String, usize)> {
+    let r = rest.strip_prefix('$')?;
+    if r.starts_with('$') {
+        return None;
+    }
+    let bytes = r.as_bytes();
+    if bytes.is_empty() || bytes[0] == b' ' || bytes[0] == b'\t' {
+        return None;
+    }
+    let mut j = 0usize;
+    while j < bytes.len() {
+        match bytes[j] {
+            b'\\' => j += 2,
+            b'\n' => return None,
+            b'$' => {
+                let src = &r[..j];
+                if src.trim().is_empty() || src.ends_with(' ') || src.ends_with('\t') {
+                    return None;
+                }
+                return Some((src.to_string(), 1 + j + 1));
+            }
+            _ => j += 1,
+        }
+    }
+    None
 }
 
 /// 把模型的 runs 还原成 Markdown 行内串。
@@ -355,6 +409,14 @@ pub fn serialize_inline(block: &Block) -> String {
                     out.push_str("![](");
                     out.push_str(&img.url);
                     out.push(')');
+                    p += ch.len_utf8();
+                    continue;
+                }
+                // 行内公式：把占位符换回 `$源码$`
+                if let Some((_, src)) = block.inline_math.iter().find(|(pos, _)| *pos == p) {
+                    out.push('$');
+                    out.push_str(src);
+                    out.push('$');
                     p += ch.len_utf8();
                     continue;
                 }
@@ -735,6 +797,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     images: vec![],
                     links: vec![],
 footnotes: Vec::new(),
+maths: Vec::new(),
                     table: None,
                 };
                 // 写回时要带上收尾围栏，否则存一次文件就把代码块「打开」了
@@ -766,7 +829,7 @@ footnotes: Vec::new(),
         }
 
         if line.trim().is_empty() {
-            out.push((BlockKind::Paragraph, Inline { text: String::new(), runs: vec![], images: vec![] , links: Vec::new(), footnotes: Vec::new(), table: None }, String::new()));
+            out.push((BlockKind::Paragraph, Inline { text: String::new(), runs: vec![], images: vec![] , links: Vec::new(), footnotes: Vec::new(), maths: Vec::new(), table: None }, String::new()));
             continue;
         }
 
@@ -834,6 +897,7 @@ footnotes: Vec::new(),
                     images: vec![],
                     links: vec![],
                     footnotes: Vec::new(),
+                    maths: Vec::new(),
                     table: None,
                 },
                 raw,
@@ -864,6 +928,7 @@ footnotes: Vec::new(),
                     images: vec![],
                     links: vec![],
                     footnotes: Vec::new(),
+                    maths: Vec::new(),
                     table: None,
                 },
                 raw,
@@ -874,7 +939,7 @@ footnotes: Vec::new(),
         if line.trim() == "---" || line.trim() == "***" {
             out.push((
                 BlockKind::ThematicBreak,
-                Inline { text: String::new(), runs: vec![], images: vec![], links: Vec::new(), footnotes: Vec::new(), table: None },
+                Inline { text: String::new(), runs: vec![], images: vec![], links: Vec::new(), footnotes: Vec::new(), maths: Vec::new(), table: None },
                 line.to_string(),
             ));
             continue;
@@ -884,7 +949,7 @@ footnotes: Vec::new(),
         if let Some(url) = parse_image_line(line.trim()) {
             out.push((
                 BlockKind::Image,
-                Inline { text: url.to_string(), runs: vec![], images: vec![], links: Vec::new(), footnotes: Vec::new(), table: None },
+                Inline { text: url.to_string(), runs: vec![], images: vec![], links: Vec::new(), footnotes: Vec::new(), maths: Vec::new(), table: None },
                 line.to_string(),
             ));
             continue;
@@ -911,6 +976,7 @@ footnotes: Vec::new(),
                     images: vec![],
                     links: Vec::new(),
             footnotes: Vec::new(),
+            maths: Vec::new(),
                     table: Some(table),
                 },
                 raw,
@@ -939,6 +1005,7 @@ footnotes: Vec::new(),
                     links: Vec::new(),
                     // 标签存进 footnotes[0]，序列化和界面上的灰色上标都用它
                     footnotes: vec![(0, 0, label)],
+                    maths: Vec::new(),
                     table: None,
                 },
                 line.to_string(),
@@ -954,6 +1021,7 @@ footnotes: Vec::new(),
                     images: vec![],
                     links: Vec::new(),
                     footnotes: Vec::new(),
+                    maths: Vec::new(),
                     table: None,
                 },
                 line.to_string(),
@@ -981,6 +1049,7 @@ footnotes: Vec::new(),
                 images: vec![],
                 links: vec![],
 footnotes: Vec::new(),
+maths: Vec::new(),
                 table: None,
             },
             fence_raw,

@@ -10,6 +10,7 @@
 //! 3. **段落级排版缓存 + Fenwick 前缀高度**，见 [`layout::LayoutCache`]：
 //!    改一个段落 = 一次段落重排 + O(log n) 高度更新，而不是整页重排。
 
+pub mod cache;
 pub mod editor;
 pub mod export;
 pub mod highlight;

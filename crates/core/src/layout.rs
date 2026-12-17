@@ -1067,6 +1067,50 @@ pub fn layout_block_ex(
             continue;
         }
 
+        // 行内公式（同样是 U+FFFC，来源记在 inline_math 里）：按公式自身的宽度占位，
+        // 盒子高 = asc + desc，行高跟着涨，但基线仍然落在这一行的文字基线上（近似居中）
+        if c == crate::model::OBJ_CHAR && !block.inline_math.is_empty() {
+            if let Some((_, src)) = block.inline_math.iter().find(|(p, _)| *p == i) {
+                let expr = crate::math::parse(src);
+                let mb = crate::math::layout(&expr, metrics, metrics.font_size);
+                let inline_natural = mb.w.max(1.0);
+                let math_h = (mb.asc + mb.desc).max(lh * 0.6);
+                // 一行放不下就先断到下一行（公式本身不再内部折行）
+                if x + inline_natural > width_limit && i > line_from {
+                    close_text(&mut pieces, text_from, i, text_x);
+                    lines.push(Line {
+                        start: line_from,
+                        end: i,
+                        width: x,
+                        h: line_h,
+                        pieces: std::mem::take(&mut pieces),
+                    });
+                    max_line_w = max_line_w.max(x);
+                    x = cont;
+                    line_from = i;
+                    text_from = i;
+                    text_x = cont;
+                    line_h = lh;
+                }
+                close_text(&mut pieces, text_from, i, text_x);
+                let piece_h = math_h.min(lh * 2.4);
+                pieces.push(Piece::Image {
+                    pos: i,
+                    x,
+                    w: inline_natural,
+                    h: piece_h,
+                });
+                x += inline_natural + OBJ_HGAP;
+                max_line_w = max_line_w.max(x);
+                line_h = line_h.max(piece_h);
+                i += c.len_utf8();
+                line_from = i;
+                text_from = i;
+                text_x = x;
+                continue;
+            }
+        }
+
         // 行内图片（文本里的 U+FFFC）
         if c == crate::model::OBJ_CHAR {
             if let Some(img) = block.images.iter().find(|im| im.pos == i) {
