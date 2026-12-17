@@ -238,6 +238,105 @@ impl TableLayout {
                 crate::model::Align::Right => (w - text_w).max(0.0),
             }
     }
+
+    /// TSV 里的字节偏移 → (行, 列, 单元格内偏移)。
+    ///
+    /// TSV 是「`\t` 分列、`\n` 分行」的扁平文本，所以这只是一次线性扫描——
+    /// 表格的光标、选区、撤销因此全都能沿用正文那一套，不需要第二套坐标系统。
+    pub fn cell_at(tsv: &str, byte: usize) -> (usize, usize, usize) {
+        let byte = byte.min(tsv.len());
+        let (mut row, mut col, mut start) = (0usize, 0usize, 0usize);
+        for (i, ch) in tsv.char_indices() {
+            if i >= byte {
+                break;
+            }
+            match ch {
+                '\t' => {
+                    col += 1;
+                    start = i + 1;
+                }
+                '\n' => {
+                    row += 1;
+                    col = 0;
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        (row, col, byte - start)
+    }
+
+    /// 单元格内的文本：给定 (行, 列) 从 TSV 里取。返回 (起点字节, 文本)。
+    pub fn cell_text(tsv: &str, row: usize, col: usize) -> (usize, &str) {
+        let mut line_start = 0usize;
+        for (i, line) in tsv.split('\n').enumerate() {
+            if i == row {
+                let mut cell_start = line_start;
+                for (c, cell) in line.split('\t').enumerate() {
+                    if c == col {
+                        return (cell_start, cell);
+                    }
+                    cell_start += cell.len() + 1;
+                }
+                // 列超出：落在行尾
+                return (line_start + line.len(), "");
+            }
+            line_start += line.len() + 1;
+        }
+        (tsv.len(), "")
+    }
+
+    /// 命中测试：给定块内 x 与行号，返回 TSV 里的字节偏移。
+    ///
+    /// 表格里所有文本都左对齐参与命中（对齐只影响绘制），否则点在居中/右对齐的
+    /// 单元格里会在视觉位置左右跳。
+    pub fn byte_at(
+        &self,
+        tsv: &str,
+        row: usize,
+        x: f32,
+        metrics: &crate::layout::Metrics,
+    ) -> usize {
+        // 先定列：点在列间隙里就归到左边那一列
+        let mut col = 0usize;
+        for (i, cx) in self.col_x.iter().enumerate() {
+            if x >= *cx {
+                col = i;
+            } else {
+                break;
+            }
+        }
+        let (cell_start, cell) = Self::cell_text(tsv, row, col);
+        let inner = (x - self.col_x.get(col).copied().unwrap_or(0.0) - self.pad).max(0.0);
+        let mut acc = 0.0f32;
+        let mut byte = 0usize;
+        for ch in cell.chars() {
+            let w = metrics.char_width(ch, Style::PLAIN, 1.0);
+            if acc + w * 0.5 > inner {
+                break;
+            }
+            acc += w;
+            byte += ch.len_utf8();
+        }
+        cell_start + byte
+    }
+
+    /// 光标在单元格内的 x（相对版心左沿）。
+    pub fn caret_x(&self, tsv: &str, byte: usize, metrics: &crate::layout::Metrics) -> f32 {
+        let (row, col, off) = Self::cell_at(tsv, byte);
+        let (_, cell) = Self::cell_text(tsv, row, col);
+        let off = off.min(cell.len());
+        // 光标字节可能落在多字节字符中间（外部传进来的偏移），退到字符边界再量
+        let mut off = off;
+        while off > 0 && !cell.is_char_boundary(off) {
+            off -= 1;
+        }
+        let w: f32 = cell[..off]
+            .chars()
+            .map(|c| metrics.char_width(c, Style::PLAIN, 1.0))
+            .sum();
+        self.col_x.get(col).copied().unwrap_or(0.0) + self.pad + w
+    }
 }
 
 impl ParaLayout {
@@ -329,13 +428,14 @@ impl ParaLayout {
 /// 排版一个段落。`ghost` 为光标在该块时额外插入的标记（只影响宽度与绘制）。
 /// 表格排版：两遍走法——先把每列量到最宽，再定列宽和列左沿。
 ///
-/// 列宽超出版心时按比例压缩（每列保底 48px），文字溢出由绘图层截断，
+/// 列宽超出版心时按比例压缩（每列保底 64px），文字溢出由绘图层截断，
 /// 不做单元格内折行：折行会让「行高」变成一列一值，二维布局的复杂度立刻翻倍，
 /// 第一版先保证「表格不变形、不串列」。
-fn layout_table(t: &crate::model::Table, metrics: &Metrics, lh: f32) -> ParaLayout {
+fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
     let pad = 8.0f32;
-    let cols = t.cols().max(1);
-    let rows = t.body_rows() + 1;
+    let rows = crate::model::tsv_rows(&block.text);
+    let cols = crate::model::tsv_cols(&rows).max(1);
+    let nrows = rows.len().max(1);
     let row_h = lh * 1.55;
     let measure = |s: &str| -> f32 {
         s.chars()
@@ -345,8 +445,13 @@ fn layout_table(t: &crate::model::Table, metrics: &Metrics, lh: f32) -> ParaLayo
     let mut widths = vec![0.0f32; cols];
     for (c, w) in widths.iter_mut().enumerate() {
         let mut max = 0.0f32;
-        for r in 0..rows {
-            max = max.max(measure(t.cell(r, c)));
+        for r in 0..nrows {
+            let text = rows
+                .get(r)
+                .and_then(|row| row.get(c))
+                .map(|s| s.as_str())
+                .unwrap_or("");
+            max = max.max(measure(text));
         }
         *w = max + 2.0 * pad;
     }
@@ -364,15 +469,18 @@ fn layout_table(t: &crate::model::Table, metrics: &Metrics, lh: f32) -> ParaLayo
         acc += *w;
     }
     // 列宽定下来之后，把放不下的单元格截断（渲染用，模型不动）
-    let mut display: Vec<Vec<String>> = Vec::with_capacity(rows);
-    for r in 0..rows {
+    let mut display: Vec<Vec<String>> = Vec::with_capacity(nrows);
+    for r in 0..nrows {
         let mut line = Vec::with_capacity(cols);
-        for c in 0..cols {
-            let text = t.cell(r, c);
+        for (c, w) in widths.iter().enumerate() {
+            let text = rows
+                .get(r)
+                .and_then(|row| row.get(c))
+                .map(|s| s.as_str())
+                .unwrap_or("");
             // 容差：列宽本来就是按这段文字量出来的，浮点误差不该触发截断
-            let limit = widths[c] - 2.0 * pad + 0.75;
-            let w = measure(text);
-            if w <= limit {
+            let limit = *w - 2.0 * pad + 0.75;
+            if measure(text) <= limit {
                 line.push(text.to_string());
                 continue;
             }
@@ -394,7 +502,7 @@ fn layout_table(t: &crate::model::Table, metrics: &Metrics, lh: f32) -> ParaLayo
     }
     ParaLayout {
         lines: Vec::new(),
-        height: rows as f32 * row_h + metrics.block_gap,
+        height: nrows as f32 * row_h + metrics.block_gap,
         width: acc,
         ghost_width: 0.0,
         table: Some(TableLayout {
@@ -402,7 +510,7 @@ fn layout_table(t: &crate::model::Table, metrics: &Metrics, lh: f32) -> ParaLayo
             col_w: widths,
             pad,
             row_h,
-            rows,
+            rows: nrows,
             width: acc,
             display,
         }),
@@ -470,9 +578,7 @@ pub fn layout_block(
     }
 
     if block.kind == BlockKind::Table {
-        if let Some(t) = &block.table {
-            return layout_table(t, metrics, lh);
-        }
+        return layout_block_table(block, metrics, lh);
     }
 
     if matches!(block.kind, BlockKind::Image) {

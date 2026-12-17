@@ -171,6 +171,51 @@ impl Table {
     pub fn body_rows(&self) -> usize {
         self.rows.len()
     }
+
+    /// 网格 → TSV 文本（单元格 `\t` 分隔、行 `\n` 分隔）。
+    ///
+    /// 表格块的 `Block.text` 就存这个形式：这样光标、选区、撤销、UTF-16 偏移
+    /// 全部复用正文那一套，不需要第二套坐标；网格只是文本的一种「视图」。
+    pub fn to_tsv(&self) -> String {
+        let cols = self.cols();
+        let mut out = String::new();
+        let mut push_row = |cells: &[String]| {
+            for i in 0..cols {
+                if i > 0 {
+                    out.push('\t');
+                }
+                out.push_str(cells.get(i).map(|s| s.as_str()).unwrap_or(""));
+            }
+            out.push('\n');
+        };
+        let header = self.header.clone();
+        push_row(&header);
+        for r in &self.rows {
+            push_row(r);
+        }
+        out.pop();
+        out
+    }
+}
+
+/// TSV 文本 → 单元格矩阵（行优先）。最后一行有没有换行都行。
+pub fn tsv_rows(text: &str) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = text
+        .split('\n')
+        .map(|line| line.split('\t').map(|c| c.to_string()).collect())
+        .collect();
+    // 结尾换行会多出一行空行，不算一行数据
+    if let Some(last) = rows.last() {
+        if last.len() == 1 && last[0].is_empty() && rows.len() > 1 {
+            rows.pop();
+        }
+    }
+    rows
+}
+
+/// TSV 里某一行行列数
+pub fn tsv_cols(rows: &[Vec<String>]) -> usize {
+    rows.iter().map(|r| r.len()).max().unwrap_or(0)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

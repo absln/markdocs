@@ -15,7 +15,7 @@
 | 文件：打开 / 保存 / 另存为 / 关窗确认 | `app/main.rs` | 截图 + `WM_CLOSE` 验证 |
 | 查找 `Ctrl+F`、列表语义、撤销合并、缩进、智能 Home/End | `core/editor.rs`、`app/main.rs` | 62 项单测 + `markdocs-find.png` |
 | 任务列表 `- [ ]` / `- [x]` | `core/model.rs`、`core/inline.rs`、`core/editor.rs`、`app/main.rs` | 单测 + `markdocs-tasks.png` |
-| 表格（只读） | `core/model.rs`、`core/inline.rs`、`core/layout.rs`、`app/main.rs` | 4 项单测 + `markdocs-table.png` |
+| 表格（可编辑） | `core/model.rs`、`core/inline.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 8 项单测 + `markdocs-table.png`、`markdocs-table-edit.png` |
 
 ## 优先级队列
 
@@ -34,10 +34,9 @@
 
 ### P1 · 结构类语法（约 12–15 人日）
 
-6. **表格（第一版已完成，编辑待做）** ✅ 解析 / 原样写回 / 二维布局 / 渲染：
-   `BlockKind::Table` + `Block.table`，`layout_table` 先量后定宽，`TableLayout.display` 做截断，超宽按比例压缩（保底 64px）。
-   还没做：单元格内光标与 Tab 跳格、行末 Tab 追加行、单元格内行内样式、单元格折行。
-   下一轮要把「单元格内字节 → 屏幕 x」的映射做出来（每格一份 `ParaLayout` 或轻量化的一维映射），才能进入编辑态。
+6. **表格（已完成）** ✅ 解析 / 原样写回 / 二维布局 / 渲染 / 单元格内编辑：
+   `BlockKind::Table` 的 `text` 存 TSV（`\t` 分格、`\n` 分行），网格只是视图——光标、选区、撤销全部复用正文那一套；`TableLayout::cell_at` / `caret_x` / `byte_at` 负责一维字节与二维位置的双向换算，`Tab` 插 `\t`、`Enter` 插 `\n`、块首退格不合并。
+   还没做：单元格内行内样式（`**粗体**` 照原样显示）、单元格折行、单元格内 `⇥` 跳格后自动补行、跨单元格选区的逐行高亮。
 
 7. ~~**任务列表 `- [ ]` / `- [x]`**~~ ✅ `BlockKind::Task(bool)`，勾选框由绘图层画、坐标矩形每帧记进 `task_boxes` 供点击命中；翻转只改 kind 一位，撤销复用 `Undo::Structure`；已完成整行灰掉。未做：拖动重排、多级嵌套的任务缩进（缩进目前只是文本空格）。
 

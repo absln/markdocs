@@ -555,8 +555,17 @@ impl MarkDocs {
                 self.editor.layout.metrics(),
                 &[],
             )));
-        // 行高不再统一（图片行按图片高），所以按累计高度找行，而不是除法
         let rel_y = doc_y.as_f32() - block_top;
+        // 表格是二维的：先按 y 定行，再按 x 定列，最后单元格内按字宽定字节
+        if let Some(t) = &layout.table {
+            let row = ((rel_y / t.row_h) as usize).min(t.rows.saturating_sub(1));
+            let inner = (x - bounds.left() - plan_content_left(bounds)).as_f32();
+            return Some((
+                idx,
+                t.byte_at(&block.text, row, inner, self.editor.layout.metrics()),
+            ));
+        }
+        // 行高不再统一（图片行按图片高），所以按累计高度找行，而不是除法
         let mut dy = 0.0f32;
         let mut line_i = 0usize;
         for (k, l) in layout.lines.iter().enumerate() {
@@ -958,6 +967,7 @@ impl Element for DocElement {
 
         let base_font = font("Microsoft YaHei");
         let code_font = font("Consolas");
+        let layout_metrics = view.update(cx, |v, _| v.editor.layout.metrics().clone());
         let col_right = bounds.right() - plan_content_left(bounds);
         for br in &plan.blocks {
             let scale = Metrics::scale_for(br.kind);
@@ -1055,6 +1065,48 @@ impl Element for DocElement {
                             row_h,
                         ));
                     }
+                }
+                // 光标 / 选区落在表格里：按 (行, 列, 格内偏移) 折算成二维坐标，
+                // 因为表格不走文本行那套，得单独画
+                let in_table = |b: &CaretBox| b.block == br.idx;
+                if let Some(cb) = &plan.caret {
+                    if in_table(cb) {
+                        let (row, _, _) = markdocs_core::layout::TableLayout::cell_at(
+                            &br.text,
+                            cb.byte,
+                        );
+                        let cx = t.geo.caret_x(&br.text, cb.byte, &layout_metrics);
+                        let cy = bounds.top() + px(br.top + row as f32 * row_h);
+                        let cb_bounds = Bounds::new(
+                            point(content_x + px(cx) - px(1.0), cy),
+                            size(px(2.0), px(row_h)),
+                        );
+                        caret_quad = Some(fill(cb_bounds, rgb(0x1a73e8)));
+                        caret_bounds = Some(cb_bounds);
+                    }
+                }
+                if let Some(sel) = plan.selection.iter().find(|s| s.block == br.idx) {
+                    let start = sel.range.start.min(br.text.len());
+                    let end = sel.range.end.min(br.text.len());
+                    let x0 = t.geo.caret_x(&br.text, start, &layout_metrics);
+                    let x1 = t.geo.caret_x(&br.text, end, &layout_metrics);
+                    let (r0, _, _) =
+                        markdocs_core::layout::TableLayout::cell_at(&br.text, start);
+                    let (r1, _, _) =
+                        markdocs_core::layout::TableLayout::cell_at(&br.text, end);
+                    bgs.push(fill(
+                        Bounds::new(
+                            point(
+                                content_x + px(x0),
+                                bounds.top() + px(br.top + r0 as f32 * row_h),
+                            ),
+                            size(
+                                px((x1 - x0).max(2.0)),
+                                px(row_h * (r1 - r0 + 1) as f32),
+                            ),
+                        ),
+                        rgb(0x9ecbff80),
+                    ));
                 }
                 continue;
             }

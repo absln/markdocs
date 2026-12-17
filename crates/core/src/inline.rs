@@ -291,11 +291,32 @@ pub fn serialize_block(block: &Block) -> String {
         return src.clone();
     }
     if block.kind == BlockKind::Table {
-        return block
+        // 编辑过的表格：按 TSV 文本 + 对齐表重建 Markdown
+        let aligns = block
             .table
             .as_ref()
-            .map(serialize_table)
-            .unwrap_or_else(|| "|  |\n| --- |".to_string());
+            .map(|t| t.aligns.clone())
+            .unwrap_or_default();
+        let rows = crate::model::tsv_rows(&block.text);
+        let mut header = rows.first().cloned().unwrap_or_default();
+        let mut body: Vec<Vec<String>> = rows.into_iter().skip(1).collect();
+        if header.is_empty() {
+            header.push(String::new());
+        }
+        let mut cols = header.len();
+        for r in &body {
+            cols = cols.max(r.len());
+        }
+        for r in &mut body {
+            r.resize(cols, String::new());
+        }
+        header.resize(cols, String::new());
+        let table = crate::model::Table {
+            aligns,
+            header,
+            rows: body,
+        };
+        return serialize_table(&table);
     }
     if block.kind == BlockKind::ThematicBreak {
         return "---".to_string();
@@ -464,11 +485,21 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
         // 表格：当前行含 `|`，且下一行是 `| --- |` 这种分隔行
         if looks_like_table(line, lines.peek().map(|s| *s)) {
             let (table, raw) = consume_table(line, &mut lines);
+            // 文本用 TSV 存：光标、选区、撤销直接复用正文那一套坐标系
+            let tsv = table.to_tsv();
+            let len = tsv.len();
             out.push((
                 BlockKind::Table,
                 Inline {
-                    text: String::new(),
-                    runs: vec![],
+                    text: tsv,
+                    runs: if len == 0 {
+                        vec![]
+                    } else {
+                        vec![Run {
+                            len,
+                            style: Style::PLAIN,
+                        }]
+                    },
                     images: vec![],
                     links: Vec::new(),
                     table: Some(table),
@@ -905,5 +936,42 @@ mod table_tests {
         let t2 = back[0].1.table.as_ref().unwrap();
         assert_eq!(t2.header, t.header);
         assert_eq!(t2.rows, t.rows);
+    }
+
+    #[test]
+    fn table_text_is_tsv_so_offsets_are_one_dimension() {
+        // 表格块的 text 就是 TSV：光标、选区、撤销全都复用正文那套坐标系
+        let src = "| 名称 | 值 |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n";
+        let v = parse_document(src);
+        assert_eq!(v[0].1.text, "名称\t值\na\t1\nb\t2");
+        // TSV 里"1"在第三行第二列：字节位置能被 cell_at 还原
+        let t = v[0].1.table.as_ref().unwrap();
+        assert_eq!(t.to_tsv(), v[0].1.text);
+    }
+
+    #[test]
+    fn edited_table_serializes_from_tsv_text() {
+        // 改过 TSV 之后，写回要按新文本重建 Markdown（而不是吐旧 source）
+        let src = "| a | b |\n|---|---|\n| 1 | 2 |\n";
+        let v = parse_document(src);
+        let mut doc = crate::model::Document::default();
+        for (kind, inl, raw) in v {
+            let id = doc.alloc_id();
+            let mut b = crate::model::Block::new(id, kind, inl.text);
+            b.runs = inl.runs;
+            b.table = inl.table;
+            b.source = Some(raw);
+            doc.blocks.push(b);
+        }
+        let b = &mut doc.blocks[0];
+        b.text.insert_str(0, "改");
+        b.source = None;
+        let out = serialize_document(&doc);
+        assert!(out.starts_with("| 改a | b |"), "写回内容不对：{out}");
+        assert!(out.contains("| --- | --- |"));
+        assert!(out.contains("| 1 | 2 |"));
+        // 再解析回来，网格拿到的是新值
+        let back = parse_document(&out);
+        assert_eq!(back[0].1.table.as_ref().unwrap().header[0], "改a");
     }
 }

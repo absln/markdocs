@@ -172,30 +172,13 @@ impl Editor {
         self.goal_x = None;
     }
 
-    /// 光标是否停在只读块（表格）上。
-    fn table_locked(&self) -> bool {
-        self.doc
-            .blocks
-            .get(self.caret.block)
-            .map(|b| !b.is_editable())
-            .unwrap_or(false)
-    }
 
     /// 在光标处插入文本。样式继承左邻字符（在加粗里打字保持加粗）。
     pub fn insert_text(&mut self, s: &str) {
         if s.is_empty() {
             return;
         }
-        // 表格第一版只读：光标落在表格上时一律拒收，避免把网格数据打散
-        if self
-            .doc
-            .blocks
-            .get(self.caret.block)
-            .map(|b| !b.is_editable())
-            .unwrap_or(false)
-        {
-            return;
-        }
+        // 表格块存的就是 TSV 文本，插字就是改文本，网格由排版层现算，无需特判
         self.delete_selection();
         let idx = self.caret.block.min(self.doc.blocks.len().saturating_sub(1));
         if self.doc.blocks.is_empty() {
@@ -237,7 +220,15 @@ impl Editor {
 
     /// 退格：块首则与上一块合并。
     pub fn backspace(&mut self) {
-        if self.table_locked() {
+        // 表格块首不合并：把 TSV 并进上一段会当场把表格拆散
+        if self.caret.byte == 0
+            && self
+                .doc
+                .blocks
+                .get(self.caret.block)
+                .map(|b| b.kind == BlockKind::Table)
+                .unwrap_or(false)
+        {
             return;
         }
         if self.selection_range().is_some() {
@@ -318,10 +309,12 @@ impl Editor {
 
     /// 回车：按光标切分块，新块继承类型（列表/引用会续上）。
     pub fn enter(&mut self) {
-        if self.table_locked() {
+        self.delete_selection();
+        // 表格里的回车是「换行 = 新增一行」，TSV 里就是插 `\n`，不能拆块
+        if self.doc.blocks[self.caret.block].kind == BlockKind::Table {
+            self.insert_text("\n");
             return;
         }
-        self.delete_selection();
         // 代码块里的回车是「代码换行」，不能把 fence 拆成两个
         if let BlockKind::CodeFence(_) = self.doc.blocks[self.caret.block].kind {
             self.insert_text("\n");
@@ -545,6 +538,11 @@ impl Editor {
 
     /// Tab：在光标处插 4 个空格。空格进的是文本，所以撤销、序列化都天然一致。
     pub fn indent(&mut self) {
+        // 表格里的 Tab 是「跳到下一格」：TSV 里就是插一个 `\t`
+        if self.doc.blocks[self.caret.block].kind == BlockKind::Table {
+            self.insert_text("\t");
+            return;
+        }
         self.insert_text("    ");
     }
 
@@ -932,6 +930,47 @@ mod tests {
         assert_eq!(e.doc.blocks[0].text, "code");
         e.undo();
         assert_eq!(e.doc.blocks[0].text, "    code");
+    }
+
+    #[test]
+    fn table_cells_are_editable_through_the_plain_text_path() {
+        // 表格块存 TSV，所以打字、Tab、回车全都走正文那一套，不需要第二套逻辑
+        let mut e = Editor::from_markdown("| a | b |\n| --- | --- |\n| 1 | 2 |\n");
+        assert_eq!(e.doc.blocks[0].text, "a\tb\n1\t2");
+        // 在表头 "a" 后面打字
+        e.set_caret(0, 1);
+        e.insert_text("x");
+        assert_eq!(e.doc.blocks[0].text, "ax\tb\n1\t2");
+        // Tab 在表格里是插入分列符
+        e.set_caret(0, e.doc.blocks[0].text.len());
+        e.indent();
+        assert!(e.doc.blocks[0].text.ends_with("\t"));
+        // 回车在表格里是新增一行
+        e.insert_text("新格");
+        e.enter();
+        e.insert_text("尾巴");
+        assert_eq!(e.doc.blocks.len(), 1, "回车不能把表格拆成两个块");
+        assert!(e.doc.blocks[0].text.ends_with("新格\n尾巴"));
+        // 撤销是连续输入合并的，一次敲击不等于一次撤销：一直撤到文本原样
+        for _ in 0..8 {
+            if e.doc.blocks[0].text == "a\tb\n1\t2" {
+                break;
+            }
+            e.undo();
+        }
+        assert_eq!(e.doc.blocks[0].text, "a\tb\n1\t2");
+    }
+
+    #[test]
+    fn backspace_at_table_start_does_not_merge_into_previous_block() {
+        let mut e = Editor::from_markdown("前一段\n\n| a |\n| --- |\n| 1 |\n");
+        let idx = e.doc.blocks.len() - 1;
+        assert_eq!(e.doc.blocks[idx].kind, BlockKind::Table);
+        let before = e.doc.blocks.len();
+        e.set_caret(idx, 0);
+        e.backspace();
+        assert_eq!(e.doc.blocks.len(), before, "表格块首退格不该吞掉上一段");
+        assert_eq!(e.doc.blocks[idx].text, "a\n1");
     }
 
     #[test]
