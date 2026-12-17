@@ -747,6 +747,96 @@ pub fn markdown(&self) -> String {
         out
     }
 
+    /// 把 `idx` 块里 `start..end` 这段换成 `with`，不压撤销（`replace_all` 用）。
+    ///
+    /// 文本、样式片段（runs）、图片/公式/链接的字节位置一起维护，
+    /// 和 `insert_text`、`delete_selection` 走的是同一套不变量。
+    fn replace_at_raw(&mut self, idx: usize, start: usize, end: usize, with: &str) -> bool {
+        let Some(block) = self.doc.blocks.get(idx) else {
+            return false;
+        };
+        if start > end || end > block.text.len() {
+            return false;
+        }
+        let style = block.style_at(start.min(block.text.len().saturating_sub(1)));
+        let total = block.text.len();
+        let head = block.slice_runs(0, start);
+        let tail = block.slice_runs(end, total);
+        let block = &mut self.doc.blocks[idx];
+        block.shift_images_after_remove(start, end);
+        block.shift_math_after_remove(start, end);
+        block.shift_links_after_remove(start, end);
+        block.text.replace_range(start..end, with);
+        if !with.is_empty() {
+            block.shift_images_after_insert(start, with.len());
+            block.shift_math_after_insert(start, with.len());
+            block.shift_links_after_insert(start, with.len());
+        }
+        let mut runs = head;
+        if !with.is_empty() {
+            runs.push(crate::model::Run {
+                len: with.len(),
+                style,
+            });
+        }
+        runs.extend(tail);
+        block.runs = runs;
+        block.normalize_runs();
+        block.touch();
+        true
+    }
+
+    /// 替换一处命中（`start..end` 来自 `find_all`）。压一条文本撤销，光标停在新文本之后。
+    pub fn replace_range(&mut self, idx: usize, start: usize, end: usize, with: &str) -> bool {
+        if self.doc.blocks.get(idx).is_none() {
+            return false;
+        }
+        let before = self.doc.blocks[idx].clone();
+        let caret_before = self.caret;
+        if !self.replace_at_raw(idx, start, end, with) {
+            return false;
+        }
+        self.push_text_undo_merged(idx, before, caret_before, start, end, start + with.len());
+        self.caret = Caret {
+            block: idx,
+            byte: start + with.len(),
+        };
+        self.anchor = None;
+        self.touch(idx);
+        true
+    }
+
+    /// 全文替换（大小写不敏感，规则与 `find_all` 完全一致），返回替换了几处。
+    ///
+    /// 整篇只压**一条**撤销：`Ctrl+Z` 一次退回替换前，不会让用户按 N 次。
+    /// 自后向前改，同一块里多个命中不会让前面的偏移失效。
+    pub fn replace_all(&mut self, query: &str, with: &str) -> usize {
+        let hits = self.find_all(query);
+        if hits.is_empty() {
+            return 0;
+        }
+        let before: Vec<Block> = self.doc.blocks.clone();
+        let caret_before = self.caret;
+        for (idx, s, e) in hits.iter().rev() {
+            self.replace_at_raw(*idx, *s, *e, with);
+        }
+        self.undo_stack.push(Undo::Structure {
+            start: 0,
+            before,
+            caret: caret_before,
+        });
+        self.redo_stack.clear();
+        self.caret = Caret {
+            block: hits[0].0,
+            byte: 0,
+        };
+        self.anchor = None;
+        for i in 0..self.doc.blocks.len() {
+            self.touch(i);
+        }
+        hits.len()
+    }
+
     /// Tab：在光标处插 4 个空格。空格进的是文本，所以撤销、序列化都天然一致。
     pub fn indent(&mut self) {
         // 表格里的 Tab 是「跳到下一格」：TSV 里就是插一个 `\t`
@@ -1435,6 +1525,55 @@ mod tests {
         let hits = e.find_all("加粗");
         assert_eq!(hits.len(), 3);
         assert_eq!(hits[1].1, "加粗 ".len());
+    }
+
+    #[test]
+    fn replace_all_rewrites_text_and_undoes_in_one_step() {
+        let mut e = Editor::from_markdown("Rust 和 rust\n\n另一段：RUST\n");
+        let n = e.replace_all("rust", "Go");
+        assert_eq!(n, 3, "大小写不敏感全替");
+        let md = e.markdown();
+        assert!(!md.to_lowercase().contains("rust"), "全文不该残留：{md}");
+        assert_eq!(md.matches("Go").count(), 3);
+        // 一条撤销退回替换前
+        e.undo();
+        assert_eq!(e.find_all("rust").len(), 3, "撤销一次应全部回来");
+        e.redo();
+        assert_eq!(e.find_all("rust").len(), 0);
+    }
+
+    #[test]
+    fn replace_all_keeps_lengths_and_styles_consistent() {
+        // 替换串长短都不同：runs 必须和 text 等长，否则排版会越界 panic
+        let mut e = Editor::from_markdown("加粗 加粗\n\n第三个 加粗 结尾\n");
+        let n = e.replace_all("加粗", "AAA");
+        assert_eq!(n, 3);
+        for b in &e.doc.blocks {
+            assert_eq!(
+                b.runs.iter().map(|r| r.len).sum::<usize>(),
+                b.text.len(),
+                "runs 与文本长度必须一致"
+            );
+        }
+        e.ensure_laid_out(0);
+        assert_eq!(e.markdown(), "AAA AAA\n\n第三个 AAA 结尾\n");
+        // 空串 = 删除命中
+        let n = e.replace_all("AAA", "");
+        assert_eq!(n, 3);
+        assert_eq!(e.markdown(), " \n\n第三个  结尾\n");
+    }
+
+    #[test]
+    fn replace_range_edits_one_hit() {
+        let mut e = Editor::from_markdown("one two one\n");
+        let hits = e.find_all("one");
+        assert_eq!(hits.len(), 2);
+        let (b, s, t) = hits[0];
+        assert!(e.replace_range(b, s, t, "1"));
+        assert_eq!(e.doc.blocks[0].text, "1 two one");
+        assert_eq!(e.caret.byte, 1, "光标停在新文本之后");
+        e.undo();
+        assert_eq!(e.doc.blocks[0].text, "one two one");
     }
 
     #[test]
