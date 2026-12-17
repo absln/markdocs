@@ -1,7 +1,7 @@
 # MarkDocs 并行开发 · 协作同步卡
 
 > 用途：多人同时改 `D:\dev\MarkDocs` 时避免互相踩踏。**每个新进场的同事先读这一页**。
-> 最后更新：2026-12-17
+> 最后更新：2026-12-18
 
 ## 1. 现在有几个人在动这个仓库
 
@@ -64,18 +64,19 @@ pub enum Target { Html, Docx, Epub, Print, Site }
 - 跑 `cargo build` 前先 `Get-Process markdocs-app | Stop-Process -Force`，否则 exe 被占用报 `os error 5`。
 - 每人的 `target/` 独立（worktree 内自带），别共享 `CARGO_TARGET_DIR`，会互相锁。
 - 调试钩子统一 `MARKDOCS_*` 环境变量，新增钩子要写进 README。
+- 两个 worktree 同时开着 app 调试时，给其中一个设 `MARKDOCS_INSTANCE_PORT=<别的端口>`：单实例回环端口是全局的，不隔离的话后启动的实例会把文件转给先跑的实例然后自己退出（`shot.ps1` 已优先抓本目录进程）。
 
 ## 6. 当前基线
 
-- `master` = `5c0da57`（合并 `p7/b-index`），历史：`4b78c0c` 状态板 → `ae01c1a`（C 线导出 core）→ `e9c9ae0`（B 线 Ctrl+P + 图片兜底）→ `70da642`（A 线查找替换）。
-- 测试：core / app 全绿（C 线导出 43 项 + A 线替换 3 项已计入）。
+- `master` = `126db64`（C/D 线：导出接入 app + D 线 UI 全部）。历史：`e4af6c5`（B 线 wiki 结构化链接）→ `d798afc`（A 线避尾）→ `a67121b` 状态板 → `e9c9ae0` → `ae01c1a`/`4b78c0c`。
+- 测试：core 214 + app 29 全绿（`cargo test --workspace`，2026-12-18）。
 - 索引实测（`cargo run --example indexbench`，1000 篇 / 4.9 MB）：建索引 271 ms、查询 3.3 ms → **决定不落盘**，首次 `Ctrl+P` 建一次。
 - A 线剩余：中文行尾禁则、中西文自动间距。
 - B 线剩余：`[[wiki]]` 渲染与断链提示（索引侧 `resolve_wiki` 已就绪）。
 
 ## 7. 任务状态板（开工前先看这里；认领 / 进行中 / 完成都改这一节）
 
-> 最后更新：2026-12-18 00:06（C/D 线会话）。**看到某项已标「进行中」或「已完成」就不要再开工，先沟通。**
+> 最后更新：2026-12-18 00:40（C/D 线会话，C/D 已全部提交 `126db64`）。**看到某项已标「进行中」或「已完成」就不要再开工，先沟通。**
 
 | 线 | 任务 | 状态 | 落点 | 备注 |
 | --- | --- | --- | --- | --- |
@@ -86,11 +87,12 @@ pub enum Target { Html, Docx, Epub, Print, Site }
 | C | 打印友好 HTML（供系统打印成 PDF） | **已完成** `ae01c1a` | `export/print.rs` | 单页、图片内嵌 data URI |
 | C | 导出前只读检查（断链/缺图/同名/空章） | **已完成** `ae01c1a` | `export/check.rs` | 只列清单，不自动修 |
 | C | 导出产物真实文件校验（示例书试导 docx/epub/site） | **已完成** `ae01c1a` | `examples/export_demo.rs` | 外部 zip/XML：EPUB mimetype Stored 首条、全 XML 良构、docx 解包/嵌入图、站点相对链接 |
-| C | 导出入口接入 app（Book 组装 + 写盘 + 导出面板/动作） | **进行中**（C/D 线会话占 `main.rs`） | 新建 `app/book_export.rs` + 改 `main.rs` | Book 组装 + 导出面板（Ctrl+Shift+B）+ `MARKDOCS_EXPORT_BOOK` 调试钩子 |
-| D | `main.rs` 剩余拆分（tab/render/doc_element/runs/text_input/file 等） | 未开始 | `app/*.rs` | **等 B 线合入 palette 改动后再动 `main.rs`** |
-| D | 菜单栏四组下拉 | 未开始 | `app/menu.rs` | 依赖上一条拆分 |
-| D | 状态栏升级（本篇字数 / 项目字数 / 保存状态） | 未开始 | `app/status.rs` | 数据侧 `word_count()` 已有 |
-| D | 标签栏按项目恢复 | 未开始 | `app/tab.rs` + `persist.rs` | 复用现有 session |
-| D | 项目文件树 `nav.rs` | 未开始 | `app/nav.rs` | 与 B 线共用文件（数据侧 B / 渲染 D），等 B 线落位 |
+| C | 导出入口接入 app（Book 组装 + 写盘 + 导出面板/动作） | **已完成** `126db64` | 新建 `app/book_export.rs` + 改 `main.rs` | Book 组装 + 导出面板（Ctrl+Shift+B）+ 菜单六项导出 + `MARKDOCS_EXPORT_BOOK` 钩子；导出不改写源 .md |
+| D | `main.rs` 剩余拆分（tab/render/doc_element/runs/text_input/file 等） | **已完成**（本轮范围）`126db64` | `app/tab.rs`、`app/menu.rs`、`app/status.rs`、`app/nav.rs`、`app/book_export.rs` | 已拆出 Doc/标签/拖拽/恢复计划、菜单数据、状态栏文案、项目文件树、导出接入；`render`/`DocElement` 绘制仍在 `main.rs` |
+| D | 菜单栏四组下拉 | **已完成** `126db64` | `app/menu.rs` + `main.rs` 渲染/`run_menu` | 文件/编辑/视图/导出；视图→项目导航 Ctrl+Shift+N、导出→导出面板 Ctrl+Shift+B |
+| D | 状态栏升级（本篇字数 / 项目字数 / 保存状态） | **已完成** `126db64` | `app/status.rs` + `main.rs` | 右侧 `本篇 N 字 · 项目 M 字 · 已保存/● 未保存` + 反馈；左侧单行提示带截断 |
+| D | 标签栏按项目恢复 | **已完成** `126db64` | `app/tab.rs` + `persist.rs` | 项目会话 `%APPDATA%\MarkDocs\projects\<hash>.txt`（`MARKDOCS_SESSION_DIR` 可改目录）；启动按项目补开标签 |
+| D | 项目文件树 `nav.rs` | **已完成** `126db64` | `app/nav.rs` + `main.rs` | `project.md` 根递归扫 `.md`（目录优先、跳过隐藏/target/node_modules），点击打开；顶栏右侧项目名可开关 |
+| D | 浮层/菜单细节与调试钩子 | **已完成** `126db64` | `main.rs`、`shot.ps1`、`persist.rs` | 面板局部行高压紧适配小窗口；关于面板双列；单实例端口支持 `MARKDOCS_INSTANCE_PORT`；截图见 `markdocs-{project-ui,menu-export,export-panel,about,view-menu}.png` |
 
-**当前占用**：**C 线（C/D 线会话）现在占 `main.rs`** —— 正在接成书导出入口（`app/book_export.rs` + `main.rs` 导出面板/动作/写盘/调试钩子）。**B 线 `[[wiki]]` 渲染与 D 线拆分请等 C 线提交（届时在本节更新）后再动 `main.rs`**；要提前动先在这行留一句。
+**当前占用**：**无人占用 `main.rs`**。C/D 线已全部提交（`126db64`，含一并带入的 B 线 wiki 渲染未提交改动：`palette.rs` `wiki_target`、`theme.rs` `wiki_link`、`main.rs` wiki 链接渲染）。B 线可合入；后续如需再动 `main.rs` 先在本节留一句。
