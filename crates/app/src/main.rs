@@ -697,6 +697,13 @@ impl LineRef {
     }
 }
 
+/// 查询串里的表格：网格 + 二维几何，绘制时按行列摆
+#[derive(Clone)]
+struct TableRef {
+    grid: markdocs_core::model::Table,
+    geo: markdocs_core::layout::TableLayout,
+}
+
 struct BlockRef {
     idx: usize,
     top: f32,
@@ -709,6 +716,8 @@ struct BlockRef {
     /// 光标块要显示的语法标记（源字节位置 → 标记文本），其他块为空
     ghost: Vec<(usize, String)>,
     lh: f32,
+    /// 表格块的网格与几何（其他块为 None）
+    table: Option<TableRef>,
 }
 
 struct CaretBox {
@@ -736,6 +745,8 @@ struct PrepaintState {
     hits: Vec<PaintQuad>,
     /// 任务列表的勾选框（窗口坐标）
     checks: Vec<PaintQuad>,
+    /// 表格单元格：(行顶, 左沿, 已 shape 的文本, 行高)
+    cells: Vec<(Pixels, Pixels, ShapedLine, f32)>,
     /// 勾选框内对勾的位置与字形
     check_marks: Vec<(Point<Pixels>, ShapedLine)>,
     caret_bounds: Option<Bounds<Pixels>>,
@@ -892,6 +903,10 @@ impl Element for DocElement {
                     lines,
                     ghost,
                     lh,
+                    table: match (block.table.clone(), layout.table.clone()) {
+                        (Some(grid), Some(geo)) => Some(TableRef { grid, geo }),
+                        _ => None,
+                    },
                 });
             }
             let caret = CaretBox {
@@ -939,6 +954,7 @@ impl Element for DocElement {
         let mut check_quads: Vec<PaintQuad> = Vec::new();
         let mut check_marks: Vec<(Point<Pixels>, ShapedLine)> = Vec::new();
         let mut task_boxes: Vec<(usize, Bounds<Pixels>)> = Vec::new();
+        let mut cells: Vec<(Pixels, Pixels, ShapedLine, f32)> = Vec::new();
 
         let base_font = font("Microsoft YaHei");
         let code_font = font("Consolas");
@@ -959,6 +975,88 @@ impl Element for DocElement {
                     ),
                     rgb(0xf2f1ee),
                 ));
+            }
+
+            // 表格：二维网格自己画（表头底色 + 网格线 + 每格文本），不参与文本行
+            if let Some(t) = &br.table {
+                let table_w = t.geo.width;
+                let row_h = t.geo.row_h;
+                // 表头底色
+                bgs.push(fill(
+                    Bounds::new(
+                        point(content_x, bounds.top() + px(br.top)),
+                        size(px(table_w), px(row_h)),
+                    ),
+                    rgb(0xf4f3ef),
+                ));
+                // 横线：每行顶部一条，最后补一条底线
+                for r in 0..=t.geo.rows {
+                    let y = bounds.top() + px(br.top + r as f32 * row_h);
+                    let color = if r == 0 || r == t.geo.rows {
+                        rgb(0xd8d5cd)
+                    } else {
+                        rgb(0xebe9e3)
+                    };
+                    bgs.push(fill(
+                        Bounds::new(point(content_x, y), size(px(table_w), px(1.0))),
+                        color,
+                    ));
+                }
+                // 竖线：列与列之间
+                for (c, x) in t.geo.col_x.iter().enumerate().skip(1) {
+                    let _ = c;
+                    bgs.push(fill(
+                        Bounds::new(
+                            point(content_x + px(*x), bounds.top() + px(br.top)),
+                            size(px(1.0), px(row_h * t.geo.rows as f32)),
+                        ),
+                        rgb(0xebe9e3),
+                    ));
+                }
+                for r in 0..t.geo.rows {
+                    for c in 0..t.geo.col_x.len() {
+                        let text = t
+                            .geo
+                            .display
+                            .get(r)
+                            .and_then(|row| row.get(c))
+                            .cloned()
+                            .unwrap_or_default();
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let header = r == 0;
+                        let mut f = base_font.clone();
+                        f.weight = if header {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::NORMAL
+                        };
+                        let run = TextRun {
+                            len: text.len(),
+                            font: f,
+                            color: rgb(0x2b2b2b).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let shaped = window.text_system().shape_line(
+                            SharedString::from(text),
+                            font_px,
+                            &[run],
+                            None,
+                        );
+                        let tw = shaped.width().as_f32();
+                        let x = t.geo.text_x(c, t.grid.align_of(c), tw);
+                        cells.push((
+                            bounds.top() + px(br.top + r as f32 * row_h),
+                            content_x + px(x),
+                            shaped,
+                            row_h,
+                        ));
+                    }
+                }
+                continue;
             }
 
             let disp = build_display(br);
@@ -1216,6 +1314,7 @@ impl Element for DocElement {
             selection: selection_quads,
             hits: hit_quads,
             checks: check_quads,
+            cells,
             check_marks,
             caret_bounds,
             images,
@@ -1241,6 +1340,10 @@ impl Element for DocElement {
 
         for q in prepaint.bgs.drain(..) {
             window.paint_quad(q);
+        }
+
+        for (top, left, line, h) in prepaint.cells.drain(..) {
+            let _ = line.paint(point(left, top), px(h), TextAlign::Left, None, window, cx);
         }
 
         for q in prepaint.checks.drain(..) {
@@ -2046,6 +2149,8 @@ fn build_editor(
         let mut b = Block::new(id, kind, inl.text);
         b.runs = inl.runs;
         b.links = inl.links;
+        // 表格网格：漏了这一句，块高留出来了但画不出内容
+        b.table = inl.table;
         b.source = Some(raw);
         // 行内图片：读文件头拿尺寸，排版才能留出正确的高度
         if !inl.images.is_empty() {

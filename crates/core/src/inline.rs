@@ -14,6 +14,20 @@ pub struct Inline {
     pub runs: Vec<Run>,
     pub images: Vec<InlineImage>,
     pub links: Vec<InlineLink>,
+    /// 表格网格（只有 `BlockKind::Table` 会填）
+    pub table: Option<crate::model::Table>,
+}
+
+impl Default for Inline {
+    fn default() -> Self {
+        Inline {
+            text: String::new(),
+            runs: Vec::new(),
+            images: Vec::new(),
+            links: Vec::new(),
+            table: None,
+        }
+    }
 }
 
 fn push_run(runs: &mut Vec<Run>, style: Style, len: usize) {
@@ -148,7 +162,7 @@ pub fn parse(src: &str) -> Inline {
         i += len;
     }
 
-    Inline { text, runs, images, links }
+    Inline { text, runs, images, links, table: None }
 }
 
 /// 把模型的 runs 还原成 Markdown 行内串。
@@ -233,13 +247,55 @@ pub fn block_prefix(kind: BlockKind) -> String {
         },
         BlockKind::ThematicBreak => "---".to_string(),
         BlockKind::Image => "![](".to_string(),
+        // 表格整块由 `serialize_table` 负责，没有单行前缀
+        BlockKind::Table => String::new(),
     }
+}
+
+/// 从网格重新生成表（只有块被编辑过、`source` 已丢时才走到这里）。
+pub fn serialize_table(t: &crate::model::Table) -> String {
+    let cols = t.cols();
+    let mut out = String::new();
+    let row = |cells: &[String]| -> String {
+        let mut s = String::from("|");
+        for i in 0..cols {
+            let c = cells.get(i).map(|x| x.as_str()).unwrap_or("");
+            s.push(' ');
+            s.push_str(c);
+            s.push_str(" |");
+        }
+        s.push('\n');
+        s
+    };
+    out.push_str(&row(&t.header));
+    let mut sep = String::from("|");
+    for i in 0..cols {
+        sep.push_str(match t.align_of(i) {
+            crate::model::Align::Left => " --- |",
+            crate::model::Align::Center => " :--: |",
+            crate::model::Align::Right => " ---: |",
+        });
+    }
+    sep.push('\n');
+    out.push_str(&sep);
+    for r in &t.rows {
+        out.push_str(&row(r));
+    }
+    out.pop();
+    out
 }
 
 /// 整块序列化（含前缀）。
 pub fn serialize_block(block: &Block) -> String {
     if let Some(src) = &block.source {
         return src.clone();
+    }
+    if block.kind == BlockKind::Table {
+        return block
+            .table
+            .as_ref()
+            .map(serialize_table)
+            .unwrap_or_else(|| "|  |\n| --- |".to_string());
     }
     if block.kind == BlockKind::ThematicBreak {
         return "---".to_string();
@@ -284,7 +340,7 @@ pub fn serialize_document(doc: &crate::model::Document) -> String {
 /// 所以排版/命中测试只需在插入这些字符后的坐标系里算一次。
 pub fn ghost_markers(block: &Block) -> Vec<(usize, String)> {
     let mut out = Vec::new();
-    if matches!(block.kind, BlockKind::CodeFence(_) | BlockKind::Image) {
+    if matches!(block.kind, BlockKind::CodeFence(_) | BlockKind::Image | BlockKind::Table) {
         return out;
     }
     let mut acc = 0usize;
@@ -337,8 +393,9 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
     let mut fence_buf = String::new();
     let mut fence_raw = String::new();
 
-    for raw_line in src.lines() {
-        let line = raw_line.trim_end_matches('\r');
+    // 用 peekable 而不是 `for`：表格判定要看下一行是不是分隔行（`| --- | --- |`）
+    let mut lines = src.lines().map(|l| l.trim_end_matches('\r')).peekable();
+    while let Some(line) = lines.next() {
         if let Some(lang) = in_fence {
             if line.trim_start().starts_with("```") {
                 let inline = Inline {
@@ -353,6 +410,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     },
                     images: vec![],
                     links: vec![],
+                    table: None,
                 };
                 out.push((BlockKind::CodeFence(lang), inline, fence_raw.clone()));
                 fence_buf.clear();
@@ -380,14 +438,14 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
         }
 
         if line.trim().is_empty() {
-            out.push((BlockKind::Paragraph, Inline { text: String::new(), runs: vec![], images: vec![] , links: Vec::new() }, String::new()));
+            out.push((BlockKind::Paragraph, Inline { text: String::new(), runs: vec![], images: vec![] , links: Vec::new(), table: None }, String::new()));
             continue;
         }
 
         if line.trim() == "---" || line.trim() == "***" {
             out.push((
                 BlockKind::ThematicBreak,
-                Inline { text: String::new(), runs: vec![], images: vec![], links: Vec::new() },
+                Inline { text: String::new(), runs: vec![], images: vec![], links: Vec::new(), table: None },
                 line.to_string(),
             ));
             continue;
@@ -397,8 +455,25 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
         if let Some(url) = parse_image_line(line.trim()) {
             out.push((
                 BlockKind::Image,
-                Inline { text: url.to_string(), runs: vec![], images: vec![], links: Vec::new() },
+                Inline { text: url.to_string(), runs: vec![], images: vec![], links: Vec::new(), table: None },
                 line.to_string(),
+            ));
+            continue;
+        }
+
+        // 表格：当前行含 `|`，且下一行是 `| --- |` 这种分隔行
+        if looks_like_table(line, lines.peek().map(|s| *s)) {
+            let (table, raw) = consume_table(line, &mut lines);
+            out.push((
+                BlockKind::Table,
+                Inline {
+                    text: String::new(),
+                    runs: vec![],
+                    images: vec![],
+                    links: Vec::new(),
+                    table: Some(table),
+                },
+                raw,
             ));
             continue;
         }
@@ -424,12 +499,88 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                 },
                 images: vec![],
                 links: vec![],
+                table: None,
             },
             fence_raw,
         ));
     }
 
     out
+}
+
+/// 把一行表格拆成单元格：去掉首尾竖线，再按 `|` 切。
+fn split_row(line: &str) -> Vec<String> {
+    let t = line.trim();
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let t = t.strip_suffix('|').unwrap_or(t);
+    t.split('|').map(|c| c.trim().to_string()).collect()
+}
+
+/// 分隔行：每个单元格是 `---` / `:--` / `--:` / `:-:` 这种。
+fn is_separator_row(line: &str) -> bool {
+    if !line.contains('-') {
+        return false;
+    }
+    let cells = split_row(line);
+    !cells.is_empty()
+        && cells.iter().all(|c| {
+            let c = c.trim_start_matches(':').trim_end_matches(':').trim();
+            !c.is_empty() && c.chars().all(|ch| ch == '-')
+        })
+}
+
+fn looks_like_table(line: &str, next: Option<&str>) -> bool {
+    line.contains('|') && next.map(is_separator_row).unwrap_or(false)
+}
+
+fn align_of_cell(cell: &str) -> crate::model::Align {
+    let c = cell.trim();
+    match (c.starts_with(':'), c.ends_with(':')) {
+        (true, true) => crate::model::Align::Center,
+        (false, true) => crate::model::Align::Right,
+        _ => crate::model::Align::Left,
+    }
+}
+
+/// 吃掉整张表（表头 + 分隔行 + 数据行），返回网格与原始源码。
+///
+/// 原始源码带上结尾换行，和代码块一致；未编辑时 `serialize_block` 直接原样写回，
+/// 所以用户怎么写（对齐用的空格、有没有首尾竖线）都会保留。
+fn consume_table<'a, I>(header: &str, lines: &mut std::iter::Peekable<I>) -> (crate::model::Table, String)
+where
+    I: Iterator<Item = &'a str>,
+{
+    let mut raw = String::new();
+    raw.push_str(header);
+    raw.push('\n');
+
+    let header_cells = split_row(header);
+    let sep = lines.next().unwrap_or("");
+    raw.push_str(sep);
+    raw.push('\n');
+    let aligns: Vec<crate::model::Align> = split_row(sep).iter().map(|c| align_of_cell(c)).collect();
+
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    while let Some(next) = lines.peek() {
+        let t = next.trim();
+        // 空行、列表、标题这些都不是表格行：表格到此为止
+        if t.is_empty() || !t.contains('|') {
+            break;
+        }
+        raw.push_str(next);
+        raw.push('\n');
+        rows.push(split_row(next));
+        lines.next();
+    }
+
+    (
+        crate::model::Table {
+            aligns,
+            header: header_cells,
+            rows,
+        },
+        raw,
+    )
 }
 
 fn split_prefix(line: &str) -> (BlockKind, &str) {
@@ -692,5 +843,67 @@ mod tests {
             doc.blocks.push(b);
         }
         assert_eq!(serialize_document(&doc), src, "未编辑时必须一字节不差");
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+
+    #[test]
+    fn table_parses_header_align_and_rows() {
+        let src = "| 名称 | 值 | 备注 |\n| --- | :--: | ---: |\n| a | 1 | 长文本 |\n| b | 2 | x |\n";
+        let v = parse_document(src);
+        assert_eq!(v.len(), 1, "整张表是一个块");
+        assert_eq!(v[0].0, BlockKind::Table);
+        let t = v[0].1.table.as_ref().expect("网格要解出来");
+        assert_eq!(t.header, vec!["名称", "值", "备注"]);
+        assert_eq!(t.rows.len(), 2);
+        assert_eq!(t.cell(1, 0), "a");
+        assert_eq!(t.cell(2, 2), "x");
+        assert_eq!(t.align_of(0), crate::model::Align::Left);
+        assert_eq!(t.align_of(1), crate::model::Align::Center);
+        assert_eq!(t.align_of(2), crate::model::Align::Right);
+    }
+
+    #[test]
+    fn table_source_roundtrips_byte_exact() {
+        // 故意写成不对齐的样子：未编辑时必须一字节不差
+        let src = "| a | b |\n|---|---|\n|1|2|\n";
+        let v = parse_document(src);
+        let mut doc = crate::model::Document::default();
+        for (kind, inl, raw) in v {
+            let id = doc.alloc_id();
+            let mut b = crate::model::Block::new(id, kind, inl.text);
+            b.runs = inl.runs;
+            b.table = inl.table;
+            b.source = Some(raw);
+            doc.blocks.push(b);
+        }
+        assert_eq!(serialize_document(&doc), src);
+    }
+
+    #[test]
+    fn pipe_without_separator_stays_a_paragraph() {
+        let v = parse_document("a | b\n下一行");
+        assert_eq!(v[0].0, BlockKind::Paragraph, "没有分隔行就不是表格");
+    }
+
+    #[test]
+    fn table_serializes_from_grid_after_edit() {
+        let t = crate::model::Table {
+            aligns: vec![crate::model::Align::Left, crate::model::Align::Center],
+            header: vec!["a".into(), "b".into()],
+            rows: vec![vec!["1".into(), "2".into()]],
+        };
+        let s = serialize_table(&t);
+        assert!(s.starts_with("| a | b |\n"));
+        assert!(s.contains("| --- | :--: |"));
+        assert!(s.trim_end().ends_with("| 1 | 2 |"));
+        // 重新解析回来内容一致
+        let back = parse_document(&(s + "\n"));
+        let t2 = back[0].1.table.as_ref().unwrap();
+        assert_eq!(t2.header, t.header);
+        assert_eq!(t2.rows, t.rows);
     }
 }

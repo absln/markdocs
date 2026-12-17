@@ -118,6 +118,59 @@ pub enum BlockKind {
     /// 独占一行的图片。`text` 存 URL，原始 `![alt](url)` 留在 `source` 里。
     /// 图片是**块级对象**：排版时按版心缩放、高度计入块高，不参与文本偏移。
     Image,
+    /// GFM 表格：`text` 为空，网格数据挂在 `Block.table` 上。
+    /// 表格是**块级对象**，第一版只读：光标不进单元格，编辑一律拒收。
+    Table,
+}
+
+/// 单元格水平对齐，来自分隔行里的冒号（`:---` / `:--:` / `---:`）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// 表格网格：表头 + 若干行，单元格存纯文本。
+///
+/// 第一版刻意不做单元格内的行内样式（`**粗体**` 会照原样显示）——
+/// 单元格要参与偏移量计算就得再写一套二维的「单元格内字节 → 屏幕 x」映射，
+/// 那是编辑阶段的事，先把「解析 → 原样写回 → 渲染」这条链打通。
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Table {
+    pub aligns: Vec<Align>,
+    pub header: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+impl Table {
+    /// 总列数：表头、分隔行、数据行取最大值，短行补空串。
+    pub fn cols(&self) -> usize {
+        let mut n = self.header.len();
+        for r in &self.rows {
+            n = n.max(r.len());
+        }
+        n.max(self.aligns.len())
+    }
+
+    pub fn cell(&self, row: usize, col: usize) -> &str {
+        let src = if row == 0 {
+            &self.header
+        } else {
+            &self.rows[row - 1]
+        };
+        src.get(col).map(|s| s.as_str()).unwrap_or("")
+    }
+
+    pub fn align_of(&self, col: usize) -> Align {
+        self.aligns.get(col).copied().unwrap_or(Align::Left)
+    }
+
+    /// 数据行数（不含表头）
+    pub fn body_rows(&self) -> usize {
+        self.rows.len()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -197,6 +250,8 @@ pub struct Block {
     pub images: Vec<InlineImage>,
     /// 行内链接（按 `start` 升序）
     pub links: Vec<InlineLink>,
+    /// 表格网格（仅 `BlockKind::Table` 有值）
+    pub table: Option<Table>,
 }
 
 impl Block {
@@ -220,7 +275,18 @@ impl Block {
             image: None,
             images: Vec::new(),
             links: Vec::new(),
+            table: None,
         }
+    }
+
+    pub fn with_table(mut self, table: Table) -> Self {
+        self.table = Some(table);
+        self
+    }
+
+    /// 这一块能不能接受文本编辑。表格第一版只读（单元格内还没有「字节 → 屏幕」的映射）。
+    pub fn is_editable(&self) -> bool {
+        !matches!(self.kind, BlockKind::Table)
     }
 
     pub fn with_image(mut self, w: f32, h: f32) -> Self {

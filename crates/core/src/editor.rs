@@ -83,6 +83,7 @@ impl Editor {
             b.runs = inl.runs;
             b.images = inl.images;
             b.links = inl.links;
+            b.table = inl.table;
             b.source = Some(raw);
             doc.blocks.push(b);
         }
@@ -171,9 +172,28 @@ impl Editor {
         self.goal_x = None;
     }
 
+    /// 光标是否停在只读块（表格）上。
+    fn table_locked(&self) -> bool {
+        self.doc
+            .blocks
+            .get(self.caret.block)
+            .map(|b| !b.is_editable())
+            .unwrap_or(false)
+    }
+
     /// 在光标处插入文本。样式继承左邻字符（在加粗里打字保持加粗）。
     pub fn insert_text(&mut self, s: &str) {
         if s.is_empty() {
+            return;
+        }
+        // 表格第一版只读：光标落在表格上时一律拒收，避免把网格数据打散
+        if self
+            .doc
+            .blocks
+            .get(self.caret.block)
+            .map(|b| !b.is_editable())
+            .unwrap_or(false)
+        {
             return;
         }
         self.delete_selection();
@@ -217,6 +237,9 @@ impl Editor {
 
     /// 退格：块首则与上一块合并。
     pub fn backspace(&mut self) {
+        if self.table_locked() {
+            return;
+        }
         if self.selection_range().is_some() {
             self.delete_selection();
             return;
@@ -295,6 +318,9 @@ impl Editor {
 
     /// 回车：按光标切分块，新块继承类型（列表/引用会续上）。
     pub fn enter(&mut self) {
+        if self.table_locked() {
+            return;
+        }
         self.delete_selection();
         // 代码块里的回车是「代码换行」，不能把 fence 拆成两个
         if let BlockKind::CodeFence(_) = self.doc.blocks[self.caret.block].kind {
