@@ -15,6 +15,7 @@ pub mod export;
 pub mod highlight;
 pub mod inline;
 pub mod layout;
+pub mod math;
 pub mod model;
 pub mod offsets;
 

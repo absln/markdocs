@@ -203,6 +203,8 @@ pub struct ParaLayout {
     /// 块顶到首行之间的「头部」高度（目前只有代码块有：语言标签 + 折叠按钮那条）。
     /// 绘制和命中测试都从这个值起算，别处再各自推一遍必然漂。
     pub header: f32,
+    /// 行间公式的排版盒子（仅 `BlockKind::Math` 且不在编辑态时有值）
+    pub math: Option<crate::math::MBox>,
 }
 
 /// 表格的二维排版结果：列宽、行高、总行数。
@@ -518,6 +520,7 @@ fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
             display,
         }),
         header: 0.0,
+        math: None,
     }
 }
 
@@ -525,6 +528,17 @@ pub fn layout_block(
     block: &Block,
     metrics: &Metrics,
     ghost: &[(usize, String)],
+) -> ParaLayout {
+    layout_block_ex(block, metrics, ghost, true)
+}
+
+/// 同上，但可以关掉公式渲染：光标落在公式块里时按源码排版（和 Typora 一样），
+/// 否则一个字都改不了——公式画出来就没有字符可点了。
+pub fn layout_block_ex(
+    block: &Block,
+    metrics: &Metrics,
+    ghost: &[(usize, String)],
+    render_math: bool,
 ) -> ParaLayout {
     let scale = Metrics::scale_for(block.kind);
     let lh = metrics.line_height() * scale;
@@ -588,6 +602,23 @@ pub fn layout_block(
         return layout_block_table(block, metrics, lh);
     }
 
+    if block.kind == BlockKind::Math && render_math {
+        // 行间公式：解析 + 排版都在核心做，视图层只负责把字形和横线画出去。
+        // 一个用不上的 LaTeX 子集也不该拖累「打开文档」——解析是线性的、没有依赖。
+        let expr = crate::math::parse(&block.text);
+        let m = crate::math::layout(&expr, metrics, metrics.font_size * 1.15);
+        let pad = metrics.block_gap;
+        return ParaLayout {
+            lines: Vec::new(),
+            height: m.asc + m.desc + pad * 2.0,
+            width: m.w,
+            ghost_width: 0.0,
+            table: None,
+            header: 0.0,
+            math: Some(m),
+        };
+    }
+
     if matches!(block.kind, BlockKind::LinkDef) {
         // 链接定义行：留在文档里才能原样写回，但用户看不见它（和 Typora 一样）
         return ParaLayout {
@@ -597,6 +628,7 @@ pub fn layout_block(
             ghost_width: 0.0,
             table: None,
             header: 0.0,
+        math: None,
         };
     }
 
@@ -618,6 +650,7 @@ pub fn layout_block(
             ghost_width: 0.0,
             table: None,
             header: 0.0,
+        math: None,
         };
     }
 
@@ -638,6 +671,7 @@ pub fn layout_block(
             ghost_width,
             table: None,
             header,
+            math: None,
         };
     }
 
@@ -843,6 +877,7 @@ pub fn layout_block(
         ghost_width,
         table: None,
         header,
+        math: None,
     }
 }
 
@@ -859,6 +894,7 @@ fn layout_block_folded(block: &Block, metrics: &Metrics) -> ParaLayout {
         ghost_width: 0.0,
         table: None,
         header: lh,
+        math: None,
     }
 }
 
@@ -1199,7 +1235,6 @@ mod tests {
             max_width: 200.0,
             ..Metrics::default()
         };
-        let doc = crate::model::Document::default();
         let blocks = vec![
             Block::new(1, BlockKind::Paragraph, "一段文字"),
             Block::new(2, BlockKind::Heading(1), "标题"),

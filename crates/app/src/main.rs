@@ -1429,6 +1429,8 @@ struct BlockRef {
     folded: bool,
     /// 代码块围栏的语言原文（` ```rust ` → `rust`），写回和标签都用它
     fence_info: Option<String>,
+    /// 行间公式的排版盒子（不在编辑态时有值，此时 `lines` 为空）
+    math: Option<markdocs_core::math::MBox>,
     /// 表格块的网格与几何（其他块为 None）
     table: Option<TableRef>,
 }
@@ -1561,10 +1563,13 @@ impl Element for DocElement {
                     }
                 }
                 let layout = if idx == active {
-                    Arc::new(markdocs_core::layout::layout_block(
+                    // 光标在公式块里：按源码排版（`render_math = false`），
+                    // 否则画出来的是公式、没有字可动
+                    Arc::new(markdocs_core::layout::layout_block_ex(
                         &block,
                         v.editor.layout.metrics(),
                         &ghost,
+                        false,
                     ))
                 } else {
                     v.editor
@@ -1638,6 +1643,7 @@ impl Element for DocElement {
                     header: layout.header,
                     folded: matches!(block.kind, BlockKind::CodeFence(_)) && layout.lines.is_empty(),
                     fence_info: block.fence_info.clone(),
+                    math: layout.math.clone(),
                     table: match (block.table.clone(), layout.table.clone()) {
                         (Some(grid), Some(geo)) => Some(TableRef { grid, geo }),
                         _ => None,
@@ -1962,6 +1968,66 @@ impl Element for DocElement {
                         ),
                         rgb(th().selection),
                     ));
+                }
+                continue;
+            }
+
+            // 行间公式：核心已经把每个字形的位置算好了，这里只负责搬上去。
+            // 分数线/根号横线是「没有字形」的绘制项，直接铺矩形。
+            if let Some(m) = &br.math {
+                let pad = layout_metrics.block_gap;
+                let base_y = br.top + pad + m.asc;
+                // 公式不缩进也不换行，居中摆放（和 Typora 一致）
+                let avail = (col_right - content_x).as_f32();
+                let off_x = ((avail - m.w) * 0.5).max(0.0);
+                for it in &m.items {
+                    match &it.glyph {
+                        None => bgs.push(fill(
+                            Bounds::new(
+                                point(
+                                    content_x + px(off_x + it.x),
+                                    bounds.top() + px(base_y + it.y),
+                                ),
+                                size(px(it.w.max(1.0)), px(it.h.max(1.0))),
+                            ),
+                            rgb(th().text),
+                        )),
+                        Some(g) => {
+                            let mut f = base_font.clone();
+                            f.style = if g.italic {
+                                FontStyle::Italic
+                            } else {
+                                FontStyle::Normal
+                            };
+                            let run = TextRun {
+                                len: g.text.len(),
+                                font: f.clone(),
+                                color: rgb(th().text).into(),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            let shaped = window.text_system().shape_line(
+                                SharedString::from(g.text.clone()),
+                                px(g.size),
+                                &[run],
+                                None,
+                            );
+                            // 字形按基线摆：核心给的是「上沿 + 上沿到基线的距离」，
+                            // 而 paint 的基线 = 原点 + (行高 - asc - desc)/2 + asc，
+                            // 所以行高取字体真实 asc+desc、原点 = 上沿 + (asc核心 - asc字体)
+                            let ts = window.text_system();
+                            let fid = ts.resolve_font(&f);
+                            let fa = ts.ascent(fid, px(g.size)).as_f32();
+                            let fd = ts.descent(fid, px(g.size)).as_f32();
+                            cells.push((
+                                bounds.top() + px(base_y + it.y + it.asc - fa),
+                                content_x + px(off_x + it.x),
+                                shaped,
+                                fa + fd,
+                            ));
+                        }
+                    }
                 }
                 continue;
             }
@@ -3928,6 +3994,7 @@ mod tests {
             header: 0.0,
             folded: false,
             fence_info: None,
+            math: None,
             table: None,
         };
         let disp = build_display(&br);

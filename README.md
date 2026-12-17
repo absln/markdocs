@@ -16,6 +16,8 @@ crates/core/          零依赖核心库（可单测、可基准）
   layout.rs           断行 + 段落高度缓存（Fenwick 前缀树）
   offsets.rs          UTF-8 ↔ UTF-16 ↔ 字素簇
   editor.rs           光标、选区、输入、撤销、IME 组合
+  math.rs             行间公式：LaTeX 子集解析 + TeX 盒子模型排版
+  export.rs           导出 HTML（直接翻模型，不重新解析 md）
 crates/app/           GPUI 视图层（Element + EntityInputHandler）
 vendor/               gpui 0.3.0 / gpui-macros 0.3.0 的本地补丁
 demo.md               功能演示：块级图片与加粗对照
@@ -25,6 +27,7 @@ demo-heading.md      功能演示：标题折行不缩进 vs 正文续行缩进
 demo-footnotes.md    功能演示：脚注上标 + 文末定义区
 demo-code-indent.md  功能演示：四空格缩进代码块
 demo-code-fold.md    功能演示：代码块语言标签条与折叠
+demo-math.md         功能演示：行间公式（分式、根号、上下标、求和号）
 demo-icon.png         72×24 的小图标，专为演示"和文字同一行"准备
 shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知）
 ```
@@ -55,6 +58,7 @@ shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知
 | `Ctrl+N` / `Ctrl+W` | 新建标签 / 关掉当前标签（脏标签会被拦下） |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 循环切换标签 |
 | 拖文件进窗口 | 打开那个 .md |
+| 光标点进公式块 | 退回显示 LaTeX 源码，移开变回公式 |
 
 ## 运行
 
@@ -70,15 +74,17 @@ cargo run -p markdocs-app -- .\demo-table.md  # 表格：表头、网格线、�
 cargo run -p markdocs-app -- .\demo-links-ref.md  # 引用式链接、裸地址、隐藏的定义行
 cargo run -p markdocs-app -- .\demo-footnotes.md  # 脚注：上标、文末定义区、Ctrl+点击跳转
 cargo run -p markdocs-app -- .\demo-code-indent.md # 四空格缩进代码块
+cargo run -p markdocs-app -- .\demo-math.md       # 行间公式：分式、根号、求和号
 $env:MARKDOCS_OUTLINE=1; cargo run -p markdocs-app -- .\README.md  # 左侧大纲侧栏
 cargo run -p markdocs-app                        # 不带文件：有历史记录就弹「最近打开」
 cargo test -p markdocs-core
 cargo run --release --example bench -p markdocs-core
 
-# 三个验证用的小工具
+# 四个验证用的小工具
 cargo run -p markdocs-core --example roundtrip -- README.md   # 改一块再写回，看哪些行变了
 cargo run -p markdocs-core --example lines -- "一段文字" 604    # 看这段在给定宽度下怎么断行
 cargo run -p markdocs-core --example pieces -- demo-inline.md 2 # 看某块每行的片段（文本/图片）和 x 偏移
+cargo run -p markdocs-core --example mathdump                  # 把公式排版的每个字形/横线坐标打出来
 ```
 
 调试光标位置（用来给"图片后面的光标"这类抢不到前台的场景截图取证）：
@@ -208,6 +214,14 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
   上标和链接共用同一套染色与命中：`Ctrl+点击` 上标 → 光标跳到对应定义块并把块顶滚到视口顶（不开浏览器，走 `jump_to_footnote`）。
 - **缩进代码块**：四空格开头的连续行合成一个 `CodeFence(None)` 块——正文剥掉 4 空格、`source` 留原始行，所以渲染是代码块、写回还是缩进写法，一个字节不变。只在「前一块是空行/文档开头」时成立，且首行长得像列表项（`- `、`1. `、`> `）时不当代码块，否则会把列表的嵌套续行吃掉。
   顺带修掉一个老 bug：围栏代码块的 `source` 里少了收尾的三个反引号，存一次文件就等于把代码块「打开」，后面的内容会被当成代码——现在解析时就补记上，`fenced_code_block_keeps_its_closing_fence_on_write_back` 盯着。
+- **行间公式 `$$…$$`**：不引 LaTeX、不引 MathJax、不引 SVG，自己在 `crates/core/src/math.rs` 里做——先是手写解析器把源码变成 `MExpr` 语法树（`Row` / `Sym` / `Frac` / `Sqrt` / `Script` / `Big` / `Text` / `Space`），再做 TeX 那套盒子模型（`MBox { w, asc, desc, items }`，`cat` 拼接、`shift` 平移），最后输出一串绘制项：
+  - 字形项 `MItem.glyph: Some(Glyph { text, size, italic })`，带自己的 x、y、字号；
+  - 规则线 `glyph: None`（分数线、根号横线），就是一个待填的矩形。
+
+  视图层只做搬运：字形 `shape_line` 后画到 `base_y + y`，规则线直接铺 `quad`。**基线对齐靠的是 `MItem.asc`**——核心算的 ascent 是「视觉墨迹」的估计，字体真实的 ascent 往往不同，所以绘制原点要按 `上沿 + (核心 asc − 字体 asc)` 修正，否则根号和求和号会整体偏上。
+  支持的子集：`\frac`、`\sqrt[n]{}`、`\sum`/`\prod`/`\int`/`\oint`/`\lim` 的上下限（大运算符按 1.35 倍画、上下限居中摆正上下方）、上下标（0.66 倍）、希腊字母与常用关系符/运算符、`\sin` 等函数名正体、`\text{}`、`\,` `\;` `\!` `\quad` `\qquad` 间距、`\left`/`\right`。关系符与二元运算符两侧自动留气口。
+  认不出的命令**按字面画出来**，不吞字——写错一个 `\foo` 你会在屏幕上看见 `\foo`，而不是一片空白。
+  光标进公式块就退回显示 LaTeX 源码（和其他块「光标处语法显形」一致），移开又变回公式；模型里 `text` 只存剥掉 `$$` 的源码，没编辑过的块写回一字节不差。
 
 ## 已知缺口
 
@@ -221,6 +235,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 任务列表的点击只在本机验证到「几何命中 + 状态翻转 + 渲染」这三段：合成鼠标事件在这台机器上打不到 GPUI 窗口（`SetCursorPos` 与 `GetWindowRect` 的坐标虚拟化不一致），所以鼠标那段靠 `MARKDOCS_TOGGLE` 钩子截图、命中逻辑靠 `task_box_at` 单测覆盖。
 - 图片只支持本地文件（相对路径按文档所在目录解析），网络图、GIF 动画、SVG 都不处理；不能拖拽缩放，alt 不会保存（编辑后再序列化会变成 `![](url)`）。行内图片的行高规则是固定阈值（1.6 倍行高），不做 baseline 的精确对齐——图片底边贴行底，而不是严格的字母基线。
 - 代码块着色是词法级：多行字符串、宏、泛型嵌套这类上下文相关的东西不保证正确。
+- 公式只认上面列的 LaTeX 子集：不支持行内 `$…$`（会被当普通文本）、`\begin{aligned}` 之类的环境、`\hat{}`/`\bar{}`/`\vec{}` 重音，`\left(`/`\right)` 也不会自动长高（只当普通括号）；导出 HTML 时公式写成 `<div class="math">\[…\]</div>`，需要在页面里自己挂 MathJax/KaTeX 才会渲染。
 - `Ctrl+S` 的物理按键路径没在本机做过自动化验证（Windows 前台锁定，脚本抢不到焦点），但按键映射与"序列化 → 写盘"这条链路已由 `examples/roundtrip` 覆盖。
 
 ## GPUI 0.3.0 在本机编译的补丁

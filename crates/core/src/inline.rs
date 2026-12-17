@@ -384,8 +384,10 @@ pub fn block_prefix(kind: BlockKind) -> String {
         },
         BlockKind::ThematicBreak => "---".to_string(),
         BlockKind::Image => "![](".to_string(),
-        // 表格整块由 `serialize_table` 负责，没有单行前缀
+        // 只由 `serialize_table` 负责，没有单行前缀
         BlockKind::Table => String::new(),
+        // 公式块由 `$$` 包起来，前缀由 `serialize_block` 单独处理
+        BlockKind::Math => String::new(),
         // 定义行的原文本身就是整行
         BlockKind::LinkDef => String::new(),
         BlockKind::FootnoteDef => String::new(),
@@ -429,6 +431,15 @@ pub fn serialize_table(t: &crate::model::Table) -> String {
 pub fn serialize_block(block: &Block) -> String {
     if let Some(src) = &block.source {
         return src.clone();
+    }
+    if block.kind == BlockKind::Math {
+        // 编辑过的公式块：重新包上 `$$`
+        let body = block.text.trim_end_matches('\n');
+        return if body.is_empty() {
+            "$$\n$$".to_string()
+        } else {
+            format!("$$\n{body}\n$$")
+        };
     }
     if let BlockKind::CodeFence(_) = block.kind {
         // 编辑过的代码块：按模型重新长成围栏块。语言优先用 `fence_info`
@@ -565,7 +576,7 @@ pub fn serialize_document(doc: &crate::model::Document) -> String {
     let blank = |b: &Block| {
         // 定义行不占视觉空间，写回时也不该在它两侧补空行——否则每读一次写一次
         // 就会往文件里插一堆空行
-        matches!(b.kind, BlockKind::LinkDef | BlockKind::FootnoteDef) || (b.text.is_empty() && !matches!(b.kind, BlockKind::CodeFence(_)))
+        matches!(b.kind, BlockKind::LinkDef | BlockKind::FootnoteDef) || (b.text.is_empty() && !matches!(b.kind, BlockKind::CodeFence(_) | BlockKind::Math))
     };
     for (i, b) in doc.blocks.iter().enumerate() {
         if i > 0 {
@@ -595,7 +606,11 @@ pub fn ghost_markers(block: &Block) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     if matches!(
         block.kind,
-        BlockKind::CodeFence(_) | BlockKind::Image | BlockKind::Table | BlockKind::LinkDef
+        BlockKind::CodeFence(_)
+            | BlockKind::Image
+            | BlockKind::Table
+            | BlockKind::LinkDef
+            | BlockKind::Math
     ) {
         return out;
     }
@@ -701,6 +716,77 @@ footnotes: Vec::new(),
 
         if line.trim().is_empty() {
             out.push((BlockKind::Paragraph, Inline { text: String::new(), runs: vec![], images: vec![] , links: Vec::new(), footnotes: Vec::new(), table: None }, String::new()));
+            continue;
+        }
+
+        // 行间公式 `$$...$$`：单行 `$$x$$` 与多行块都认。
+        // 源码原样留在 `source` 里，写回时才不会把用户的换行改掉
+        if let Some(rest) = line.trim_start().strip_prefix("$$") {
+            let mut latex = String::new();
+            let mut raw = String::new();
+            let single = rest.strip_suffix("$$");
+            match single {
+                Some(inner) => {
+                    latex.push_str(inner.trim());
+                    raw.push_str(line);
+                }
+                None => {
+                    // 第一行的剩余部分也算公式（`$$x + y` 这种写法）
+                    let head = rest.trim_end();
+                    if !head.is_empty() {
+                        latex.push_str(head);
+                        latex.push('\n');
+                    }
+                    raw.push_str(line);
+                    raw.push('\n');
+                    let mut closed = false;
+                    while let Some(l) = lines.next() {
+                        let t = l.trim();
+                        if let Some(body) = t.strip_suffix("$$") {
+                            if !body.trim().is_empty() {
+                                latex.push_str(body.trim());
+                                latex.push('\n');
+                            }
+                            raw.push_str(l);
+                            closed = true;
+                            break;
+                        }
+                        latex.push_str(l);
+                        latex.push('\n');
+                        raw.push_str(l);
+                        raw.push('\n');
+                    }
+                    if !closed {
+                        // 没有收尾 `$$` 就一路读到文末：当成公式块，别把后面的内容吃了
+                    }
+                }
+            }
+            while latex.ends_with('\n') {
+                latex.pop();
+            }
+            while raw.ends_with('\n') {
+                raw.pop();
+            }
+            let len = latex.len();
+            out.push((
+                BlockKind::Math,
+                Inline {
+                    text: latex,
+                    runs: if len == 0 {
+                        vec![]
+                    } else {
+                        vec![Run {
+                            len,
+                            style: Style::PLAIN,
+                        }]
+                    },
+                    images: vec![],
+                    links: vec![],
+                    footnotes: Vec::new(),
+                    table: None,
+                },
+                raw,
+            ));
             continue;
         }
 
@@ -1511,6 +1597,44 @@ mod table_tests {
             doc.blocks.push(b);
         }
         assert_eq!(serialize_document(&doc), src);
+    }
+
+    #[test]
+    fn math_block_parses_and_roundtrips() {
+        let src = "下面这个恒等式\n\n$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$\n\n说完。\n";
+        let v = parse_document(src);
+        let math = v
+            .iter()
+            .find(|(k, _, _)| *k == BlockKind::Math)
+            .expect("应当解析出公式块");
+        assert_eq!(math.1.text, "\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}");
+        // 一字节不差写回（`source` 保留原样，换行也不会被改）
+        let mut doc = crate::model::Document::default();
+        for (kind, inl, raw) in v {
+            let id = doc.alloc_id();
+            let mut b = crate::model::Block::new(id, kind, inl.text);
+            b.runs = inl.runs;
+            b.source = Some(raw);
+            doc.blocks.push(b);
+        }
+        assert_eq!(serialize_document(&doc), src);
+    }
+
+    #[test]
+    fn single_line_math_becomes_block() {
+        let v = parse_document("$$x^2 + y^2$$\n");
+        assert_eq!(v[0].0, BlockKind::Math);
+        assert_eq!(v[0].1.text, "x^2 + y^2");
+    }
+
+    #[test]
+    fn edited_math_block_regenerates_its_dollar_fences() {
+        // 编辑过的块 `source` 没了，必须自己长回 `$$`
+        let mut doc = crate::model::Document::default();
+        let id = doc.alloc_id();
+        doc.blocks
+            .push(crate::model::Block::new(id, BlockKind::Math, "a+b"));
+        assert_eq!(serialize_document(&doc), "$$\na+b\n$$\n");
     }
 
     #[test]

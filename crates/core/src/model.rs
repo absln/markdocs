@@ -114,6 +114,10 @@ pub enum BlockKind {
     Ordered(u64),
     Quote,
     CodeFence(Option<Lang>),
+    /// 独占一块的行间公式 `$$...$$`：`text` 里是 LaTeX 源码（剥掉 `$$`）。
+    /// 排版层把它解析成表达式树自己画（见 [`crate::math`]），
+    /// 光标进去时退回显示源码——和 Typora 一样。
+    Math,
     ThematicBreak,
     /// 独占一行的图片。`text` 存 URL，原始 `![alt](url)` 留在 `source` 里。
     /// 图片是**块级对象**：排版时按版心缩放、高度计入块高，不参与文本偏移。

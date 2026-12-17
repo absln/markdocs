@@ -37,7 +37,7 @@ pub fn body_html(doc: &Document) -> String {
     let mut out = String::new();
     // 列表要合并相邻块：连续的 `- ` 归一个 <ul>，连续的 `1.` 归一个 <ol>
     let mut list: Option<&'static str> = None;
-    let mut close = |out: &mut String, list: &mut Option<&'static str>| {
+    let close = |out: &mut String, list: &mut Option<&'static str>| {
         if let Some(tag) = list.take() {
             out.push_str("</");
             out.push_str(tag);
@@ -133,6 +133,12 @@ fn block_html(b: &Block, kind: &BlockKind) -> String {
                 inline_html(b)
             )
         }
+        // 行间公式：导出保留 `$$...$$` 原文，并放进 `.math` 里留给 MathJax/KaTeX
+        // 这类前端脚本接手——生成图片会把公式变成位图，字号一改就糊，不值得
+        BlockKind::Math => format!(
+            "<div class=\"math\">\\[{} \\]</div>\n",
+            escape(&b.text)
+        ),
         // 定义行本身不该出现在成品里：它只是别处的引用目标
         BlockKind::LinkDef => String::new(),
         // 列表三种已经在上面合并处理
@@ -258,7 +264,7 @@ fn segments(b: &Block) -> Vec<Seg> {
 
     let mut segs = Vec::new();
     let mut pos = 0usize;
-    let mut push_text = |from: usize, to: usize, segs: &mut Vec<Seg>| {
+    let push_text = |from: usize, to: usize, segs: &mut Vec<Seg>| {
         if to <= from {
             return;
         }

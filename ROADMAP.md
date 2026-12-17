@@ -22,6 +22,7 @@
 | 导出 HTML | `core/export.rs` | 12 项单测 + `markdocs-export.html`、`markdocs-export-browser.png` |
 | 字号可调 + 主题/字号持久化 | `core/layout.rs`、`app/main.rs` | 单测（缓存重建 + ui.txt 往返）+ `markdocs-font.png` |
 | 代码块语言标签条 + 折叠 | `core/model.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 5 项单测 + `markdocs-code-fold.png`、`markdocs-code-lang.png` |
+| 行间公式（自研盒模型） | `core/math.rs`、`core/inline.rs`、`core/layout.rs`、`core/export.rs`、`app/main.rs` | 9 项单测 + `markdocs-math.png`、`markdocs-math-dark.png` |
 
 ## 优先级队列
 
@@ -70,8 +71,10 @@
 
 16. ~~**代码块语言选择与折叠**~~ ✅ 代码块顶上多一条头部条（`ParaLayout.header`，计入块高）：左边语言名、右边折叠角标。点语言名弹 17 种语言的菜单，点头部折叠。语言名单独存 `Block.fence_info`（`Lang` 只有 5 档，`json`/`sql` 会落在 Other，靠它才写回得去）；折叠只改排版不改模型（`LayoutCache.folded` 按 `Block.id`，折叠块 `layout_block_folded` 只返回头部高度），所以折叠/展开零文本改动、不影响写回；`set_caret` 进折叠块自动展开，光标在块里时拒绝折叠。
     未做：超过 N 行自动折叠、折叠集持久化到文件、按语言分组的自定义列表。
-17. **数学公式（4 天）**：`$...$` 与 `$$...$$`，渲染走 `latex` → SVG → `RenderImage`，公式块按图片对象参与排版（复用行内对象那套 `Piece::Image`）。
-18. **Mermaid 图（3–5 天）**：同上，外部进程渲染成图片再贴。
+17. ~~**数学公式**~~ ✅ **没走「`latex` → SVG → 图片」那条路**：引一个 LaTeX 引擎加一个 SVG 光栅化器，为了几十个符号要背上几万行 C/C++，和这个项目「零依赖、能单测」的底色相反。改成自己在 `crates/core/src/math.rs` 里写：手写解析器 → `MExpr` 语法树 → TeX 盒子模型（`MBox`）→ 一串绘制项（字形 + 规则线），视图层只把字形 `shape_line` 上去、把横线铺成矩形。所以公式是**真文字**，跟着主题变色、跟着字号缩放、能选中（进块即显源码），也不需要图片缓存。
+    支持：`\frac`、`\sqrt[n]{}`、`\sum`/`\prod`/`\int`/`\oint`/`\lim` 上下限、上下标、希腊字母、常用关系符与运算符（自动加两侧气口）、`\sin` 等函数名正体、`\text{}`、`\,` `\;` `\!` `\quad` `\qquad`、`\left`/`\right`；认不出的命令按字面画，不吞字。踩到的坑：`arg()` 若用 `atom()` 解析参数，`x_i^2` 里 `i` 会把 `^2` 抢走变成嵌套——拆出 `naked()`（不带后缀）才对；根号的 `√` 字形墨迹顶不到 em 框顶，得按比例下移才和横线接上。
+    未做：行内 `$...$`（现在会被当普通文本）、`\begin{aligned}` 等环境、`\hat{}`/`\bar{}`/`\vec{}` 重音、`\left(\frac{a}{b}\right)` 的括号自动长高、导出 HTML 里的公式渲染（只写成 `<div class="math">\[…\]</div>`，要页面自己挂 MathJax）。
+18. **Mermaid 图（3–5 天）**：外部进程渲染成图片再贴（`Piece::Image` 那套正好能接）。
 19. **增量解析（3 天）**：现在打开文档是「全量 parse + 全量首排」。长文档二次打开可以按块缓存 parse 结果（key = 源行哈希），首屏只排可见块。
 
 ## 工程债 / 风险清单
