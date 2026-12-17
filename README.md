@@ -133,4 +133,6 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 ## GPUI 0.3.0 在本机编译的补丁
 
 `gpui-macros` 用了未稳定的 `trim_prefix_suffix`，`gpui` 用了未稳定的 `std::mem::DropGuard`，所以
-`vendor/` 下各拷一份打了补丁，走 `[patch.crates-io]`。等上游发版或上 nightly 就能删掉。
+`vendor/` 下各拷一份打了补丁，走 `[patch.crates-io]`。等上游发版或上 nightly 就能删掉。## 路线图
+
+后续功能规划、优先级与每项的落点见 [ROADMAP.md](ROADMAP.md)：P0 查找替换/列表语义/撤销粒度，P1 表格与结构语法，P2 大纲、主题、多标签，P3 公式与 Mermaid。
