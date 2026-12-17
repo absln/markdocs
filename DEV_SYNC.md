@@ -67,15 +67,15 @@ pub enum Target { Html, Docx, Epub, Print, Site }
 
 ## 6. 当前基线
 
-- `master` = `ae01c1a`（C 线导出 core，见 `P7-C1`）→ `e9c9ae0`（已合并 `p7/b-index`，`P7-B2 Ctrl+P 快速打开 + 图片按项目根兜底`）→ `328f85d`（A 线数据安全三件 + 字数统计）→ `1c9bcab`（B 线 `core/project.rs`、`core/index.rs`）。
-- 测试：core 205 + app 10 = **215 全绿**（含导出模块 43 项）。
+- `master` = `5c0da57`（合并 `p7/b-index`），历史：`4b78c0c` 状态板 → `ae01c1a`（C 线导出 core）→ `e9c9ae0`（B 线 Ctrl+P + 图片兜底）→ `70da642`（A 线查找替换）。
+- 测试：core / app 全绿（C 线导出 43 项 + A 线替换 3 项已计入）。
 - 索引实测（`cargo run --example indexbench`，1000 篇 / 4.9 MB）：建索引 271 ms、查询 3.3 ms → **决定不落盘**，首次 `Ctrl+P` 建一次。
-- A 线剩余：中文行尾禁则、中西文自动间距、查找替换。
-- B 线剩余：`[[wiki]]` 渲染与断链提示（索引侧 `resolve_wiki` 已就绪）——**worktree 里正在改 `main.rs` 与 `core/editor.rs`**。
+- A 线剩余：中文行尾禁则、中西文自动间距。
+- B 线剩余：`[[wiki]]` 渲染与断链提示（索引侧 `resolve_wiki` 已就绪）。
 
 ## 7. 任务状态板（开工前先看这里；认领 / 进行中 / 完成都改这一节）
 
-> 最后更新：2026-12-18 00:02（C/D 线会话）。**看到某项已标「进行中」或「已完成」就不要再开工，先沟通。**
+> 最后更新：2026-12-18 00:06（C/D 线会话）。**看到某项已标「进行中」或「已完成」就不要再开工，先沟通。**
 
 | 线 | 任务 | 状态 | 落点 | 备注 |
 | --- | --- | --- | --- | --- |
@@ -86,11 +86,11 @@ pub enum Target { Html, Docx, Epub, Print, Site }
 | C | 打印友好 HTML（供系统打印成 PDF） | **已完成** `ae01c1a` | `export/print.rs` | 单页、图片内嵌 data URI |
 | C | 导出前只读检查（断链/缺图/同名/空章） | **已完成** `ae01c1a` | `export/check.rs` | 只列清单，不自动修 |
 | C | 导出产物真实文件校验（示例书试导 docx/epub/site） | **已完成** `ae01c1a` | `examples/export_demo.rs` | 外部 zip/XML：EPUB mimetype Stored 首条、全 XML 良构、docx 解包/嵌入图、站点相对链接 |
-| C | 导出入口接入 app（Book 组装 + 写盘 + 菜单导出组） | 未开始 | 需改 `main.rs` | **等 B 线让出 `main.rs`** |
+| C | 导出入口接入 app（Book 组装 + 写盘 + 导出面板/动作） | **进行中**（C/D 线会话占 `main.rs`） | 新建 `app/book_export.rs` + 改 `main.rs` | Book 组装 + 导出面板（Ctrl+Shift+B）+ `MARKDOCS_EXPORT_BOOK` 调试钩子 |
 | D | `main.rs` 剩余拆分（tab/render/doc_element/runs/text_input/file 等） | 未开始 | `app/*.rs` | **等 B 线合入 palette 改动后再动 `main.rs`** |
 | D | 菜单栏四组下拉 | 未开始 | `app/menu.rs` | 依赖上一条拆分 |
 | D | 状态栏升级（本篇字数 / 项目字数 / 保存状态） | 未开始 | `app/status.rs` | 数据侧 `word_count()` 已有 |
 | D | 标签栏按项目恢复 | 未开始 | `app/tab.rs` + `persist.rs` | 复用现有 session |
 | D | 项目文件树 `nav.rs` | 未开始 | `app/nav.rs` | 与 B 线共用文件（数据侧 B / 渲染 D），等 B 线落位 |
 
-**当前占用**：B 线已把 `P7-B2`（`e9c9ae0`）合入 master，随后在 worktree `D:/dev/MarkDocs-b` 继续做 `[[wiki]]` 渲染（改 `main.rs` + `core/editor.rs`，00:00 仍在写）。**`main.rs` 仍被 B 线占用**：C 线 UI 接线与 D 线拆分继续等待，期间只做 `crates/core/export/**` 与状态同步。
+**当前占用**：**C 线（C/D 线会话）现在占 `main.rs`** —— 正在接成书导出入口（`app/book_export.rs` + `main.rs` 导出面板/动作/写盘/调试钩子）。**B 线 `[[wiki]]` 渲染与 D 线拆分请等 C 线提交（届时在本节更新）后再动 `main.rs`**；要提前动先在这行留一句。
