@@ -942,6 +942,21 @@ impl LayoutCache {
         }
     }
 
+    /// 字号变化后重设排版参数：字宽（`measure`）本身按比例缩放，所以不用重新测量，
+/// 但每块的行高、断行位置全变了，必须清空缓存并按新字号把高度表重建一遍。
+    pub fn set_font_size(&mut self, font_size: f32, blocks: &[Block]) {
+        if (self.metrics.font_size - font_size).abs() < 0.05 {
+            return;
+        }
+        self.metrics.font_size = font_size;
+        for c in self.cache.iter_mut() {
+            *c = None;
+        }
+        for i in 0..blocks.len().min(self.heights.len()) {
+            self.relayout(i, &blocks[i]);
+        }
+    }
+
     /// 与文档块数对齐。新增的块视为脏。
     pub fn sync_len(&mut self, n: usize) {
         if self.heights.len() == n {
@@ -1065,6 +1080,33 @@ impl LayoutCache {
 mod tests {
     use super::*;
     use crate::model::BlockKind;
+
+    #[test]
+    fn set_font_size_relayouts_and_grows_heights() {
+        // 字号放大 50%，每块的行高也应当跟着涨，说明缓存被整体重建了（而不是留着旧高度）
+        let m = Metrics {
+            max_width: 200.0,
+            ..Metrics::default()
+        };
+        let doc = crate::model::Document::default();
+        let blocks = vec![
+            Block::new(1, BlockKind::Paragraph, "一段文字"),
+            Block::new(2, BlockKind::Heading(1), "标题"),
+        ];
+        let mut cache = LayoutCache::new(m);
+        // 先排一遍，让高度表有值
+        for (i, b) in blocks.iter().enumerate() {
+            cache.relayout(i, b);
+        }
+        let before: f64 = (0..blocks.len()).map(|i| cache.height_of(i)).sum();
+        cache.set_font_size(Metrics::default().font_size * 1.5, &blocks);
+        let after: f64 = (0..blocks.len()).map(|i| cache.height_of(i)).sum();
+        assert!(after > before * 1.2, "before={before} after={after}");
+        // 再设回原字号应当回到原来的高度
+        cache.set_font_size(Metrics::default().font_size, &blocks);
+        let back: f64 = (0..blocks.len()).map(|i| cache.height_of(i)).sum();
+        assert!((back - before).abs() < 0.5, "before={before} back={back}");
+    }
 
     #[test]
     fn heading_wraps_without_continuation_indent() {

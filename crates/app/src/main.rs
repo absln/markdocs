@@ -31,6 +31,29 @@ use markdocs_core::offsets;
 
 const FONT_SIZE: f32 = 17.0;
 
+/// 当前正文字号。为什么用全局而不是字段：字号要串进十几个绘制函数
+/// （行高、光标高、上下标、表格行高、大纲行高、shape_line 的 px…），
+/// 一个个往下传参数既吵又容易漏一处，最后表现为「改了字号一半是新的」。
+/// 和 `th()` 取色是同一套思路：渲染路径读全局，改动点只有 `set_fs` 一个。
+static FONT_PX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 字号的可调范围（再小看不清、再大版心放不下几个字）
+const FONT_MIN: f32 = 12.0;
+const FONT_MAX: f32 = 32.0;
+
+fn fs() -> f32 {
+    let bits = FONT_PX.load(Ordering::Relaxed);
+    if bits == 0 {
+        FONT_SIZE
+    } else {
+        f32::from_bits(bits)
+    }
+}
+
+fn set_fs(size: f32) {
+    FONT_PX.store(size.to_bits(), Ordering::Relaxed);
+}
+
 /// 整套配色。视图层每一处 `rgb(…)` 都从这里取，换主题只改这一张表。
 ///
 /// 用 `u32` 而不是 `Rgba`：`Rgba` 不是 `const fn` 友好的，`u32` 还能直接喂给 `rgb()`。
@@ -196,6 +219,9 @@ actions!(
         ToggleOutline,
         ToggleTheme,
         ToggleRecent,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
         ExportHtml,
         NewTab,
         CloseTab,
@@ -395,6 +421,8 @@ impl MarkDocs {
         let dark = !DARK_MODE.load(Ordering::Relaxed);
         DARK_MODE.store(dark, Ordering::Relaxed);
         self.status = Some(if dark { "深色主题" } else { "浅色主题" }.to_string());
+        // 记住选择：下次启动不用再切一次
+        ui_save();
         cx.notify();
     }
 
@@ -774,6 +802,47 @@ impl MarkDocs {
         self.search_hits.clear();
         self.search_query.clear();
         self.last_caret = None;
+    }
+
+    /// 字号改了之后要把所有标签页的排版都按新字号重排一遍。
+    /// 活动文档之外的那些也必须重建：它们的 `LayoutCache` 里还留着旧字号的块高，
+    /// 切回去会看到「行距还是旧的、光标却按新字号线走」。
+    fn reflow_font(&mut self) {
+        let size = fs();
+        let Editor { layout, doc, .. } = &mut self.editor;
+        layout.set_font_size(size, &doc.blocks);
+        for d in self.tabs.iter_mut().flatten() {
+            let Editor { layout, doc, .. } = &mut d.editor;
+            layout.set_font_size(size, &doc.blocks);
+        }
+    }
+
+    fn zoom_by(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.zoom_to(fs() + delta, cx);
+    }
+
+    fn zoom_to(&mut self, size: f32, cx: &mut Context<Self>) {
+        let next = size.clamp(FONT_MIN, FONT_MAX);
+        if (next - fs()).abs() < 0.01 {
+            return;
+        }
+        set_fs(next);
+        self.reflow_font();
+        self.status = Some(format!("字号 {:.0}px", next));
+        ui_save();
+        cx.notify();
+    }
+
+    fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_by(1.0, cx);
+    }
+
+    fn zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_by(-1.0, cx);
+    }
+
+    fn zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_to(FONT_SIZE, cx);
     }
 
     /// Ctrl+Shift+E：导出一份独立 HTML。先弹保存框再问，避免用户挑完路径才被告知没内容；
@@ -1383,7 +1452,7 @@ impl Element for DocElement {
             let mut images: Vec<(f32, f32, f32, f32, String)> = Vec::new();
             for (idx, y) in visible {
                 let block = v.editor.doc.blocks[idx].clone();
-                let lh = FONT_SIZE * LINE_RATIO * Metrics::scale_for(block.kind);
+                let lh = fs() * LINE_RATIO * Metrics::scale_for(block.kind);
                 // 光标所在块要把 `**` `## ` 之类标记算进排版，才能和屏幕完全对上
                 let mut ghost = if idx == active {
                     v.editor.active_ghost()
@@ -1556,7 +1625,7 @@ impl Element for DocElement {
                 let top = bounds.top() + px(OUTLINE_TOP + row as f32 * OUTLINE_ROW_H);
                 // 字号按级别递减，缩进按级别递增：三级以内够用，更深的按三级算
                 let depth = (*level).clamp(1, 3) as f32;
-                let px_size = px(FONT_SIZE - 2.0 - (depth - 1.0) * 1.5);
+                let px_size = px(fs() - 2.0 - (depth - 1.0) * 1.5);
                 let color = if *idx == active_block {
                     rgb(th().accent)
                 } else {
@@ -1584,7 +1653,7 @@ impl Element for DocElement {
         let col_right = bounds.right() - plan_content_left(bounds, outline_open);
         for br in &plan.blocks {
             let scale = Metrics::scale_for(br.kind);
-            let font_px = px(FONT_SIZE * scale);
+            let font_px = px(fs() * scale);
             let is_code = matches!(br.kind, BlockKind::CodeFence(_));
             let body_font = if is_code { &code_font } else { &base_font };
 
@@ -1756,7 +1825,7 @@ impl Element for DocElement {
             for (li, lr) in br.lines.iter().enumerate() {
                 let dy = lr.dy;
                 let line_top = br.top + dy;
-                let caret_h = FONT_SIZE * LINE_RATIO * scale;
+                let caret_h = fs() * LINE_RATIO * scale;
 
                 // 逐片段 shape：每段自带 x 偏移，图片不参与排版（由 prepaint.images 单独画）。
                 // 这是 "文字与行内图片同 baseline 混排" 的关键——一行不再是一个字符串。
@@ -1928,7 +1997,7 @@ impl Element for DocElement {
                     // 任务列表：勾选框画在列表符号那一列，方形 + 已完成时打勾
                     if let BlockKind::Task(done) = br.kind {
                         let size_px = px(CHECK_SIZE);
-                        let left = content_x - px(FONT_SIZE * 1.6);
+                        let left = content_x - px(fs() * 1.6);
                         let top = bounds.top() + px(line_top) + px((br.lh - CHECK_SIZE) * 0.5);
                         let rect = Bounds::new(point(left, top), size(size_px, size_px));
                         check_quads.push(if done {
@@ -2065,7 +2134,7 @@ impl Element for DocElement {
         }
 
         for (top, x, line, kind) in prepaint.lines.drain(..) {
-            let lh = px(FONT_SIZE * LINE_RATIO * Metrics::scale_for(kind));
+            let lh = px(fs() * LINE_RATIO * Metrics::scale_for(kind));
 
             let _ = line.paint(
                 point(content_x + px(x), bounds.top() + px(top)),
@@ -2078,9 +2147,9 @@ impl Element for DocElement {
         }
 
         for (top, marker) in prepaint.markers.drain(..) {
-            let lh = px(FONT_SIZE * LINE_RATIO);
+            let lh = px(fs() * LINE_RATIO);
             let _ = marker.paint(
-                point(content_x - px(FONT_SIZE * 1.5), bounds.top() + px(top)),
+                point(content_x - px(fs() * 1.5), bounds.top() + px(top)),
                 lh,
                 TextAlign::Left,
                 None,
@@ -2595,8 +2664,8 @@ impl Render for MarkDocs {
                     let _ = this_entity.update(cx, |v, cx| v.open_path(&p, window, cx));
                 }
             })
-            .text_size(px(FONT_SIZE))
-            .line_height(px(FONT_SIZE * LINE_RATIO))
+            .text_size(px(fs()))
+            .line_height(px(fs() * LINE_RATIO))
             .font_family("Microsoft YaHei")
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete_forward))
@@ -2623,6 +2692,9 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::toggle_outline))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::toggle_recent))
+            .on_action(cx.listener(Self::zoom_in))
+            .on_action(cx.listener(Self::zoom_out))
+            .on_action(cx.listener(Self::zoom_reset))
             .on_action(cx.listener(Self::export_html))
             .on_action(cx.listener(Self::new_tab_action))
             .on_action(cx.listener(Self::close_tab_action))
@@ -2997,14 +3069,19 @@ fn build_editor(
     // 图片尺寸按窗口缩放因子折算成逻辑像素，200% 屏上才是 1:1 设备像素
     let scale = f32::from(window.scale_factor());
     let metrics = Metrics {
-        font_size: FONT_SIZE,
+        font_size: fs(),
         line_ratio: LINE_RATIO,
         max_width: CONTENT_WIDTH,
         block_gap: 14.0,
         continuation_indent: CONT_INDENT,
         measure: None,
     }
-    .with_measure(move |c| *widths.get(&c).unwrap_or(&(FONT_SIZE * 0.5)));
+    .with_measure(move |c| {
+        // 字宽只在 FONT_SIZE 下量过一次，之后按当前字号线性缩放：
+        // 字体推进宽度和 ppem 基本成正比，省掉每次改字号重新 shape 全字符集。
+        let base = widths.get(&c).copied().unwrap_or(FONT_SIZE * 0.5);
+        base * (fs() / FONT_SIZE)
+    });
 
     let mut doc = Document::default();
     for (kind, inl, raw) in inline::parse_document(source) {
@@ -3130,10 +3207,70 @@ fn recent_touch(list: &mut Vec<std::path::PathBuf>, path: &std::path::Path) -> b
     }
 }
 
+/// 界面状态（主题 + 字号）的存放位置：`%APPDATA%\MarkDocs\ui.txt`。
+/// 和最近列表一样用「key=value 一行一个」，不引 serde。
+fn ui_file() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("MARKDOCS_UI_FILE") {
+        return Some(std::path::PathBuf::from(p));
+    }
+    let base = std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))?;
+    Some(base.join("MarkDocs").join("ui.txt"))
+}
+
+fn ui_load() -> (Option<bool>, Option<f32>) {
+    let mut dark = None;
+    let mut font = None;
+    let Some(p) = ui_file() else {
+        return (dark, font);
+    };
+    let Ok(text) = std::fs::read_to_string(p) else {
+        return (dark, font);
+    };
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        match k.trim() {
+            "dark" => dark = Some(v.trim() == "1"),
+            "font" => font = v.trim().parse::<f32>().ok().map(|f| f.clamp(FONT_MIN, FONT_MAX)),
+            _ => {}
+        }
+    }
+    (dark, font)
+}
+
+fn ui_save() {
+    let Some(p) = ui_file() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let body = format!(
+        "dark={}\nfont={}\n",
+        u8::from(DARK_MODE.load(Ordering::Relaxed)),
+        fs()
+    );
+    let _ = std::fs::write(p, body);
+}
+
 fn main() {
-    // 截图/演示用：MARKDOCS_DARK=1 直接以深色主题启动
-    if std::env::var("MARKDOCS_DARK").map(|v| v != "0").unwrap_or(false) {
-        DARK_MODE.store(true, Ordering::Relaxed);
+    // 主题与字号：命令行环境变量优先（截图取证用），否则读上次的选择
+    let (saved_dark, saved_font) = ui_load();
+    match std::env::var("MARKDOCS_DARK") {
+        Ok(v) => DARK_MODE.store(v != "0", Ordering::Relaxed),
+        Err(_) => {
+            if let Some(d) = saved_dark {
+                DARK_MODE.store(d, Ordering::Relaxed);
+            }
+        }
+    }
+    if let Ok(v) = std::env::var("MARKDOCS_FONT") {
+        if let Ok(f) = v.trim().parse::<f32>() {
+            set_fs(f.clamp(FONT_MIN, FONT_MAX));
+        }
+    } else if let Some(f) = saved_font {
+        set_fs(f);
     }
     application().run(|cx: &mut App| {
         load_cjk_font(cx);
@@ -3179,6 +3316,9 @@ fn main() {
             KeyBinding::new("ctrl-t", ToggleTheme, None),
             KeyBinding::new("ctrl-shift-r", ToggleRecent, None),
         KeyBinding::new("ctrl-shift-e", ExportHtml, None),
+        KeyBinding::new("ctrl-=", ZoomIn, None),
+        KeyBinding::new("ctrl--", ZoomOut, None),
+        KeyBinding::new("ctrl-0", ZoomReset, None),
         KeyBinding::new("ctrl-n", NewTab, None),
         KeyBinding::new("ctrl-w", CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
@@ -3273,6 +3413,19 @@ fn main() {
                 if std::env::var("MARKDOCS_CLOSE").map(|v| v == "1").unwrap_or(false) {
                     view.update(cx, |v, cx| v.close_tab(window, cx));
                 }
+                // 调试入口：MARKDOCS_ZOOM="+3" / "-2" / "0" 启动后就走一遍缩放动作
+                // （Ctrl+= 这类键位在本机抢不到前台，只能这样验「改字号后真的重排了」）
+                if let Ok(spec) = std::env::var("MARKDOCS_ZOOM") {
+                    if let Ok(delta) = spec.trim().parse::<f32>() {
+                        view.update(cx, |v, cx| {
+                            if delta.abs() < 0.01 {
+                                v.zoom_to(FONT_SIZE, cx);
+                            } else {
+                                v.zoom_by(delta, cx);
+                            }
+                        });
+                    }
+                }
                 // 调试入口：MARKDOCS_EXPORT="out.html" 启动就按 Ctrl+Shift+E 那条路导出
                 // （另存为对话框没法自动确认，所以绕开 prompt 直接写盘）
                 if let Ok(target) = std::env::var("MARKDOCS_EXPORT") {
@@ -3345,6 +3498,32 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_state_roundtrips_through_disk() {
+        // 用 MARKDOCS_UI_FILE 指到临时文件，别动用户真实的那份
+        let dir = std::env::temp_dir().join(format!("markdocs-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("ui.txt");
+        std::env::set_var("MARKDOCS_UI_FILE", &f);
+
+        DARK_MODE.store(true, Ordering::Relaxed);
+        set_fs(21.0);
+        ui_save();
+        let (dark, font) = ui_load();
+        assert_eq!(dark, Some(true));
+        assert_eq!(font, Some(21.0));
+
+        // 越界值要夹回可调范围，别让手改过的文件把界面搞坏
+        std::fs::write(&f, "dark=0\nfont=999\n").unwrap();
+        let (dark, font) = ui_load();
+        assert_eq!(dark, Some(false));
+        assert_eq!(font, Some(FONT_MAX));
+
+        DARK_MODE.store(false, Ordering::Relaxed);
+        set_fs(FONT_SIZE);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// 最近列表：同一文件再打开要挪到最前（而不是出现两条），且条数有上限。
     #[test]

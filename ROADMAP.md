@@ -20,6 +20,7 @@
 | 明暗主题、最近打开 + 拖拽打开 | `app/main.rs` | 4 项 app 单测 + `markdocs-dark.png`、`markdocs-recent.png` |
 | 多标签 | `app/main.rs` | `markdocs-tabs.png` + `MARKDOCS_TABS/ACTIVE/CLOSE` 钩子逐条验 |
 | 导出 HTML | `core/export.rs` | 12 项单测 + `markdocs-export.html`、`markdocs-export-browser.png` |
+| 字号可调 + 主题/字号持久化 | `core/layout.rs`、`app/main.rs` | 单测（缓存重建 + ui.txt 往返）+ `markdocs-font.png` |
 
 ## 优先级队列
 
@@ -55,7 +56,8 @@
 
 11. ~~**大纲侧栏**~~ ✅ 左侧 220px 抽屉（`Ctrl+Shift+O` 开关），只列标题、按级别缩进与字号；点一行跳到那块并把块顶滚到视口顶。全在 app 层：侧栏开着时正文可用宽度减 220 并重新居中，排版缓存靠 `set_max_width` 自动失效；命中用固定行高直接算（`outline_row_index` 有单测），不存状态。
     未做：侧栏自己滚动、折叠子树、按关键词过滤、拖拽重排章节。
-12. ~~**主题**~~ ✅ 配色收进 `Theme`（26 个字段，`LIGHT` / `DARK` 两张常量表），渲染统一走 `th()` 取色，`Ctrl+T` 翻转全局 `AtomicBool` 即刻换肤，`MARKDOCS_DARK=1` 深色启动。字号未做：`FONT_SIZE` 是常量、散落在绘制路径里，改成可变要先把字号串进每个绘制函数并重测字宽，单开一项。
+12. ~~**主题 + 字号 + 持久化**~~ ✅ 配色收进 `Theme`（26 个字段，`LIGHT` / `DARK` 两张常量表），渲染统一走 `th()` 取色，`Ctrl+T` 翻转全局 `AtomicBool` 即刻换肤。字号 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 在 12–32px 间调，走全局 `FONT_PX`（字宽按 `fs()/17` 线性缩放，不重新 shape）+ `LayoutCache::set_font_size` 清缓存重建高度表，**所有标签页一起重排**。主题与字号写进 `%APPDATA%\MarkDocs\ui.txt`，启动恢复。
+    未做：按块类型分别设字号（标题/代码各自比例是写死的 `Metrics::scale_for`）、Ctrl+滚轮缩放。
 13. ~~**最近打开 + 拖拽打开**~~ ✅ 列表存 `%APPDATA%\MarkDocs\recent.txt`（一行一个绝对路径、最多 8 条、去重挪到最前、读入时丢掉已删文件）；不带文件启动且表非空就弹浮层（`Ctrl+Shift+R` 开关，点一行打开、点空白收起）；`on_drop::<ExternalPaths>` 收资源管理器拖进来的文件。三条入口共用 `open_path`，脏文档统一先拦。写盘用纯文本行而不是 JSON：没有 serde，手写转义一旦出错整张表就废。
     未做：列表项右键删除、置顶、按项目分组；拖进来多选只取第一个。
 14. ~~**多标签**~~ ✅ `tabs: Vec<Option<Doc>>` + 活动格存 `None`：切换标签用 `mem::replace` 把活动状态搬回旧格子、把目标格子搬出来，**零 clone**，`Editor` 与全部编辑代码一行未改。`Ctrl+N` / `Ctrl+W` / `Ctrl+Tab` / `Ctrl+Shift+Tab`；标签栏两个以上才出现，活动标签顶部压强调色；关窗确认改成 `any_dirty()`，「保存并关闭」会把所有有路径的脏标签一起写回。
