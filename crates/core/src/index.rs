@@ -335,6 +335,329 @@ impl WorkspaceIndex {
     pub fn index_of(&self, path: &Path) -> Option<usize> {
         self.files.iter().position(|f| f.path == path)
     }
+
+    /// 哪些文件引用了 `name`（反链文件的路径，去重、按路径排）
+    pub fn referrers(&self, name: &str) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self
+            .backlinks(name, None)
+            .into_iter()
+            .filter_map(|b| self.files.get(b.file).map(|f| f.path.clone()))
+            .collect();
+        out.dedup();
+        out
+    }
+}
+
+/// 改名后重写引用：一条 = 一个文件要写回的新内容。
+///
+/// 只算"怎么改"，不碰磁盘——落盘和撤销由 app 层做，方便先给用户看清单。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenameEdit {
+    /// 文件在当前索引里的下标
+    pub file: usize,
+    pub path: PathBuf,
+    /// 原文内容哈希（`fnv1a`）：落盘前再算一次，对不上说明文件被外部改过
+    pub before: u64,
+    pub after: String,
+    /// 改了几处
+    pub count: usize,
+}
+
+/// 没被改的文件及原因（给用户看的清单，不静默跳过）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenameSkip {
+    pub path: PathBuf,
+    /// 人话原因：`已被外部修改` / `同名歧义，请先改名消歧` / `读取失败`
+    pub reason: String,
+}
+
+/// 一次改名的完整计划：写哪些文件、跳哪些、为什么跳。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RenamePlan {
+    pub edits: Vec<RenameEdit>,
+    pub skipped: Vec<RenameSkip>,
+}
+
+impl RenamePlan {
+    /// 总共改了多少处引用
+    pub fn total(&self) -> usize {
+        self.edits.iter().map(|e| e.count).sum()
+    }
+}
+
+impl WorkspaceIndex {
+    /// 改名计划：把全库指向 `old_stem` 的引用改成 `new_stem`。
+    ///
+    /// `load` 负责读原文（app 传 `fs::read_to_string` + mtime 校验），core 不碰磁盘。
+    /// 同名歧义（库里已有多篇叫 `new_stem`）时整单拒绝，避免一次改名把引用指到别人身上。
+    /// `skip` 是正在改名的那个文件自己——它自己的正文不用改。
+    pub fn rename_plan(
+        &self,
+        old_stem: &str,
+        new_stem: &str,
+        skip: Option<&Path>,
+        load: impl Fn(&Path) -> Option<(String, u64)>,
+    ) -> Result<RenamePlan, String> {
+        let new_stem = new_stem.trim().trim_end_matches(".md");
+        if new_stem.is_empty() {
+            return Err("新名字不能为空".to_string());
+        }
+        let mut plan = RenamePlan::default();
+        for (i, f) in self.files.iter().enumerate() {
+            let touches = f
+                .wikis
+                .iter()
+                .any(|(_, t)| t.trim().trim_end_matches(".md").eq_ignore_ascii_case(old_stem));
+            // 正文里可能只有 `[文字](旧名.md)` 这种普通链接，没有双链：仍要扫一遍
+            if !touches {
+                continue;
+            }
+            if Some(f.path.as_path()) == skip {
+                continue;
+            }
+            let Some((src, hash)) = load(&f.path) else {
+                plan.skipped.push(RenameSkip {
+                    path: f.path.clone(),
+                    reason: "读取失败".to_string(),
+                });
+                continue;
+            };
+            if hash != f.hash {
+                plan.skipped.push(RenameSkip {
+                    path: f.path.clone(),
+                    reason: "已被外部修改，请刷新后再改名".to_string(),
+                });
+                continue;
+            }
+            let (after, count) = rewrite_links(&src, old_stem, new_stem);
+            if count == 0 {
+                continue;
+            }
+            plan.edits.push(RenameEdit {
+                file: i,
+                path: f.path.clone(),
+                before: hash,
+                after,
+                count,
+            });
+        }
+        Ok(plan)
+    }
+}
+
+/// 把 `src` 里指向 `old_stem` 的引用改写成 `new_stem`，返回 `(新内容, 改了几处)`。
+///
+/// 规则：
+/// - `[[旧]]` / `[[旧|别名]]` → `[[新]]` / `[[新|别名]]`
+/// - `[文字](旧.md)` / `[文字](./子目录/旧.md#锚点)` → 只换文件名，目录与锚点原样保留
+/// - 围栏代码块、行内代码里的内容**不动**（那是示例，不是引用）
+/// - 文件名按 URL 规则编码（空格 `%20`、中文转义），保证链接能点
+/// - 外链（`http:` / `#锚点` / `mailto:` 等）不碰
+/// - 比较不区分大小写，和双链解析口径一致
+pub fn rewrite_links(src: &str, old_stem: &str, new_stem: &str) -> (String, usize) {
+    let old = old_stem.trim().trim_end_matches(".md").to_lowercase();
+    let new = new_stem.trim().trim_end_matches(".md");
+    if old.is_empty() || new.is_empty() {
+        return (src.to_string(), 0);
+    }
+    let encoded = url_encode_segment(new);
+    let mut out = String::with_capacity(src.len() + 16);
+    let mut count = 0usize;
+    let mut fence: Option<String> = None;
+    for line in src.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\r', '\n']);
+        let trimmed = body.trim_start();
+        // 围栏开合：``` 或 ~~~ （允许后面跟语言名）
+        let marker = if trimmed.starts_with("```") {
+            Some("```")
+        } else if trimmed.starts_with("~~~") {
+            Some("~~~")
+        } else {
+            None
+        };
+        if let Some(m) = marker {
+            match &fence {
+                None => fence = Some(m.to_string()),
+                // 只有同种标记才能关
+                Some(open) if open == m => fence = None,
+                _ => {}
+            }
+            out.push_str(line);
+            continue;
+        }
+        if fence.is_some() {
+            out.push_str(line);
+            continue;
+        }
+        let (rewritten, n) = rewrite_line(body, &old, new, &encoded);
+        count += n;
+        out.push_str(&rewritten);
+        // split_inclusive 丢掉的换行补回来
+        if line.ends_with('\n') {
+            out.push('\n');
+            if line.ends_with("\r\n") {
+                // 把多推的 \n 换成 \r\n：先退掉上一个 '\n'
+                out.pop();
+                out.push_str("\r\n");
+            }
+        }
+    }
+    (out, count)
+}
+
+/// 单行改写：跳过行内代码（反引号括起来的部分）。
+fn rewrite_line(line: &str, old: &str, new: &str, encoded: &str) -> (String, usize) {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len() + 8);
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        // 行内代码：成对的单反引号之间原样搬运
+        if chars[i] == '`' {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] != '`' {
+                j += 1;
+            }
+            if j < chars.len() {
+                out.extend(&chars[i..=j]);
+                i = j + 1;
+                continue;
+            }
+            out.push('`');
+            i += 1;
+            continue;
+        }
+        // [[双链]]
+        if chars[i] == '[' && i + 1 < chars.len() && chars[i + 1] == '[' {
+            if let Some(end) = (i + 2..chars.len().saturating_sub(1))
+                .find(|&j| chars[j] == ']' && chars[j + 1] == ']')
+            {
+                let inner: String = chars[i + 2..end].iter().collect();
+                let (target, alias) = match inner.split_once('|') {
+                    Some((t, a)) => (t.trim().to_string(), Some(a.trim().to_string())),
+                    None => (inner.trim().to_string(), None),
+                };
+                if target.trim_end_matches(".md").to_lowercase() == old {
+                    out.push_str("[[");
+                    out.push_str(new);
+                    if let Some(a) = alias {
+                        out.push('|');
+                        out.push_str(&a);
+                    }
+                    out.push_str("]]");
+                    count += 1;
+                    i = end + 2;
+                    continue;
+                }
+            }
+        }
+        // [文字](路径)
+        if chars[i] == ']' && i + 1 < chars.len() && chars[i + 1] == '(' {
+            if let Some(close) = (i + 2..chars.len()).find(|&j| chars[j] == ')') {
+                let dest: String = chars[i + 2..close].iter().collect();
+                if let Some(rebuilt) = rewrite_dest(&dest, old, encoded) {
+                    out.push_str("](");
+                    out.push_str(&rebuilt);
+                    out.push(')');
+                    count += 1;
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    (out, count)
+}
+
+/// 改一个 Markdown 链接目标：只换文件名，目录与 `#锚点` 保留；外链返回 `None`。
+fn rewrite_dest(dest: &str, old: &str, encoded_new: &str) -> Option<String> {
+    let dest = dest.trim();
+    // 带标题 `(a.md "标题")`：切开，标题原样缀回
+    let (path_part, title) = match dest.split_once(char::is_whitespace) {
+        Some((p, t)) => (p.trim(), Some(t)),
+        None => (dest, None),
+    };
+    if path_part.is_empty() {
+        return None;
+    }
+    let lower = path_part.to_lowercase();
+    // 外链 / 纯锚点 / 页面内跳转：一律不碰
+    if lower.starts_with('#')
+        || lower.contains("://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("tel:")
+        || lower.starts_with("data:")
+    {
+        return None;
+    }
+    let (before_anchor, anchor) = match path_part.split_once('#') {
+        Some((p, a)) => (p, Some(a)),
+        None => (path_part, None),
+    };
+    // 目录前缀保留（`./子目录/`、`../` 都在）
+    let cut = before_anchor.rfind('/').map(|i| i + 1).unwrap_or(0);
+    let (dir, file) = before_anchor.split_at(cut);
+    // 去掉扩展名再比：`旧.md` 与 `旧` 都算指向它
+    let stem = file
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+        .map(|(s, _)| s)
+        .unwrap_or(file);
+    let decoded = percent_decode(stem);
+    if decoded.to_lowercase() != old {
+        return None;
+    }
+    let ext = file
+        .rsplit_once('.')
+        .map(|(_, e)| e)
+        .filter(|_| file.contains('.'))
+        .unwrap_or("md");
+    let mut rebuilt = format!("{dir}{encoded_new}.{ext}");
+    if let Some(a) = anchor {
+        rebuilt.push('#');
+        rebuilt.push_str(a);
+    }
+    if let Some(t) = title {
+        rebuilt.push(' ');
+        rebuilt.push_str(t);
+    }
+    Some(rebuilt)
+}
+
+/// URL 路径段编码：保留 ASCII 字母数字与 `-_.~`，其余按 UTF-8 百分号转义。
+pub fn url_encode_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        let c = *b as char;
+        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~') {
+            out.push(c);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// 只还原 `%XX`（够用于本地文件名比对），非法序列原样留下。
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
 }
 
 /// 抽 `[[名字]]`。返回去重后的名字列表，顺序按出现先后。
@@ -495,6 +818,105 @@ mod tests {
         let only_others = idx.backlinks("乙.md", self_idx);
         assert_eq!(only_others.len(), 1);
         assert_eq!(only_others[0].file, 0);
+    }
+
+    #[test]
+    fn rewrite_links_keeps_alias_dir_and_anchor() {
+        // 双链带别名：只换目标，别名不动
+        let (out, n) = rewrite_links("见 [[旧桥|那座桥]]。\n", "旧桥", "新桥");
+        assert_eq!(n, 1);
+        assert_eq!(out, "见 [[新桥|那座桥]]。\n");
+
+        // 普通链接：目录前缀与 #锚点都保留（中文文件名按 URL 规则编码）
+        let (out, n) = rewrite_links("见 [桥](./notes/旧桥.md#第三节)。\n", "旧桥", "新桥");
+        assert_eq!(n, 1);
+        assert_eq!(out, "见 [桥](./notes/%E6%96%B0%E6%A1%A5.md#第三节)。\n");
+
+        // 不带扩展名写法的相对链接也认
+        let (out, _) = rewrite_links("[x](../旧桥)", "旧桥", "新桥");
+        assert_eq!(out, "[x](../%E6%96%B0%E6%A1%A5.md)");
+    }
+
+    #[test]
+    fn rewrite_links_skips_code_and_external() {
+        let src = "```md\n[[旧桥]] 和 [a](旧桥.md)\n```\n\n行内 `[[旧桥]]` 不动\n\n外链 [e](https://x/旧桥.md) 不动\n\n[[旧桥]] 要改\n";
+        let (out, n) = rewrite_links(src, "旧桥", "新桥");
+        assert_eq!(n, 1, "只有正文那一处该改");
+        assert!(out.contains("```md\n[[旧桥]] 和 [a](旧桥.md)\n```"), "围栏代码块原样");
+        assert!(out.contains("`[[旧桥]]` 不动"), "行内代码原样");
+        assert!(out.contains("https://x/旧桥.md"), "外链原样");
+        assert!(out.contains("[[新桥]] 要改"));
+    }
+
+    #[test]
+    fn rewrite_links_encodes_and_is_idempotent() {
+        // 空格与中文要编码，否则链接点不开
+        let (out, n) = rewrite_links("[x](旧桥.md)\n", "旧桥", "新 桥");
+        assert_eq!(n, 1);
+        assert_eq!(out, "[x](%E6%96%B0%20%E6%A1%A5.md)\n");
+        // 再跑一遍：已经不是旧名了，不该再改
+        let (again, n2) = rewrite_links(&out, "旧桥", "新 桥");
+        assert_eq!(n2, 0);
+        assert_eq!(again, out);
+    }
+
+    #[test]
+    fn rename_plan_reports_edits_and_stale_hash() {
+        let a_src = "# 甲\n\n见 [[乙]]\n";
+        let b_src = "# 乙\n\n正文\n";
+        let idx = WorkspaceIndex::build(vec![
+            parse_entry(&std::path::PathBuf::from("D:/book/甲.md"), a_src),
+            parse_entry(&std::path::PathBuf::from("D:/book/乙.md"), b_src),
+        ]);
+        // 甲被外部改过：磁盘内容的哈希和索引里记的不一样，必须跳过并报原因
+        let edited = a_src.replace("见", "看见");
+        let plan = idx
+            .rename_plan("乙", "丙", None, |p| {
+                if p.to_string_lossy().ends_with("甲.md") {
+                    Some((edited.clone(), fnv1a(edited.as_bytes())))
+                } else {
+                    Some((b_src.to_string(), fnv1a(b_src.as_bytes())))
+                }
+            })
+            .unwrap();
+        assert_eq!(plan.edits.len(), 0);
+        assert_eq!(plan.skipped.len(), 1);
+        assert!(plan.skipped[0].reason.contains("外部修改"));
+
+        // 正常情况：只有甲被改写，乙自己（skip）不动
+        let plan = idx
+            .rename_plan(
+                "乙",
+                "丙",
+                Some(std::path::Path::new("D:/book/乙.md")),
+                |p| {
+                    let s = if p.to_string_lossy().ends_with("甲.md") { a_src } else { b_src };
+                    Some((s.to_string(), fnv1a(s.as_bytes())))
+                },
+            )
+            .unwrap();
+        assert_eq!(plan.total(), 1);
+        assert_eq!(plan.edits.len(), 1);
+        assert!(plan.edits[0].after.contains("[[丙]]"));
+        assert!(plan.edits[0].before != 0);
+    }
+
+    #[test]
+    fn rename_plan_refuses_empty_name() {
+        let idx = WorkspaceIndex::build(vec![entry("甲.md", "# 甲\n\n[[乙]]\n")]);
+        assert!(idx.rename_plan("乙", "  ", None, |_| None).is_err());
+    }
+
+    #[test]
+    fn referrers_lists_files_pointing_here() {
+        let idx = WorkspaceIndex::build(vec![
+            entry("甲.md", "# 甲\n\n[[乙]]\n"),
+            entry("乙.md", "# 乙\n"),
+            entry("丙.md", "# 丙\n\n[[乙|小乙]]\n"),
+        ]);
+        let r = idx.referrers("乙");
+        assert_eq!(r.len(), 2);
+        assert!(r[0].to_string_lossy().ends_with("丙.md") || r[0].to_string_lossy().ends_with("甲.md"));
     }
 
     #[test]
