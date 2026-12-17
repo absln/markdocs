@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use markdocs_core::index::{parse_entry, FileEntry, Hit, WorkspaceIndex};
+use markdocs_core::index::{parse_entry, FileEntry, Hit, RenamePlan, WorkspaceIndex};
 
 /// 面板一屏显示几行
 pub const PALETTE_ROWS: usize = 9;
@@ -213,6 +213,20 @@ impl Palette {
                 .ok_or_else(|| "索引里没有这条记录".to_string()),
             Err(0) => Err(format!("项目里找不到「{name}」")),
             Err(n) => Err(format!("「{name}」有 {n} 个同名文件，无法确定跳哪个")),
+        }
+    }
+
+    /// 改名计划：把全库指向 `old_stem` 的引用改成 `new_stem`（`load` 负责读原文 + 哈希）
+    pub fn plan_rename(
+        &self,
+        old_stem: &str,
+        new_stem: &str,
+        skip: Option<&Path>,
+        load: impl Fn(&Path) -> Option<(String, u64)>,
+    ) -> Result<RenamePlan, String> {
+        match &self.index {
+            Some(i) => i.rename_plan(old_stem, new_stem, skip, load),
+            None => Ok(RenamePlan::default()),
         }
     }
 

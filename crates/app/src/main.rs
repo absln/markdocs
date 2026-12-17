@@ -109,6 +109,7 @@ actions!(
         ToggleNav,
         ToggleExportPanel,
         ToggleBacklinks,
+        RenameFile,
     ]
 );
 
@@ -197,6 +198,10 @@ struct MarkDocs {
     search_cur: usize,
     /// Ctrl+H 替换面板是否打开（复用查找的命中列表，多一个「替换为」输入）
     replace_open: bool,
+    /// Ctrl+Shift+M 改名浮层是否打开（改名后顺手改全库引用）
+    rename_open: bool,
+    /// 改名浮层里正在输入的新名字（不含 .md）
+    rename_buf: String,
     /// 「替换为」文本框的内容
     replace_with: String,
     /// 替换面板里焦点：0 = 查找串，1 = 替换串
@@ -347,6 +352,12 @@ impl MarkDocs {
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        // 改名浮层：退格删新名字里的一个字
+        if self.rename_open {
+            self.rename_buf.pop();
+            cx.notify();
+            return;
+        }
         // 大纲过滤输入态：退格删过滤词（一个字符，不是一行）
         if self.outline_filter_on {
             self.outline_filter.pop();
@@ -488,6 +499,13 @@ impl MarkDocs {
             cx.notify();
             return;
         }
+        // 改名浮层：Esc 只收浮层
+        if self.rename_open {
+            self.rename_open = false;
+            self.status = Some("已取消改名".to_string());
+            cx.notify();
+            return;
+        }
         // 反链面板：Esc 只收面板
         if self.palette.backlinks_open {
             self.palette.backlinks_open = false;
@@ -606,6 +624,131 @@ impl MarkDocs {
         };
         self.palette.backlinks_open = false;
         self.open_path(&p, window, cx);
+    }
+
+    /// Ctrl+Shift+M：改名浮层（改完顺手改全库指向它的引用）
+    fn open_rename(&mut self, _: &RenameFile, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.path.clone() else {
+            self.status = Some("当前文档还没保存，先 Ctrl+S 再改名".to_string());
+            cx.notify();
+            return;
+        };
+        self.rename_buf = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        self.rename_open = true;
+        self.status = Some("输入新文件名 · Enter 确认 · Esc 取消".to_string());
+        cx.notify();
+    }
+
+    /// 执行改名：先落盘当前内容，再改文件名，最后批量改引用
+    fn do_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(old) = self.path.clone() else {
+            self.rename_open = false;
+            return;
+        };
+        let new_stem = self
+            .rename_buf
+            .trim()
+            .trim_end_matches(".md")
+            .trim_end_matches(".markdown")
+            .trim()
+            .to_string();
+        let old_stem = old
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if new_stem.is_empty() {
+            self.status = Some("新名字不能为空".to_string());
+            cx.notify();
+            return;
+        }
+        if new_stem == old_stem {
+            self.rename_open = false;
+            cx.notify();
+            return;
+        }
+        // 文件名里不能有路径分隔符：这里只改名字，不搬目录
+        if new_stem.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+            self.status = Some("文件名里不能有 / \\ : * ? \" < > |".to_string());
+            cx.notify();
+            return;
+        }
+        let Some(dir) = old.parent().map(|d| d.to_path_buf()) else {
+            return;
+        };
+        let new_path = dir.join(format!("{new_stem}.md"));
+        if new_path.exists() {
+            self.status = Some(format!("{} 已经存在，换个名字", new_path.display()));
+            cx.notify();
+            return;
+        }
+        // 有未保存改动先存：改名之后正文还挂在旧路径上，别丢东西
+        if self.editor.revision != self.saved_rev {
+            self.save_to(old.clone());
+        }
+        // 建索引（没建过就顺手建一次）
+        if !self.palette.ready() {
+            self.palette.sync_doc(&old);
+        }
+        let plan = self.palette.plan_rename(&old_stem, &new_stem, Some(old.as_path()), |p| {
+            let src = std::fs::read_to_string(p).ok()?;
+            let hash = markdocs_core::index::fnv1a(src.as_bytes());
+            Some((src, hash))
+        });
+        let plan = match plan {
+            Ok(p) => p,
+            Err(e) => {
+                self.status = Some(format!("改名中止：{e}"));
+                cx.notify();
+                return;
+            }
+        };
+        // 先把引用写回；中途失败就按原文回滚，不留半改状态
+        let orig: Vec<(std::path::PathBuf, String)> = plan
+            .edits
+            .iter()
+            .filter_map(|e| std::fs::read_to_string(&e.path).ok().map(|s| (e.path.clone(), s)))
+            .collect();
+        for (i, e) in plan.edits.iter().enumerate() {
+            if std::fs::write(&e.path, &e.after).is_err() {
+                for (p, back) in orig.iter().take(i) {
+                    let _ = std::fs::write(p, back);
+                }
+                self.status = Some(format!("改引用失败：{} · 已回滚", e.path.display()));
+                cx.notify();
+                return;
+            }
+        }
+        if let Err(err) = std::fs::rename(&old, &new_path) {
+            self.status = Some(format!("改名失败：{err}"));
+            cx.notify();
+            return;
+        }
+        self.rename_open = false;
+        // 索引整片重建最省心：改名会同时影响双链解析、反链和快速打开的结果
+        self.palette.rebuild(&dir);
+        let n = plan.total();
+        let skipped = plan.skipped.len();
+        self.path = Some(new_path.clone());
+        self.status = Some(format!(
+            "已改名为 {}{}",
+            new_path.file_name().unwrap_or_default().to_string_lossy(),
+            match (n, skipped) {
+                (0, 0) => "（没有引用需要改）".to_string(),
+                (n, 0) => format!(" · 改了 {n} 处引用"),
+                (n, s) => format!(" · 改了 {n} 处引用 · {s} 篇跳过（见文档说明）"),
+            }
+        ));
+        // 文件句柄、草稿、最近列表都跟着新路径走
+        recent_touch(&mut self.recent, &new_path);
+        drafts::clear(&new_path);
+        self.disk_seen = mtime_of(&new_path).map(|m| (new_path.clone(), m));
+        self.saved_rev = self.editor.revision;
+        self.sync_project();
+        // 重新打开：标题栏、图片基准目录、项目树都按新路径刷新
+        self.open_path(&new_path, window, cx);
     }
 
     /// 最近打开浮层（`Ctrl+Shift+R`）
@@ -854,6 +997,11 @@ impl MarkDocs {
     }
 
     fn newline(&mut self, _: &InsertNewline, window: &mut Window, cx: &mut Context<Self>) {
+        // 改名浮层：回车 = 执行改名
+        if self.rename_open {
+            self.do_rename(window, cx);
+            return;
+        }
         // 反链面板开着时，回车 = 打开选中的引用方
         if self.palette.backlinks_open {
             self.open_backlink(window, cx);
@@ -3737,6 +3885,15 @@ impl EntityInputHandler for MarkDocs {
         cx: &mut Context<Self>,
     ) {
         self.editor.composition = None;
+        // 改名浮层：字符写进新名字，不碰文档
+        if self.rename_open {
+            let t: String = new_text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            if !t.is_empty() {
+                self.rename_buf.push_str(&t);
+                cx.notify();
+            }
+            return;
+        }
         // 大纲过滤输入态：字符写进过滤词，不碰文档
         if self.outline_filter_on {
             let t: String = new_text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
@@ -5037,6 +5194,64 @@ impl Render for MarkDocs {
             } else {
                 div()
             })
+            // 改名浮层（Ctrl+Shift+M）：输入新名字，回车确认
+            .child(if self.rename_open && !self.pending_close {
+                let panel = div()
+                    .w(px(520.0))
+                    .p_3()
+                    .rounded(px(10.0))
+                    .bg(rgb(th().on_accent))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(th().muted))
+                                    .child("重命名"),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .text_color(rgb(th().text))
+                                    .child(format!("{}▏.md", self.rename_buf)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(th().muted))
+                            .child(if self.palette.ready() {
+                                "全库指向这个名字的双链与链接会一起改 · Enter 确认 · Esc 取消"
+                            } else {
+                                "还没有索引：只改文件名，引用不会被改写"
+                            }),
+                    );
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgba(th().mask))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            this.rename_open = false;
+                            cx.notify();
+                        }),
+                    )
+                    .child(panel)
+            } else {
+                div()
+            })
             // 最近打开浮层：盖一层遮罩，点空白处关掉，点一行就打开那个文件
             .child(if self.show_recent && !self.pending_close {
                 let mut panel = div()
@@ -5511,6 +5726,7 @@ fn main() {
         KeyBinding::new("ctrl-shift-b", ToggleExportPanel, None),
         KeyBinding::new("ctrl-shift-n", ToggleNav, None),
         KeyBinding::new("ctrl-shift-i", ToggleBacklinks, None),
+        KeyBinding::new("ctrl-shift-m", RenameFile, None),
         ]);
 
         let bounds = Bounds::centered(None, size(px(700.0), px(462.0)), cx);
@@ -5577,6 +5793,8 @@ fn main() {
                     search_cur: 0,
                     replace_open: false,
                     replace_with: String::new(),
+                    rename_open: false,
+                    rename_buf: String::new(),
                     replace_focus: 0,
                     task_boxes: Vec::new(),
                         fold_boxes: Vec::new(),
