@@ -920,6 +920,53 @@ mod tests {
     }
 
     #[test]
+    fn rename_plan_then_apply_on_real_files() {
+        // 端到端：真建目录、真读盘、真改名，验证改完的引用能重新解析
+        let dir = std::env::temp_dir().join(format!("markdocs-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("notes")).unwrap();
+        let a = dir.join("notes/旧桥.md");
+        let b = dir.join("索引.md");
+        std::fs::write(&a, "# 旧桥\n\n正文\n").unwrap();
+        std::fs::write(&b, "# 索引\n\n见 [[旧桥|那座桥]] 与 [链接](notes/旧桥.md#正文)\n").unwrap();
+
+        let mut files = vec![a.clone(), b.clone()];
+        files.sort();
+        let entries: Vec<FileEntry> = files
+            .iter()
+            .map(|p| parse_entry(p, &std::fs::read_to_string(p).unwrap()))
+            .collect();
+        let idx = WorkspaceIndex::build(entries);
+
+        let plan = idx
+            .rename_plan("旧桥", "新桥", None, |p| {
+                let s = std::fs::read_to_string(p).ok()?;
+                let h = fnv1a(s.as_bytes());
+                Some((s, h))
+            })
+            .unwrap();
+        assert_eq!(plan.edits.len(), 1, "只有索引.md 要改");
+        for e in &plan.edits {
+            std::fs::write(&e.path, &e.after).unwrap();
+        }
+        let new_a = dir.join("notes/新桥.md");
+        std::fs::rename(&a, &new_a).unwrap();
+
+        let after = std::fs::read_to_string(&b).unwrap();
+        assert!(after.contains("[[新桥|那座桥]]"), "{after}");
+        assert!(after.contains("notes/%E6%96%B0%E6%A1%A5.md#正文"), "{after}");
+        // 改完再建一次索引：新名字能解析到，旧名字断链
+        let entries: Vec<FileEntry> = vec![
+            parse_entry(&new_a, &std::fs::read_to_string(&new_a).unwrap()),
+            parse_entry(&b, &after),
+        ];
+        let idx2 = WorkspaceIndex::build(entries);
+        assert!(idx2.resolve_wiki("新桥").is_ok());
+        assert_eq!(idx2.resolve_wiki("旧桥"), Err(0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn parse_entry_takes_h1_and_headings() {
         let e = entry(
             "01.md",
