@@ -77,6 +77,9 @@ shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知
 | `Ctrl+F` | 查找（输入即定位，`Enter` 下一个，`Esc` 关闭） |
 | `Ctrl+H` | 替换：`Tab` 在「查找」「替换为」之间切换，`Enter` 替换当前，`Ctrl+Enter` 全部替换（整篇一条撤销） |
 | `Ctrl+P` | 快速打开：整个项目的 `.md` 建索引，输入文件名/标题/正文即时筛，`↑↓` 选、`Enter` 打开 |
+| `Ctrl+点击 [[双链]]` | 跳到那篇笔记（紫=唯一命中、红=断链或重名、蓝=普通链接） |
+| `Ctrl+Shift+I` | 反链面板：谁用 `[[本文]]` 指过来（文件名 + 行号 + 原文片段），`↑↓` 选、`Enter` 跳、`Esc` 关 |
+| `Ctrl+Shift+M` | 重命名当前文件：先落盘，再改文件名，并把全库 `[[旧名]]` 与 `[文字](旧名.md)` 一起改掉（保留别名、目录、`#锚点`；代码块与行内代码不动） |
 | 点右下角「反馈」 | 用默认邮件客户端写一封反馈信（不上报任何数据） |
 | `Ctrl+Shift+E` | 导出 HTML（存到当前文档同名 .html） |
 | `Ctrl+Shift+B` | 导出面板：HTML 整书 / PDF 打印页 / Word(.docx) / EPUB / 静态网站 / 发布成网站（按项目整书导出，不改写源 .md） |
@@ -146,6 +149,8 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 `MARKDOCS_EXPORT_BOOK=<目录>` 启动即按项目整书导出全部四种形态到 `目录/{html,docx,epub,site}`，结果写进状态栏（导出面板的选择路径对话框同样没法自动确认，所以用钩子绕开）。
 `MARKDOCS_EXPORT_PANEL=1` 启动即把导出面板摆出来（截图用）；`MARKDOCS_ABOUT=1` 摆出「关于」面板（版本 + 快捷键一览）；`MARKDOCS_MENU="file|edit|view|export"` 启动即展开对应菜单下拉；`MARKDOCS_NAV=0` 启动即收起左侧项目导航（默认展开）。
 `MARKDOCS_INSTANCE_PORT=<端口>` 改单实例回环端口（默认 47823）：同一个 worktree 里另跑实例截图、或两个 worktree 同时调试时不会互相转发文件而退出。
+
+`MARKDOCS_BACKLINKS=1` 启动即打开反链面板（`Ctrl+Shift+I` 的物理按键路径抢不到前台）；`MARKDOCS_PANGU=0` 关掉中西文自动间距（对照截图用：开/关各拍一张就能看出空隙差别）。
 
 `MARKDOCS_FONT=21` 指定启动字号、`MARKDOCS_ZOOM="+4"` 启动后走一遍缩放动作（`Ctrl+=` 在本机抢不到前台）、`MARKDOCS_UI_FILE=<路径>` 把主题/字号那份状态指到别处（单测就靠它不碰用户真实的那份）。
 
