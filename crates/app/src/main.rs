@@ -539,13 +539,22 @@ fn resolve_image_path(url: &str, base_dir: Option<&std::path::Path>) -> Option<s
 }
 
 /// 只读文件头拿尺寸，不解码整张图 —— 打开大文档时用它占位。
-fn image_size(url: &str, base_dir: Option<&std::path::Path>) -> Option<(f32, f32)> {
+///
+/// `scale` 是窗口的缩放因子（200% 屏 = 2.0）。图片像素要除以它再当逻辑像素用，
+/// 否则一张 420px 宽的图在 200% 屏上会被拉到 840 设备像素，糊成一片——那正是
+/// 「1 像素 = 1 逻辑像素」这段原型期的遗留问题。
+fn image_size(
+    url: &str,
+    base_dir: Option<&std::path::Path>,
+    scale: f32,
+) -> Option<(f32, f32)> {
     let path = resolve_image_path(url, base_dir)?;
     let (w, h) = image::image_dimensions(&path).ok()?;
     if w == 0 || h == 0 {
         return None;
     }
-    Some((w as f32, h as f32))
+    let s = if scale > 0.0 { scale } else { 1.0 };
+    Some((w as f32 / s, h as f32 / s))
 }
 
 /// 解码成 GPUI 能画的位图。
@@ -870,7 +879,16 @@ impl Element for DocElement {
                             let runs = if is_code {
                                 build_code_runs(&tokens, d0..d1, body_font)
                             } else {
-                                build_runs(&disp, d0..d1, body_font, text_style.color, font_px, &link_spans)
+                                build_runs(
+                                    &disp,
+                                    d0..d1,
+                                    body_font,
+                                    text_style.color,
+                                    font_px,
+                                    &link_spans,
+                                    // 标题整体加粗，和 Typora 的观感一致
+                                    matches!(br.kind, BlockKind::Heading(_)),
+                                )
                             };
                             let shaped = window
                                 .text_system()
@@ -1070,6 +1088,8 @@ fn build_runs(
     font_px: Pixels,
     // 链接的显示区间（已由源区间换算过），落在里面的文字改蓝色 + 下划线
     links: &[(usize, usize)],
+    // 标题块：整块按粗体排，行内 `**` 只是让它还是粗体
+    heading: bool,
 ) -> Vec<TextRun> {
     let _ = font_px;
     let mut runs: Vec<TextRun> = Vec::new();
@@ -1080,7 +1100,7 @@ fn build_runs(
             continue;
         }
         let mut f = base_font.clone();
-        f.weight = if seg.style.bold {
+        f.weight = if seg.style.bold || heading {
             FontWeight::BOLD
         } else {
             FontWeight::NORMAL
@@ -1158,7 +1178,7 @@ fn build_code_runs(
 ) -> Vec<TextRun> {
     let default_color: gpui::Hsla = rgb(0x24292f).into();
     let mut runs: Vec<TextRun> = Vec::new();
-    let mut push = |runs: &mut Vec<TextRun>, a: usize, b: usize, color: gpui::Hsla| {
+    let push = |runs: &mut Vec<TextRun>, a: usize, b: usize, color: gpui::Hsla| {
         if b <= a {
             return;
         }
@@ -1733,6 +1753,8 @@ fn build_editor(
     base_dir: Option<&std::path::Path>,
 ) -> Editor {
     let widths = measure_chars(window, source);
+    // 图片尺寸按窗口缩放因子折算成逻辑像素，200% 屏上才是 1:1 设备像素
+    let scale = f32::from(window.scale_factor());
     let metrics = Metrics {
         font_size: FONT_SIZE,
         line_ratio: LINE_RATIO,
@@ -1756,14 +1778,14 @@ fn build_editor(
                 .images
                 .into_iter()
                 .map(|mut im| {
-                    im.size = image_size(&im.url, base_dir);
+                    im.size = image_size(&im.url, base_dir, scale);
                     im
                 })
                 .collect();
         }
         // 图片块：读文件头拿到原始像素尺寸，排版才能保持比例
         if kind == BlockKind::Image {
-            if let Some((w, h)) = image_size(&b.text, base_dir) {
+            if let Some((w, h)) = image_size(&b.text, base_dir, scale) {
                 b = b.with_image(w, h);
             }
         }

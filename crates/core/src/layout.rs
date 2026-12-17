@@ -214,6 +214,76 @@ impl ParaLayout {
         }
         (0, 0.0, 0.0)
     }
+
+    /// 块内某字节的行内 x（逐字累加宽度）。
+    /// 上下移动用得上：换行后要在目标行找回同一个 x。
+    pub fn x_of(&self, byte: usize, block: &Block, metrics: &Metrics) -> f32 {
+        let scale = Metrics::scale_for(block.kind);
+        let style = if matches!(block.kind, BlockKind::CodeFence(_)) {
+            Style {
+                code: true,
+                ..Style::PLAIN
+            }
+        } else {
+            Style::PLAIN
+        };
+        let mut x = 0.0f32;
+        let mut i = 0usize;
+        for ch in block.text.chars() {
+            let next = i + ch.len_utf8();
+            if next > byte {
+                break;
+            }
+            // 图片在文本里占一个 U+FFFC，宽度按它自己的显示宽度算
+            if ch == crate::model::OBJ_CHAR {
+                if let Some(im) = block.images.iter().find(|im| im.pos == i) {
+                    let (iw, _) = im
+                        .size
+                        .unwrap_or((metrics.max_width, metrics.max_width * 0.5));
+                    x += metrics.max_width.min(iw) + OBJ_HGAP;
+                    i = next;
+                    continue;
+                }
+            }
+            x += metrics.char_width(ch, style, scale);
+            i = next;
+        }
+        x
+    }
+
+    /// 行内 x → 该行最近的字节边界（x 是行内相对坐标，左右两边取更近的那个）。
+    pub fn byte_at_x(&self, line: usize, target: f32, block: &Block, metrics: &Metrics) -> usize {
+        let Some(l) = self.lines.get(line) else {
+            return block.text.len();
+        };
+        // x_of 给的是块内绝对 x，这里要换成相对于本行行首的偏移
+        let base = self.x_of(l.start, block, metrics);
+        let mut best = l.start;
+        let mut best_d = f32::MAX;
+        let mut byte = l.start;
+        loop {
+            let d = ((self.x_of(byte, block, metrics) - base) - target).abs();
+            if d < best_d {
+                best_d = d;
+                best = byte;
+            }
+            if byte >= l.end {
+                break;
+            }
+            byte = match block.text[byte..].chars().next() {
+                Some(c) => byte + c.len_utf8(),
+                None => break,
+            };
+        }
+        best
+    }
+
+    /// 某字节在它所在行里的相对 x（配合 `byte_at_x` 使用）。
+    pub fn x_in_line(&self, byte: usize, block: &Block, metrics: &Metrics) -> f32 {
+        let (line, _, _) = self.locate(byte, metrics, block.kind);
+        let start = self.lines.get(line).map(|l| l.start).unwrap_or(0);
+        self.x_of(byte, block, metrics) - self.x_of(start, block, metrics)
+    }
 }
 
 /// 排版一个段落。`ghost` 为光标在该块时额外插入的标记（只影响宽度与绘制）。
@@ -234,8 +304,9 @@ pub fn layout_block(
     } else {
         Style::PLAIN
     };
-    // 续行缩进：代码块不缩进（缩进会破坏代码的可读性），其余块续行悬挂缩进。
-    let cont = if is_code {
+    // 续行缩进：代码块不缩进（缩进会破坏代码的可读性）；标题也不缩进——
+    // 标题折行本来就短，缩进去反而像正文的续行，和 Typora 的观感不一致。
+    let cont = if is_code || matches!(block.kind, BlockKind::Heading(_)) {
         0.0
     } else {
         metrics.continuation_indent * scale
@@ -746,6 +817,57 @@ impl LayoutCache {
 mod tests {
     use super::*;
     use crate::model::BlockKind;
+
+    #[test]
+    fn heading_wraps_without_continuation_indent() {
+        // 每个字符固定 10 宽，行宽上限 100：标题续行不缩进就该塞满整行
+        let m = Metrics {
+            max_width: 100.0,
+            continuation_indent: 18.0,
+            ..Metrics::default()
+        }
+        .with_measure(|_| 10.0);
+        let text: String = "中".repeat(30);
+        let h = Block::new(1, BlockKind::Heading(1), text.clone());
+        let lh = layout_block(&h, &m, &[]);
+        assert!(lh.lines.len() > 1, "这段标题应该折行");
+        let hs = Metrics::scale_for(BlockKind::Heading(1));
+        let cap = 100.0 / (10.0 * hs);
+        for (i, line) in lh.lines.iter().enumerate() {
+            let chars = (line.end - line.start) / 3; // 中 是 3 字节
+            let expect = if i + 1 == lh.lines.len() {
+                chars
+            } else {
+                cap.floor() as usize
+            };
+            assert_eq!(chars, expect, "标题第 {i} 行应塞满整行（不悬挂缩进）");
+        }
+
+        // 正文的续行要少塞一些：可用宽度被缩进吃掉
+        let p = Block::new(2, BlockKind::Paragraph, text);
+        let lp = layout_block(&p, &m, &[]);
+        let ps = Metrics::scale_for(BlockKind::Paragraph);
+        let per = 10.0 * ps;
+        let cap_p = ((100.0 - 18.0 * ps) / per).floor() as usize;
+        let second = &lp.lines[1];
+        assert_eq!(
+            (second.end - second.start) / 3,
+            cap_p,
+            "正文续行按 (行宽 - 缩进) 断行"
+        );
+    }
+
+    #[test]
+    fn x_of_and_byte_at_x_are_inverse_on_a_line() {
+        let m = Metrics::default();
+        let b = Block::new(1, BlockKind::Paragraph, "abcdef");
+        let l = layout_block(&b, &m, &[]);
+        for (i, _) in b.text.char_indices() {
+            let x = l.x_of(i, &b, &m);
+            let back = l.byte_at_x(0, x, &b, &m);
+            assert_eq!(back, i, "x={x} 应还原回字节 {i}");
+        }
+    }
 
     #[test]
     fn empty_block_still_has_one_line() {

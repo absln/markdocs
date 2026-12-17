@@ -21,6 +21,7 @@ vendor/               gpui 0.3.0 / gpui-macros 0.3.0 的本地补丁
 demo.md               功能演示：块级图片与加粗对照
 demo-inline.md        功能演示：段落内与文字同 baseline 的行内图片
 demo-links.md        功能演示：行内链接、幽灵方括号、Ctrl+点击
+demo-heading.md      功能演示：标题折行不缩进 vs 正文续行缩进
 demo-icon.png         72×24 的小图标，专为演示"和文字同一行"准备
 shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知）
 ```
@@ -47,6 +48,7 @@ cargo run -p markdocs-app -- .\README.md      # 打开任意 md
 cargo run -p markdocs-app -- .\demo.md        # 图片与加粗的演示
 cargo run -p markdocs-app -- .\demo-inline.md # 段落内的行内图片对象
 cargo run -p markdocs-app -- .\demo-links.md  # 行内链接、幽灵方括号、Ctrl+点击
+cargo run -p markdocs-app -- .\demo-heading.md # 标题折行不缩进 vs 正文续行缩进
 cargo test -p markdocs-core
 cargo run --release --example bench -p markdocs-core
 
@@ -113,20 +115,19 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 状态栏是正文下方独立的一行（不是浮层）：正文区 `flex_1` 占满剩余高度，状态栏通栏不透明，读长链接提示时不会和正文糊在一起。
 - **文件管理**：`Ctrl+O` / `Ctrl+Shift+S` 走 GPUI 内置的 `cx.prompt_for_paths` 与 `cx.prompt_for_new_path`（Windows 侧就是 `IFileOpenDialog` / `IFileSaveDialog`，不用自己写 COM）。对话框是异步的：`cx.spawn_in(window, …)` 等 `oneshot` 回来，再 `update_in` 回到视图线程改状态，等待期间界面照常绘制。打开新文件会重新测字宽、重建文档并清掉图片缓存；另存为成功后当前文档改指新路径，`base_dir` 跟着换，相对路径图片才不会指向旧目录。
 - **关窗未保存确认**：`window.on_window_should_close` 返回 `false` 就能拦住关闭，然后由视图层自己画确认层（`pending_close`）——不用系统 `MessageBox`，因为弹层在自绘坐标系里，截图和自动化都验得到，也不会让平台线程阻塞在我们的回调里。三个出口：保存并关闭（写盘成功才关）、不保存、取消。
+- **标题**：整块按粗体排（`build_runs` 的 `heading` 参数），字号按级别缩放；标题折行不做悬挂缩进——缩进只对正文段落生效，标题续行和首行左对齐，和 Typora 的观感一致。
+- **图片按屏幕缩放因子折算尺寸**：窗口 scale=2.0 时，一张 420px 宽的图按 210 逻辑像素摆放，正好一像素对应一个设备像素，不再被放大到 840 设备像素糊成一片。折算发生在 `image_size()`，核心库仍然只认"逻辑像素"这一个数字，换 100% 屏或改缩放比例都不用动排版代码。
+- **上下方向键按列穿行**：`Editor.goal_x` 记住首次按上下键时的行内 x，之后逐行用 `ParaLayout::byte_at_x` 找回同一列，跨块时也按列还原到上一块的最后一行；横向移动、输入、撤销这些操作会清掉 `goal_x`，所以只有连续上下才会"沿一条竖线走"。
 - 断行规则：中文可以在任意字间断，只有切在拉丁单词中间时才回退到上一个空格。空块只占一个空行，读进来再写出去不会把空行翻倍。
 
 ## 已知缺口
 
-- 标题只有字号缩放，没有加粗字重。
 - 关窗确认层的「保存并关闭」在文档还没有路径时不会直接关，而是转去另存为——存完要再关一次。做成一键「另存为 → 关窗」需要一个临时状态位，暂时按前者处理。
 - `Ctrl+O` 遇到脏文档只提示、不弹三选一确认层，需要先保存或先关窗放弃。
 - 没有「最近打开」、没有拖拽打开文件、没有多标签。
 - 只支持 `**` `*` `` ` `` `~~` 四种行内样式加 `[文字](地址)` 链接，无表格、无引用式链接（`[a]: url`）、无自动识别裸 URL。
 - 图片只支持本地文件（相对路径按文档所在目录解析），网络图、GIF 动画、SVG 都不处理；不能拖拽缩放，alt 不会保存（编辑后再序列化会变成 `![](url)`）。行内图片的行高规则是固定阈值（1.6 倍行高），不做 baseline 的精确对齐——图片底边贴行底，而不是严格的字母基线。
-- 图片按 1 像素 = 1 逻辑像素摆放，所以在 200% 缩放的屏幕上会被放大一倍，看起来偏软。
 - 代码块着色是词法级：多行字符串、宏、泛型嵌套这类上下文相关的东西不保证正确。
-- 光标跨行垂直移动按行号近似，不做 x 坐标保持。
-- 续行缩进对标题也生效（标题折行时会缩进），没有单独排除。
 - `Ctrl+S` 的物理按键路径没在本机做过自动化验证（Windows 前台锁定，脚本抢不到焦点），但按键映射与"序列化 → 写盘"这条链路已由 `examples/roundtrip` 覆盖。
 
 ## GPUI 0.3.0 在本机编译的补丁

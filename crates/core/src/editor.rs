@@ -43,6 +43,8 @@ pub struct Editor {
     /// 每次文档内容变化就 +1。视图层拿它和「上次保存时的 revision」比对，
     /// 判定有无未保存改动 —— 比每次按键都序列化全文比对要便宜几个数量级。
     pub revision: u64,
+    /// 上下移动的目标列（行内 x）。只在连续上下穿行时沿用，别的操作会清掉。
+    pub goal_x: Option<f32>,
 }
 
 impl Editor {
@@ -58,6 +60,7 @@ impl Editor {
             scroll: 0.0,
             viewport_height: 900.0,
             revision: 0,
+            goal_x: None,
         };
         let n = e.doc.blocks.len();
         e.layout.sync_len(n);
@@ -114,6 +117,8 @@ impl Editor {
 
     fn touch(&mut self, idx: usize) {
         self.revision += 1;
+        // 内容变了，之前记住的目标列就不作数了
+        self.goal_x = None;
         if let Some(b) = self.doc.blocks.get_mut(idx) {
             b.touch();
             b.normalize_runs();
@@ -127,6 +132,7 @@ impl Editor {
     pub fn set_caret(&mut self, block: usize, byte: usize) {
         self.caret = Caret { block, byte };
         self.anchor = None;
+        self.goal_x = None;
     }
 
     /// 在光标处插入文本。样式继承左邻字符（在加粗里打字保持加粗）。
@@ -357,6 +363,7 @@ impl Editor {
 
     pub fn move_left(&mut self, extend: bool) {
         self.set_anchor(extend);
+        self.goal_x = None;
         let b = &self.doc.blocks[self.caret.block];
         if self.caret.byte > 0 {
             self.caret.byte = offsets::cluster_step_left(&b.text, self.caret.byte, 1);
@@ -368,6 +375,7 @@ impl Editor {
 
     pub fn move_right(&mut self, extend: bool) {
         self.set_anchor(extend);
+        self.goal_x = None;
         let b = &self.doc.blocks[self.caret.block];
         if self.caret.byte < b.text.len() {
             self.caret.byte = offsets::cluster_step_right(&b.text, self.caret.byte, 1);
@@ -380,16 +388,34 @@ impl Editor {
     /// 上下移动：先按当前段落的行号换行，行号出界则换块。
     pub fn move_vertical(&mut self, dir: i32, extend: bool) {
         self.set_anchor(extend);
-        let layout = self.layout.get(self.caret.block, &self.doc.blocks[self.caret.block].clone());
-        let (line, _, _) = layout.locate(self.caret.byte, self.layout.metrics(), self.doc.blocks[self.caret.block].kind);
+        let i = self.caret.block;
+        let kind = self.doc.blocks[i].kind;
+        let layout = self.layout.get(i, &self.doc.blocks[i].clone());
+        let metrics = self.layout.metrics().clone();
+        let (line, _, _) = layout.locate(self.caret.byte, &metrics, kind);
+        // 目标列：第一次按上下键时用当前 x，之后一直沿用，
+        // 这样连续上下穿行是"沿一条竖线走"，不会每换一行就往行尾漂。
+        let goal = match self.goal_x {
+            Some(x) => x,
+            None => {
+                let x = layout.x_in_line(self.caret.byte, &self.doc.blocks[i], &metrics);
+                self.goal_x = Some(x);
+                x
+            }
+        };
         let target = line as i32 + dir;
         if target >= 0 && (target as usize) < layout.lines.len() {
-            let l = &layout.lines[target as usize];
-            self.caret.byte = l.start.min(self.doc.blocks[self.caret.block].text.len());
+            let t = target as usize;
+            self.caret.byte = layout.byte_at_x(t, goal, &self.doc.blocks[i], &metrics);
         } else if dir < 0 && self.caret.block > 0 {
+            // 跨块向上：落到上一块的最后一行，同样按列还原
             self.caret.block -= 1;
-            self.caret.byte = self.doc.blocks[self.caret.block].text.len();
+            let j = self.caret.block;
+            let l2 = self.layout.get(j, &self.doc.blocks[j].clone());
+            let last = l2.lines.len().saturating_sub(1);
+            self.caret.byte = l2.byte_at_x(last, goal, &self.doc.blocks[j], &metrics);
         } else if dir > 0 && self.caret.block + 1 < self.doc.blocks.len() {
+            // 跨块向下：落到下一块的第一行第一列
             self.caret.block += 1;
             self.caret.byte = 0;
         }
@@ -613,6 +639,69 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertical_move_keeps_the_column() {
+        // 窄版心，保证每行都能折。第一行放 "abcdefg..." 这种等宽串，
+        // 光标停在第一行第 4 个字符处，往下两行应该还落在同一列附近。
+        let m = Metrics {
+            max_width: 60.0,
+            ..Metrics::default()
+        }
+        .with_measure(|_| 10.0);
+        let mut doc = Document::default();
+        let id = doc.alloc_id();
+        doc.blocks.push(Block::new(
+            id,
+            BlockKind::Paragraph,
+            "abcdefghijklmnopqrstuvwxyz",
+        ));
+        let mut e = Editor::new(doc, m);
+        e.set_caret(0, 3);
+        let l = e.layout.get(0, &e.doc.blocks[0].clone());
+        assert!(l.lines.len() >= 3, "这段应该折成多行");
+        let x0 = l.x_in_line(3, &e.doc.blocks[0], e.layout.metrics());
+
+        e.move_vertical(1, false);
+        let x1 = e
+            .layout
+            .get(0, &e.doc.blocks[0].clone())
+            .x_in_line(e.caret.byte, &e.doc.blocks[0], e.layout.metrics());
+        assert!(
+            (x1 - x0).abs() < 0.01,
+            "换行后应保持同一列：x0={x0} x1={x1}"
+        );
+
+        // 继续往下，goal_x 仍然沿用最初那一列
+        e.move_vertical(1, false);
+        let x2 = e
+            .layout
+            .get(0, &e.doc.blocks[0].clone())
+            .x_in_line(e.caret.byte, &e.doc.blocks[0], e.layout.metrics());
+        assert!((x2 - x0).abs() < 0.01, "连续下移不该往行尾漂");
+    }
+
+    #[test]
+    fn horizontal_move_resets_the_goal_column() {
+        let m = Metrics {
+            max_width: 60.0,
+            ..Metrics::default()
+        }
+        .with_measure(|_| 10.0);
+        let mut doc = Document::default();
+        let id = doc.alloc_id();
+        doc.blocks.push(Block::new(
+            id,
+            BlockKind::Paragraph,
+            "abcdefghijklmnopqrstuvwxyz",
+        ));
+        let mut e = Editor::new(doc, m);
+        e.set_caret(0, 3);
+        e.move_vertical(1, false);
+        assert!(e.goal_x.is_some());
+        e.move_right(false);
+        assert!(e.goal_x.is_none(), "横向移动后目标列应清空");
+    }
 
     #[test]
     fn revision_tracks_edits_for_dirty_flag() {
