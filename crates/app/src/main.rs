@@ -644,7 +644,7 @@ impl MarkDocs {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("打开 Markdown".into()),
+            prompt: Some("打开 Markdown / Word / PDF / HTML".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let picked = match rx.await {
@@ -674,15 +674,18 @@ impl MarkDocs {
             cx.notify();
             return;
         }
-        let source = match std::fs::read_to_string(path) {
-            Ok(s) => s,
+        use markdocs_core::import::SourceKind;
+        let kind = SourceKind::of_path(path);
+        // Word / PDF / HTML 先转成 Markdown 再进编辑器；落盘目标换成同名的 .md
+        let (source, picked, note, assets) = match load_source(path) {
+            Ok(v) => v,
             Err(e) => {
-                self.status = Some(format!("读取失败：{e}"));
+                self.status = Some(e);
                 cx.notify();
                 return;
             }
         };
-        let picked = path.to_path_buf();
+        let asset_note = write_assets(&picked, &assets);
         let base_dir = picked.parent().map(|d| d.to_path_buf());
         let editor = build_editor(window, &source, base_dir.as_deref());
         let new_doc = Doc {
@@ -704,15 +707,30 @@ impl MarkDocs {
             self.base_dir = new_doc.base_dir;
             self.images.clear();
         }
-        self.saved_rev = self.editor.revision;
+        // 导入来的文档在硬盘上还不存在，要先当成「有未保存改动」，
+        // 否则标签不显示 ● 、关窗也不提醒，用户会以为已经落盘了
+        self.saved_rev = if kind == SourceKind::Markdown {
+            self.editor.revision
+        } else {
+            0
+        };
         self.title_cache.clear();
-        self.status = None;
+        self.status = if note.is_empty() {
+            None
+        } else {
+            let name = picked
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            Some(format!("{note}{asset_note}：按 Ctrl+S 保存为 {name}"))
+        };
         self.show_recent = false;
         self.search_open = false;
         self.search_hits.clear();
         self.search_query.clear();
         self.last_caret = None;
-        recent_touch(&mut self.recent, &picked);
+        // 最近列表记录**来源文件**：点它等于再做一次导入，比记住还没生成的 .md 更有意义
+        recent_touch(&mut self.recent, path);
         cx.notify();
     }
 
@@ -3463,6 +3481,46 @@ fn measure_chars(window: &mut Window, text: &str) -> HashMap<char, f32> {
 
 /// 从 markdown 源文建一个 Editor：量字宽 → 解析块 → 填图片尺寸。
 /// 启动和 Ctrl+O 打开文件都走这条路，保证两条入口的排版参数完全一致。
+/// 读一个文件；Word / PDF / HTML 先转成 Markdown。
+/// 返回 (正文, 落盘目标, 说明, 附带资源)。落盘目标对导入文件是「同目录 + 同名 .md」。
+fn load_source(
+    path: &std::path::Path,
+) -> Result<(String, std::path::PathBuf, String, Vec<(String, Vec<u8>)>), String> {
+    use markdocs_core::import::SourceKind;
+    if SourceKind::of_path(path) == SourceKind::Markdown {
+        let src = std::fs::read_to_string(path).map_err(|e| format!("读取失败：{e}"))?;
+        return Ok((src, path.to_path_buf(), String::new(), Vec::new()));
+    }
+    let imp = markdocs_core::import::from_path(path).map_err(|e| format!("导入失败：{e}"))?;
+    Ok((
+        imp.markdown,
+        markdocs_core::import::target_path(path),
+        imp.note,
+        imp.assets,
+    ))
+}
+
+/// 把导入带出来的图片写到 `<名字>.assets/`（正文里的相对路径已经指向那里）。
+fn write_assets(target: &std::path::Path, assets: &[(String, Vec<u8>)]) -> String {
+    if assets.is_empty() {
+        return String::new();
+    }
+    let dir = target
+        .parent()
+        .map(|d| d.to_path_buf())
+        .unwrap_or_default();
+    for (rel, data) in assets {
+        let full = dir.join(rel);
+        if let Some(parent) = full.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::write(&full, data).is_err() {
+            return "（有图片没写出来）".to_string();
+        }
+    }
+    String::new()
+}
+
 fn build_editor(
     window: &mut Window,
     source: &str,
@@ -3686,11 +3744,22 @@ fn main() {
         load_cjk_font(cx);
 
         let arg = std::env::args().nth(1);
-        let path = arg.as_ref().map(std::path::PathBuf::from);
-        let source = arg
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .unwrap_or_else(sample_document);
+        let arg_path = arg.as_ref().map(std::path::PathBuf::from);
+        // 启动参数走与「打开文件」同一套逻辑：Word/PDF/HTML 先转 Markdown，
+        // 落盘目标换成同名 .md（以前这里直接 read_to_string，二进制文件读不出就
+        // 退回示例文档，Ctrl+S 会把示例文档写回原文件——踩过这个坑）
+        let (source, path, start_note) = match arg_path.as_ref().and_then(|p| load_source(p).ok()) {
+            Some((src, target, note, assets)) => {
+                let extra = write_assets(&target, &assets);
+                let note = if note.is_empty() {
+                    None
+                } else {
+                    Some(format!("{note}{extra}：按 Ctrl+S 保存为 {}", target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()))
+                };
+                (src, Some(target), note)
+            }
+            None => (sample_document(), None, None),
+        };
         let title = match &path {
             Some(p) => format!(
                 "MarkDocs — {}",
@@ -3776,7 +3845,7 @@ fn main() {
                     last_caret: None,
                     selecting: false,
                     path: path.clone(),
-                    status: None,
+                    status: start_note.clone(),
                     saved_rev: 0,
                     title_cache: title.clone(),
                     images: HashMap::new(),
@@ -3825,6 +3894,16 @@ fn main() {
                 // 调试入口：MARKDOCS_CLOSE=1 启动后关掉当前标签（对应 Ctrl+W）
                 if std::env::var("MARKDOCS_CLOSE").map(|v| v == "1").unwrap_or(false) {
                     view.update(cx, |v, cx| v.close_tab(window, cx));
+                }
+                // 调试入口：MARKDOCS_SAVE=1 启动后立刻保存一次（对应 Ctrl+S）。
+                // Ctrl+S 的物理按键路径在本机抢不到前台，验证「导入后落成同名 .md」只能走这里。
+                if std::env::var("MARKDOCS_SAVE").map(|v| v == "1").unwrap_or(false) {
+                    view.update(cx, |v, cx| {
+                        if let Some(p) = v.path.clone() {
+                            v.save_to(p);
+                            cx.notify();
+                        }
+                    });
                 }
                 // 调试入口：MARKDOCS_ZOOM="+3" / "-2" / "0" 启动后就走一遍缩放动作
                 // （Ctrl+= 这类键位在本机抢不到前台，只能这样验「改字号后真的重排了」）

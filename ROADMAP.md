@@ -23,9 +23,8 @@
 | 字号可调 + 主题/字号持久化 | `core/layout.rs`、`app/main.rs` | 单测（缓存重建 + ui.txt 往返）+ `markdocs-font.png` |
 | 代码块语言标签条 + 折叠 | `core/model.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 5 项单测 + `markdocs-code-fold.png`、`markdocs-code-lang.png` |
 | 行间公式（自研盒模型） | `core/math.rs`、`core/inline.rs`、`core/layout.rs`、`core/export.rs`、`app/main.rs` | 9 项单测 + `markdocs-math.png`、`markdocs-math-dark.png` |
-| Mermaid 流程图（自研分层布局） | `core/mermaid.rs`、`core/layout.rs`、`app/main.rs` | 10 项单测 + `markdocs-mermaid.png`、`markdocs-mermaid-lr.png`、`markdocs-mermaid-dark.png` |
-
-## 优先级队列
+| Mermaid 流程图（自研分层布局） | `core/mermaid.rs`、`core/layout.rs`、`app/main.rs` | 10 项单测 + `markdocs-mermaid.png`、`markdocs-mermaid-lr.png`、`markdocs-mermaid-dark.png` || 打开 Word / PDF / HTML（转 Markdown） | `core/import.rs`、`app/main.rs` | 8 项单测 + `markdocs-import-docx.png`、`markdocs-import-html.png`、`markdocs-import-pdf.png` |
+| 打开 Word / PDF / HTML（转 Markdown） | `core/import.rs`、`app/main.rs` | 8 项单测 + `markdocs-import-docx.png`、`markdocs-import-html.png`、`markdocs-import-pdf.png` |
 
 按「用户每天都会用到」→「偶尔用到」排序。每项都写清落点，避免又变成纸上分析。
 
@@ -80,6 +79,10 @@
     未做：`sequenceDiagram` / `classDiagram` / `gantt` / `pie` 等其它图种、`subgraph` 分组、`classDef` 配色、超宽图缩放、导出 HTML 里把图带上。
 19. **增量解析（3 天）**：现在打开文档是「全量 parse + 全量首排」。长文档二次打开可以按块缓存 parse 结果（key = 源行哈希），首屏只排可见块。
 
+20. ~~**打开 Word / PDF / HTML**~~ ✅ 用户直接要的：`Ctrl+O` 或拖进来打开 `.docx` / `.pdf` / `.html`，自动转 Markdown，`Ctrl+S` 落成同目录同名的 `.md`（`报告.docx` → `报告.md`）。
+    转换全在 `crates/core/src/import.rs`（纯函数 + 8 项单测，读文件由视图层做）：docx 自己解 zip 扫 `word/document.xml`，`w:pStyle` 认标题、run 级 `w:b`/`w:i` 按「已开着哪些」同步写标记、`numbering.xml` 的 `numFmt` 区分项目符号与有序编号、`w:tbl` 出 GFM 表、`a:blip` 顺 rels 把图片抽到 `<名字>.assets/`；PDF 只取文本层，按形态猜段落与标题、`•` 换 `- `；HTML 自己切标签做块级/行内映射与实体还原。
+    踩到的坑：`parse_attrs` 把属性名小写化，Word 的 `w:abstractNumId` / `r:embed` 全成小写后一个都查不到（编号全退化成无序、图片一张都抽不出来）；`<w:b/>` 是自闭合标签，不能靠结束标签关粗体，要按 run 复位；启动路径以前直接 `read_to_string`，二进制读不出就退回示例文档，按 Ctrl+S 会把示例文档写回原文件——改成与 `open_path` 共用 `load_source`。
+    未做：`w:styles.xml` 的样式继承（默认字号/字体）、页眉页脚/批注/文本框、OMML 公式、脚注、中文编号格式（一律输出 `1. 2.`）、单元格内行内样式；PDF 无字号信息所以标题一律 `##`、表格拍平成行、粗斜体丢失；HTML 不跑 CSS（`display:none` 的内容也会被转出来）。
 ## 工程债 / 风险清单
 
 | 项 | 影响 | 处理 |

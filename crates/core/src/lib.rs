@@ -13,6 +13,7 @@
 pub mod editor;
 pub mod export;
 pub mod highlight;
+pub mod import;
 pub mod inline;
 pub mod layout;
 pub mod math;

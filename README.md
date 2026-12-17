@@ -9,7 +9,7 @@
 ## 结构
 
 ```
-crates/core/          零依赖核心库（可单测、可基准）
+crates/core/          编辑器内核库（可单测、可基准）
   model.rs            Block / Run / Style / BlockKind / Document
   inline.rs           inline 语法解析、序列化、幽灵标记
   highlight.rs        代码块词法着色（关键字/字符串/注释/数字/类型）
@@ -18,6 +18,7 @@ crates/core/          零依赖核心库（可单测、可基准）
   editor.rs           光标、选区、输入、撤销、IME 组合
   math.rs             行间公式：LaTeX 子集解析 + TeX 盒子模型排版
   mermaid.rs          Mermaid flowchart 子集：解析 + 分层布局（不跑外部渲染器）
+  import.rs           Word(.docx) / PDF / HTML → Markdown
   export.rs           导出 HTML（直接翻模型，不重新解析 md）
 crates/app/           GPUI 视图层（Element + EntityInputHandler）
 vendor/               gpui 0.3.0 / gpui-macros 0.3.0 的本地补丁
@@ -30,7 +31,9 @@ demo-code-indent.md  功能演示：四空格缩进代码块
 demo-code-fold.md    功能演示：代码块语言标签条与折叠
 demo-math.md         功能演示：行间公式（分式、根号、上下标、求和号）
 demo-mermaid.md      功能演示：Mermaid 流程图（TD / LR、菱形判断、带标签的边）
+demo-import.html     功能演示：HTML 导入（标题/列表/代码块/表格/引用/图片）
 demo-icon.png         72×24 的小图标，专为演示"和文字同一行"准备
+make-demo-office.ps1  用本机 Word 生成 demo-import.docx / .pdf（中文正文、列表、表格、图片）
 shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知）
 ```
 
@@ -42,7 +45,7 @@ shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知
 | --- | --- |
 | `Ctrl+S` | 保存（未命名文档会转成「另存为」） |
 | `Ctrl+Shift+S` | 另存为，写成功后当前文档指向新文件 |
-| `Ctrl+O` | 打开另一个 .md（有未保存改动时先拦下来） |
+| `Ctrl+O` | 打开 .md / .docx / .pdf / .html（非 Markdown 会自动转成 Markdown） |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | 撤销 / 重做 |
 | `Ctrl+B` | 加粗 |
 | `Ctrl+A` | 全选 |
@@ -106,6 +109,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 
 `MARKDOCS_RECENT=0` 关掉"不带文件启动就弹最近打开"，截图不受历史记录干扰；`MARKDOCS_RECENT_FILE=<路径>` 把最近列表指到别处（单测就是靠它不碰用户真实的那份）。
 
+`MARKDOCS_SAVE=1` 启动后立刻保存一次（`Ctrl+S` 的物理按键路径在本机抢不到前台），用来验「打开 docx 后落成同名 .md」这条路。
 `MARKDOCS_EXPORT=<路径>` 启动就按 `Ctrl+Shift+E` 那条路导出一份 HTML（另存为对话框没法自动确认，所以绕开 prompt 直接写盘）。
 
 `MARKDOCS_FONT=21` 指定启动字号、`MARKDOCS_ZOOM="+4"` 启动后走一遍缩放动作（`Ctrl+=` 在本机抢不到前台）、`MARKDOCS_UI_FILE=<路径>` 把主题/字号那份状态指到别处（单测就靠它不碰用户真实的那份）。
@@ -233,6 +237,14 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
   视图层只搬东西：闭合形/折线交给 `PathBuilder`（`stroke` 描边、箭头三角 `fill`），文字按基线 `shape_line`。踩到的坑：`window.paint_path` 只能在 paint 阶段调用（在 prepaint 里调会 panic「this method can only be called during paint」），所以 `Path` 先在 prepaint 里 build 好、存进 `PrepaintState.paths`，paint 时按「底色 → 线 → 文字」的顺序刷。
   画成图的块**不再画代码块头部条**（那条「mermaid · 6 行」压在图上，看着像渲染失败），光标进去退回源码时才出现，和普通代码块一样能换语言、能折叠。
 
+- **打开 Word / PDF / HTML**：`Ctrl+O` 或拖进来都能打开 `.docx` / `.pdf` / `.html`，转成 Markdown 进编辑器，**按 Ctrl+S 落成同目录同名的 `.md`**（`D:\doc\报告.docx` → `D:\doc\报告.md`）。转换全在 `crates/core/src/import.rs`，只依赖 `zip`（解 docx）和 `pdf-extract`（抽 PDF 文本层）。
+  - **docx**：自己扫 `word/document.xml`——`w:pStyle` 认 `Heading1..6`/`Title`（中文样式名「标题 1」也认），`w:b`/`w:i`/`w:strike` 按 run 开关成 `**`/`*`/`~~`，`w:numPr` + `numbering.xml` 的 `numFmt` 区分项目符号和有序编号（`bullet` 才画 `- `，`decimal` 这类按层计数成 `1. `，回到上层时下层清零），`w:tbl` 出 GFM 表格，`w:drawing` 里的 `a:blip` 顺着 `document.xml.rels` 找到 `word/media/`，把图片写到 `<名字>.assets/` 再在正文里写相对路径。
+    run 级样式的坑：`<w:b/>` 是自闭合的，没有结束标签，所以不能「遇到 b 就开、遇到 /b 就关」——要按 run 记状态，`</w:r>` 时复位；写标记也要按「当前段落已经开着哪些」同步（`sync_marks`），否则连续两个粗体 run 会写成 `**a****b**`。
+  - **pdf**：只拿文本层，没有字号/颜色，按形态猜结构——空行分段、行首 `•`/`·`/`▪` 换成 `- `、`1.`/`1）` 规整成 `1. `、短且无句末标点还不含逗号的当二级标题（PDF 里字号信息拿不到，所以一律 `##`）。中文之间不插空格，英文/数字之间插。
+  - **html**：自己切标签，认标题、段落、`strong`/`b`、`em`/`i`、`del`、`code`、`pre`（`class="language-xx"` 取语言）、`ul`/`ol`/`li`（含嵌套缩进）、`table`、`blockquote`、`a`、`img`、`hr`，实体（`&amp;` `&nbsp;` `&#xNNNN;`）都还原；`head`/`script`/`style` 整段丢掉。
+  打开这类文件后**在硬盘上还不存在 .md**，所以先按「有未保存改动」处理（标签上带 ●，关窗会提醒），状态栏写明「按 Ctrl+S 保存为 xxx.md」；最近打开列表记的是**来源文件**，点它等于再导入一次。
+  启动路径也走同一套逻辑（`load_source`）：以前这里直接 `read_to_string`，读二进制读不出就退回示例文档，一旦按了 Ctrl+S 会把示例文档写回原文件——踩过这个坑之后 `load_source` 成了唯一入口。
+
 ## 已知缺口
 
 - 关窗确认层的「保存并关闭」在文档还没有路径时不会直接关，而是转去另存为——存完要再关一次。做成一键「另存为 → 关窗」需要一个临时状态位，暂时按前者处理。
@@ -244,6 +256,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 只支持 `**` `*` `` ` `` `~~` 四种行内样式；链接支持行内式、引用式与裸地址，但**不支持**「同一段落里的多行标题式定义」（`[a]: url "标题"` 的标题部分被忽略）、也不支持把裸地址识别成 mailto / www 开头。
 - 任务列表的点击只在本机验证到「几何命中 + 状态翻转 + 渲染」这三段：合成鼠标事件在这台机器上打不到 GPUI 窗口（`SetCursorPos` 与 `GetWindowRect` 的坐标虚拟化不一致），所以鼠标那段靠 `MARKDOCS_TOGGLE` 钩子截图、命中逻辑靠 `task_box_at` 单测覆盖。
 - 图片只支持本地文件（相对路径按文档所在目录解析），网络图、GIF 动画、SVG 都不处理；不能拖拽缩放，alt 不会保存（编辑后再序列化会变成 `![](url)`）。行内图片的行高规则是固定阈值（1.6 倍行高），不做 baseline 的精确对齐——图片底边贴行底，而不是严格的字母基线。
+- 导入只做「结构保真」：docx 不读 `w:styles.xml` 的样式继承（默认字体/字号）、不转页眉页脚/批注/文本框/OMML 公式/脚注，中文编号（`一、`/`（1）`）一律写成 `1. 2.`，表格单元格里不做行内样式；PDF 只有文本层，标题一律 `##`、表格拍平成一行行文字、粗斜体丢失；HTML 不跑 CSS（`display:none` 的内容也会被转出来，`<span style>` 里的粗斜体认不出来）。
 - 代码块着色是词法级：多行字符串、宏、泛型嵌套这类上下文相关的东西不保证正确。
 - 公式只认上面列的 LaTeX 子集：不支持行内 `$…$`（会被当普通文本）、`\begin{aligned}` 之类的环境、`\hat{}`/`\bar{}`/`\vec{}` 重音，`\left(`/`\right)` 也不会自动长高（只当普通括号）；导出 HTML 时公式写成 `<div class="math">\[…\]</div>`，需要在页面里自己挂 MathJax/KaTeX 才会渲染。
 - Mermaid 只做 flowchart：`sequenceDiagram` / `classDiagram` / `gantt` / `pie` / `stateDiagram` 都不认（会退回显示源码），`subgraph` 分组、`classDef` 配色、点击跳转也不支持；图宽超过版心不缩放（会溢出），不导出到 HTML（导出时仍按代码块写 `<pre>`）。

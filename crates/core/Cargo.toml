@@ -6,3 +6,5 @@ license.workspace = true
 description = "MarkDocs 的文档模型、编辑内核与段落级排版缓存（纯 std，无 GPU 依赖）"
 
 [dependencies]
+pdf-extract = "0.12.1"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
