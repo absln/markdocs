@@ -979,6 +979,11 @@ impl Element for DocElement {
                                 continue;
                             }
                             let slice = &disp.text[d0..d1];
+                            // shape_line 遇到 '\n' 会 panic，一行一段的切分必须严谨
+                            debug_assert!(
+                                !slice.contains('\n'),
+                                "shape_line 收到了换行：行切分出错了"
+                            );
                             let runs = if is_code {
                                 build_code_runs(&tokens, d0..d1, body_font)
                             } else {
