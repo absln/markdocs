@@ -1,6 +1,5 @@
 //! `.md` 文件关联：读写 HKCU\Software\Classes，当前用户级、不需要管理员。
 
-use std::process::Command;
 use crate::persist::PROG_ID;
 
 /// 读注册表里某个键的默认值（`reg query` 输出的最后一段）。

@@ -1,9 +1,7 @@
 //! 单实例：第二个实例把文件路径转给已运行的实例后退出。
 
 use std::io::BufRead;
-use std::sync::atomic::Ordering;
 use crate::persist::instance_port;
-use crate::theme::fs;
 
 /// 把路径转给已在运行的实例。成功（对端收下了）返回 true。
 pub(crate) fn forward_to_running_instance(files: &[String]) -> bool {
@@ -25,8 +23,7 @@ pub(crate) fn forward_to_running_instance(files: &[String]) -> bool {
 ///
 /// 端口被占说明已经有实例在跑，本函数安静返回——那不是错误。
 pub(crate) fn serve_instance_queue(queue: std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-    use std::io::BufRead;
-    let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", instance_port())) else {
+        let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", instance_port())) else {
         return;
     };
     std::thread::spawn(move || {

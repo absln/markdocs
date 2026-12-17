@@ -32,6 +32,7 @@ pub enum MenuAction {
     Import,
     Save,
     SaveAs,
+    RenameFile,
     CloseTab,
     Exit,
     // 编辑
@@ -43,6 +44,7 @@ pub enum MenuAction {
     Bold,
     // 视图
     ToggleNav,
+    ToggleBacklinks,
     ToggleOutline,
     ToggleTheme,
     ZoomIn,
@@ -93,6 +95,7 @@ const FILE_ITEMS: &[MenuItem] = &[
     sep("导入 Word / PDF / HTML…", "", MenuAction::Import),
     sep("保存", "Ctrl+S", MenuAction::Save),
     item("另存为…", "Ctrl+Shift+S", MenuAction::SaveAs),
+    item("重命名…", "Ctrl+Shift+M", MenuAction::RenameFile),
     sep("关闭标签", "Ctrl+W", MenuAction::CloseTab),
     sep("退出", "", MenuAction::Exit),
 ];
@@ -109,6 +112,7 @@ const EDIT_ITEMS: &[MenuItem] = &[
 const VIEW_ITEMS: &[MenuItem] = &[
     item("项目导航", "Ctrl+Shift+N", MenuAction::ToggleNav),
     item("篇内大纲", "Ctrl+Shift+O", MenuAction::ToggleOutline),
+    item("反向链接", "Ctrl+Shift+I", MenuAction::ToggleBacklinks),
     sep("主题明暗", "Ctrl+T", MenuAction::ToggleTheme),
     item("增大字号", "Ctrl+=", MenuAction::ZoomIn),
     item("减小字号", "Ctrl+-", MenuAction::ZoomOut),
@@ -162,7 +166,7 @@ mod tests {
                 seen.push(it.action);
             }
         }
-        assert_eq!(seen.len(), 28, "菜单动作总数变化时同步更新这里");
+        assert_eq!(seen.len(), 30, "菜单动作总数变化时同步更新这里");
     }
 
     #[test]

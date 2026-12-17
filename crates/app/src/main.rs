@@ -6,7 +6,7 @@
 //!
 //! 这样拆的意义：排版正确性不依赖窗口，能在 CI 里跑；视图层换掉不影响编辑内核。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -811,6 +811,7 @@ impl MarkDocs {
             menu::MenuAction::OpenRecent => self.toggle_recent(&ToggleRecent, window, cx),
             menu::MenuAction::Save => self.save(&Save, window, cx),
             menu::MenuAction::SaveAs => self.save_as(&SaveAs, window, cx),
+            menu::MenuAction::RenameFile => self.open_rename(&RenameFile, window, cx),
             menu::MenuAction::CloseTab => self.close_tab(window, cx),
             menu::MenuAction::Exit => {
                 if self.should_close(window, cx) {
@@ -824,6 +825,9 @@ impl MarkDocs {
             menu::MenuAction::SelectAll => self.select_all(&SelectAll, window, cx),
             menu::MenuAction::Bold => self.toggle_bold(&ToggleBold, window, cx),
             menu::MenuAction::ToggleNav => self.toggle_nav(&ToggleNav, window, cx),
+            menu::MenuAction::ToggleBacklinks => {
+                self.toggle_backlinks(&ToggleBacklinks, window, cx)
+            }
             menu::MenuAction::ToggleOutline => self.toggle_outline(&ToggleOutline, window, cx),
             menu::MenuAction::ToggleTheme => self.toggle_theme(&ToggleTheme, window, cx),
             menu::MenuAction::ZoomIn => self.zoom_in(&ZoomIn, window, cx),
@@ -4170,6 +4174,8 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::toggle_palette))
             .on_action(cx.listener(Self::toggle_nav))
             .on_action(cx.listener(Self::toggle_export_panel))
+            .on_action(cx.listener(Self::toggle_backlinks))
+            .on_action(cx.listener(Self::open_rename))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -5051,7 +5057,7 @@ impl Render for MarkDocs {
                     if sel {
                         row = row.bg(rgb(th().code_bg));
                     }
-                    if let Some(t) = target {
+                    if target.is_some() {
                         row = row.on_click(cx.listener(
                             move |this, _: &gpui::ClickEvent, window, cx| {
                                 this.palette.cur = i;

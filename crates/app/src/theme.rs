@@ -3,7 +3,7 @@
 //! 用全局而不是字段：字号要串进十几个绘制函数（行高、光标高、上下标、表格行高、大纲行高、
 //! shape_line 的 px 等），逐个传参既吵又容易漏，最后表现为「改了字号一半是新的」。
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const FONT_SIZE: f32 = 17.0;
 

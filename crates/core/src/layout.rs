@@ -170,8 +170,7 @@ fn is_ideograph(c: char) -> bool {
         0x4E00..=0x9FFF |      // 基本汉字
         0xAC00..=0xD7AF |      // 谚文音节
         0xF900..=0xFAFF |      // 兼容汉字
-        0x3005..=0x3007 |      // 々 〆 〇
-        0x30FB..=0x30FC
+        0x3005..=0x3007       // 々 〆 〇
     )
 }
 
@@ -1198,7 +1197,6 @@ pub fn layout_block_ex(
                     });
                     max_line_w = max_line_w.max(x);
                     x = cont;
-                    line_from = i;
                     text_from = i;
                     text_x = cont;
                     line_h = lh;

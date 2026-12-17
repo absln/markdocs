@@ -4,8 +4,7 @@
 
 use std::collections::HashMap;
 
-use gpui::prelude::*;
-use gpui::{font, px, rgb, App, FontWeight, SharedString, TextRun, Window};
+use gpui::{font, px, rgb, App, SharedString, TextRun, Window};
 use crate::theme::FONT_SIZE;
 
 pub(crate) fn load_cjk_font(cx: &mut App) -> bool {
