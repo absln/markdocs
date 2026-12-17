@@ -638,14 +638,6 @@ fn marker_text(kind: BlockKind) -> Option<String> {
     }
 }
 
-fn color_for(style: MdStyle) -> gpui::Hsla {
-    if style.code {
-        rgb(0xb03060).into()
-    } else {
-        rgb(0x2b2b2b).into()
-    }
-}
-
 impl Element for DocElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
