@@ -23,6 +23,7 @@
 | 字号可调 + 主题/字号持久化 | `core/layout.rs`、`app/main.rs` | 单测（缓存重建 + ui.txt 往返）+ `markdocs-font.png` |
 | 代码块语言标签条 + 折叠 | `core/model.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 5 项单测 + `markdocs-code-fold.png`、`markdocs-code-lang.png` |
 | 行间公式（自研盒模型） | `core/math.rs`、`core/inline.rs`、`core/layout.rs`、`core/export.rs`、`app/main.rs` | 9 项单测 + `markdocs-math.png`、`markdocs-math-dark.png` |
+| Mermaid 流程图（自研分层布局） | `core/mermaid.rs`、`core/layout.rs`、`app/main.rs` | 10 项单测 + `markdocs-mermaid.png`、`markdocs-mermaid-lr.png`、`markdocs-mermaid-dark.png` |
 
 ## 优先级队列
 
@@ -74,7 +75,9 @@
 17. ~~**数学公式**~~ ✅ **没走「`latex` → SVG → 图片」那条路**：引一个 LaTeX 引擎加一个 SVG 光栅化器，为了几十个符号要背上几万行 C/C++，和这个项目「零依赖、能单测」的底色相反。改成自己在 `crates/core/src/math.rs` 里写：手写解析器 → `MExpr` 语法树 → TeX 盒子模型（`MBox`）→ 一串绘制项（字形 + 规则线），视图层只把字形 `shape_line` 上去、把横线铺成矩形。所以公式是**真文字**，跟着主题变色、跟着字号缩放、能选中（进块即显源码），也不需要图片缓存。
     支持：`\frac`、`\sqrt[n]{}`、`\sum`/`\prod`/`\int`/`\oint`/`\lim` 上下限、上下标、希腊字母、常用关系符与运算符（自动加两侧气口）、`\sin` 等函数名正体、`\text{}`、`\,` `\;` `\!` `\quad` `\qquad`、`\left`/`\right`；认不出的命令按字面画，不吞字。踩到的坑：`arg()` 若用 `atom()` 解析参数，`x_i^2` 里 `i` 会把 `^2` 抢走变成嵌套——拆出 `naked()`（不带后缀）才对；根号的 `√` 字形墨迹顶不到 em 框顶，得按比例下移才和横线接上。
     未做：行内 `$...$`（现在会被当普通文本）、`\begin{aligned}` 等环境、`\hat{}`/`\bar{}`/`\vec{}` 重音、`\left(\frac{a}{b}\right)` 的括号自动长高、导出 HTML 里的公式渲染（只写成 `<div class="math">\[…\]</div>`，要页面自己挂 MathJax）。
-18. **Mermaid 图（3–5 天）**：外部进程渲染成图片再贴（`Piece::Image` 那套正好能接）。
+18. ~~**Mermaid 图**~~ ✅ 也没有走「外部进程渲染成图片」——`mmdc` 要拖一整个 Node + Chromium，本机还未必装得上，装上了也不该让打开文档依赖它。改成在 `crates/core/src/mermaid.rs` 里自己解析 + 自己分层：最长路径定层、层内居中、`BT`/`RL` 用层序反转（不镜像坐标）、边走正交折线且**中间层有节点挡路时绕到那一摞外侧**、标签贴「离目标最近的长段」中点。渲染成图的前提是解析得动，解析失败就照原样显示代码，所以写错语法不会丢内容。
+    视图层的坑：`paint_path` 只能在 paint 阶段调（prepaint 里调直接 panic），`Path` 得先在 prepaint 里 build 好存进 `PrepaintState.paths`。
+    未做：`sequenceDiagram` / `classDiagram` / `gantt` / `pie` 等其它图种、`subgraph` 分组、`classDef` 配色、超宽图缩放、导出 HTML 里把图带上。
 19. **增量解析（3 天）**：现在打开文档是「全量 parse + 全量首排」。长文档二次打开可以按块缓存 parse 结果（key = 源行哈希），首屏只排可见块。
 
 ## 工程债 / 风险清单

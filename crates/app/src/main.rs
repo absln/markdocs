@@ -19,7 +19,7 @@ use gpui::{
     Pixels, Point, PathPromptOptions, RenderImage, ShapedLine, SharedString, Style as GpuiStyle,
     TextAlign, TextRun, UTF16Selection,
     StrikethroughStyle, UnderlineStyle, Window, WindowBounds, WindowOptions, actions, div, fill, font, point, px,
-    quad, BorderStyle, relative, rgba, rgb, size,
+    quad, BorderStyle, PathBuilder, relative, rgba, rgb, size,
 };
 use gpui_platform::application;
 
@@ -108,6 +108,8 @@ struct Theme {
     accent_hover: u32,
     /// 危险操作（不保存）
     danger: u32,
+    /// Mermaid 图的框线与箭头
+    diagram_line: u32,
 }
 
 const LIGHT: Theme = Theme {
@@ -140,6 +142,7 @@ const LIGHT: Theme = Theme {
     on_accent: 0xffffff,
     accent_hover: 0x1667d0,
     danger: 0xb03060,
+    diagram_line: 0x8a8a86,
 };
 
 const DARK: Theme = Theme {
@@ -172,6 +175,7 @@ const DARK: Theme = Theme {
     on_accent: 0x0f1114,
     accent_hover: 0x458fe0,
     danger: 0xe06a8a,
+    diagram_line: 0x6b7076,
 };
 
 static DARK_MODE: AtomicBool = AtomicBool::new(false);
@@ -1431,6 +1435,8 @@ struct BlockRef {
     fence_info: Option<String>,
     /// 行间公式的排版盒子（不在编辑态时有值，此时 `lines` 为空）
     math: Option<markdocs_core::math::MBox>,
+    /// Mermaid 图（```mermaid 代码块，不在编辑态时有值）
+    diagram: Option<markdocs_core::mermaid::DBox>,
     /// 表格块的网格与几何（其他块为 None）
     table: Option<TableRef>,
 }
@@ -1460,6 +1466,9 @@ struct PrepaintState {
     hits: Vec<PaintQuad>,
     /// 任务列表的勾选框（窗口坐标）
     checks: Vec<PaintQuad>,
+    /// Mermaid 图的折线/三角。`paint_path` 只能在 paint 阶段调用，
+    /// 所以 prepaint 里先把 `Path` 构建好，paint 时按顺序刷出去
+    paths: Vec<(gpui::Path, gpui::Background)>,
     /// 表格单元格：(行顶, 左沿, 已 shape 的文本, 行高)
     cells: Vec<(Pixels, Pixels, ShapedLine, f32)>,
     /// 勾选框内对勾的位置与字形
@@ -1644,6 +1653,7 @@ impl Element for DocElement {
                     folded: matches!(block.kind, BlockKind::CodeFence(_)) && layout.lines.is_empty(),
                     fence_info: block.fence_info.clone(),
                     math: layout.math.clone(),
+                    diagram: layout.diagram.clone(),
                     table: match (block.table.clone(), layout.table.clone()) {
                         (Some(grid), Some(geo)) => Some(TableRef { grid, geo }),
                         _ => None,
@@ -1698,6 +1708,8 @@ impl Element for DocElement {
         let mut fold_boxes: Vec<(usize, Bounds<Pixels>)> = Vec::new();
         let mut lang_boxes: Vec<(usize, Bounds<Pixels>)> = Vec::new();
         let mut cells: Vec<(Pixels, Pixels, ShapedLine, f32)> = Vec::new();
+        // Mermaid 图的折线：`paint_path` 只能在 paint 阶段调，这里先把 Path 建好
+        let mut paths: Vec<(gpui::Path, gpui::Background)> = Vec::new();
 
         let base_font = font("Microsoft YaHei");
         let code_font = font("Consolas");
@@ -1758,8 +1770,10 @@ impl Element for DocElement {
             let body_font = if is_code { &code_font } else { &base_font };
 
             // 代码块：整块底色 + 顶部头部条（语言标签 / 折叠按钮）。
-            // 折叠的块 `lines` 为空，只剩头部这一条
-            if is_code {
+            // 折叠的块 `lines` 为空，只剩头部这一条。
+            // 画成 Mermaid 图的块跳过这一整套——它已经不是代码了，
+            // 再压一层「mermaid · N 行」只会让人以为渲染失败
+            if is_code && br.diagram.is_none() {
                 let body_h: f32 = br.lines.iter().map(|l| l.h).sum();
                 let box_w = col_right - content_x + px(20.0);
                 let left = content_x - px(12.0);
@@ -2032,6 +2046,72 @@ impl Element for DocElement {
                 continue;
             }
 
+            // Mermaid 图：核心给的是一圈圈折线和一堆字形，
+            // 闭合的描边、开放的折线用 paint_path 画，箭头三角也是闭合形
+            if let Some(d) = &br.diagram {
+                let pad = layout_metrics.block_gap;
+                let top = br.top + br.header + pad;
+                let off_x = ((col_right - content_x).as_f32() - d.w).max(0.0) * 0.5;
+                let base = point(content_x + px(off_x), bounds.top() + px(top));
+                for s in &d.shapes {
+                    if s.pts.len() < 2 {
+                        continue;
+                    }
+                    let mut b = if s.fill {
+                        PathBuilder::fill()
+                    } else {
+                        PathBuilder::stroke(px(if s.thick { 2.0 } else { 1.2 }))
+                    };
+                    if s.dashed {
+                        b = b.dash_array(&[px(5.0), px(4.0)]);
+                    }
+                    b.move_to(base + gpui::point(px(s.pts[0].0), px(s.pts[0].1)));
+                    for p in &s.pts[1..] {
+                        b.line_to(base + gpui::point(px(p.0), px(p.1)));
+                    }
+                    if s.closed {
+                        b.close();
+                    }
+                    if let Ok(p) = b.build() {
+                        paths.push((p, rgb(th().diagram_line).into()));
+                    }
+                }
+                for g in &d.glyphs {
+                    let mut f = base_font.clone();
+                    f.weight = if g.bold {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::NORMAL
+                    };
+                    let run = TextRun {
+                        len: g.text.len(),
+                        font: f.clone(),
+                        color: rgb(th().text).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped = window.text_system().shape_line(
+                        SharedString::from(g.text.clone()),
+                        px(g.size),
+                        &[run],
+                        None,
+                    );
+                    let ts = window.text_system();
+                    let fid = ts.resolve_font(&f);
+                    let fa = ts.ascent(fid, px(g.size)).as_f32();
+                    let fd = ts.descent(fid, px(g.size)).as_f32();
+                    cells.push((
+                        bounds.top() + px(top + g.y - fa),
+                        content_x + px(off_x + g.x),
+                        shaped,
+                        fa + fd,
+                    ));
+                }
+                // paint 阶段才画：线的绘制要排在底色之后、文字之前
+                continue;
+            }
+
             let disp = build_display(br);
             // 链接区间换算到显示坐标：两端都取 before（不含插在该位置的幽灵标记），
             // 这样 `[` 和 `](url)` 在光标块里显示成灰标记，不会被染成蓝色下划线
@@ -2297,6 +2377,7 @@ impl Element for DocElement {
             selection: selection_quads,
             hits: hit_quads,
             checks: check_quads,
+            paths,
             cells,
             check_marks,
             outline_rows,
@@ -2325,6 +2406,11 @@ impl Element for DocElement {
 
         for q in prepaint.bgs.drain(..) {
             window.paint_quad(q);
+        }
+
+        // 图的线和箭头压在所有底色之上、文字之下
+        for (path, color) in prepaint.paths.drain(..) {
+            window.paint_path(path, color);
         }
 
         for (top, left, line, px_size) in prepaint.outline_rows.drain(..) {
@@ -2946,7 +3032,7 @@ impl Render for MarkDocs {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_scroll_wheel(cx.listener(|this, e: &gpui::ScrollWheelEvent, _w, cx| {
+            .on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _w, cx| {
                 let dy = f32::from(e.delta.pixel_delta(px(20.0)).y) as f64;
                 this.scroll_by(-dy, cx);
             }))
@@ -3995,6 +4081,7 @@ mod tests {
             folded: false,
             fence_info: None,
             math: None,
+            diagram: None,
             table: None,
         };
         let disp = build_display(&br);

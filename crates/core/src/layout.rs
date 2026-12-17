@@ -205,6 +205,8 @@ pub struct ParaLayout {
     pub header: f32,
     /// 行间公式的排版盒子（仅 `BlockKind::Math` 且不在编辑态时有值）
     pub math: Option<crate::math::MBox>,
+    /// Mermaid 图的排版结果（仅 ```mermaid 代码块且不在编辑态时有值）
+    pub diagram: Option<crate::mermaid::DBox>,
 }
 
 /// 表格的二维排版结果：列宽、行高、总行数。
@@ -521,6 +523,7 @@ fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
         }),
         header: 0.0,
         math: None,
+        diagram: None,
     }
 }
 
@@ -562,6 +565,33 @@ pub fn layout_block_ex(
     } else {
         metrics.continuation_indent * scale
     };
+
+    // ```mermaid 的代码块：认得出就画成图，认不出（别的图种、写坏了）
+    // 就原样当代码块显示，绝不吞内容
+    if is_code
+        && render_math
+        && block
+            .fence_info
+            .as_deref()
+            .map(|s| s.eq_ignore_ascii_case("mermaid"))
+            .unwrap_or(false)
+    {
+        if let Some(d) = crate::mermaid::layout(&block.text, metrics, metrics.font_size * 0.85) {
+            let pad = metrics.block_gap;
+            // 图块不画代码块头部条（语言标签/折叠）——它已经不是代码了，
+            // 留一条「mermaid · N 行」压在图上只会让人以为没渲染成功
+            return ParaLayout {
+                lines: Vec::new(),
+                height: d.h + pad * 2.0,
+                width: d.w,
+                ghost_width: 0.0,
+                table: None,
+                header: 0.0,
+                math: None,
+                diagram: Some(d),
+            };
+        }
+    }
 
     // 把幽灵标记折算成「某个字节位置之前要多占的宽度」，避免真的拼接字符串
     let mut ghost_at: Vec<(usize, f32)> = ghost
@@ -616,6 +646,7 @@ pub fn layout_block_ex(
             table: None,
             header: 0.0,
             math: Some(m),
+            diagram: None,
         };
     }
 
@@ -629,6 +660,7 @@ pub fn layout_block_ex(
             table: None,
             header: 0.0,
         math: None,
+        diagram: None,
         };
     }
 
@@ -651,6 +683,7 @@ pub fn layout_block_ex(
             table: None,
             header: 0.0,
         math: None,
+        diagram: None,
         };
     }
 
@@ -672,6 +705,7 @@ pub fn layout_block_ex(
             table: None,
             header,
             math: None,
+            diagram: None,
         };
     }
 
@@ -878,6 +912,7 @@ pub fn layout_block_ex(
         table: None,
         header,
         math: None,
+        diagram: None,
     }
 }
 
@@ -895,6 +930,7 @@ fn layout_block_folded(block: &Block, metrics: &Metrics) -> ParaLayout {
         table: None,
         header: lh,
         math: None,
+        diagram: None,
     }
 }
 

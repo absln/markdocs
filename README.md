@@ -17,6 +17,7 @@ crates/core/          零依赖核心库（可单测、可基准）
   offsets.rs          UTF-8 ↔ UTF-16 ↔ 字素簇
   editor.rs           光标、选区、输入、撤销、IME 组合
   math.rs             行间公式：LaTeX 子集解析 + TeX 盒子模型排版
+  mermaid.rs          Mermaid flowchart 子集：解析 + 分层布局（不跑外部渲染器）
   export.rs           导出 HTML（直接翻模型，不重新解析 md）
 crates/app/           GPUI 视图层（Element + EntityInputHandler）
 vendor/               gpui 0.3.0 / gpui-macros 0.3.0 的本地补丁
@@ -28,6 +29,7 @@ demo-footnotes.md    功能演示：脚注上标 + 文末定义区
 demo-code-indent.md  功能演示：四空格缩进代码块
 demo-code-fold.md    功能演示：代码块语言标签条与折叠
 demo-math.md         功能演示：行间公式（分式、根号、上下标、求和号）
+demo-mermaid.md      功能演示：Mermaid 流程图（TD / LR、菱形判断、带标签的边）
 demo-icon.png         72×24 的小图标，专为演示"和文字同一行"准备
 shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知）
 ```
@@ -59,6 +61,7 @@ shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 循环切换标签 |
 | 拖文件进窗口 | 打开那个 .md |
 | 光标点进公式块 | 退回显示 LaTeX 源码，移开变回公式 |
+| 光标点进 ` ```mermaid ` 块 | 退回显示图源码（带头部条），移开变回图 |
 
 ## 运行
 
@@ -75,16 +78,18 @@ cargo run -p markdocs-app -- .\demo-links-ref.md  # 引用式链接、裸地址�
 cargo run -p markdocs-app -- .\demo-footnotes.md  # 脚注：上标、文末定义区、Ctrl+点击跳转
 cargo run -p markdocs-app -- .\demo-code-indent.md # 四空格缩进代码块
 cargo run -p markdocs-app -- .\demo-math.md       # 行间公式：分式、根号、求和号
+cargo run -p markdocs-app -- .\demo-mermaid.md    # Mermaid 流程图：分层布局、箭头、边标签
 $env:MARKDOCS_OUTLINE=1; cargo run -p markdocs-app -- .\README.md  # 左侧大纲侧栏
 cargo run -p markdocs-app                        # 不带文件：有历史记录就弹「最近打开」
 cargo test -p markdocs-core
 cargo run --release --example bench -p markdocs-core
 
-# 四个验证用的小工具
+# 五个验证用的小工具
 cargo run -p markdocs-core --example roundtrip -- README.md   # 改一块再写回，看哪些行变了
 cargo run -p markdocs-core --example lines -- "一段文字" 604    # 看这段在给定宽度下怎么断行
 cargo run -p markdocs-core --example pieces -- demo-inline.md 2 # 看某块每行的片段（文本/图片）和 x 偏移
 cargo run -p markdocs-core --example mathdump                  # 把公式排版的每个字形/横线坐标打出来
+cargo run -p markdocs-core --example diagram -- demo-mermaid.md # 把流程图的节点/边/标签坐标打出来
 ```
 
 调试光标位置（用来给"图片后面的光标"这类抢不到前台的场景截图取证）：
@@ -222,6 +227,11 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
   支持的子集：`\frac`、`\sqrt[n]{}`、`\sum`/`\prod`/`\int`/`\oint`/`\lim` 的上下限（大运算符按 1.35 倍画、上下限居中摆正上下方）、上下标（0.66 倍）、希腊字母与常用关系符/运算符、`\sin` 等函数名正体、`\text{}`、`\,` `\;` `\!` `\quad` `\qquad` 间距、`\left`/`\right`。关系符与二元运算符两侧自动留气口。
   认不出的命令**按字面画出来**，不吞字——写错一个 `\foo` 你会在屏幕上看见 `\foo`，而不是一片空白。
   光标进公式块就退回显示 LaTeX 源码（和其他块「光标处语法显形」一致），移开又变回公式；模型里 `text` 只存剥掉 `$$` 的源码，没编辑过的块写回一字节不差。
+- **Mermaid 流程图**：` ```mermaid ` 代码块不再是代码——有把握解析就画成图，解析不了（`sequenceDiagram`、写坏了）就照原样当代码块显示，**绝不吞内容**。
+  同样不跑外部进程：`crates/core/src/mermaid.rs` 自己解析 + 自己布局。解析器认得 `graph/flowchart TD|TB|BT|LR|RL`、四种节点形状（`[]` 矩形、`()` 圆角、`{}` 菱形、`(())` 圆，外加 `>]` 尖角）、六种边（`-->` / `---` / `-.->` / `-.-` / `==>` / `===`）、边标签（`-->|文字|` 与 `A -- 文字 --> B`）、`<br/>` 换行；`subgraph` / `classDef` / `style` / `click` 这些装饰语句直接跳过。
+  布局是「最长路径分层 + 层内居中」：每条边的目标层 = 源层 + 1（取最大，环形图靠迭代上限收敛），层沿主轴累加、层内沿副轴排开；`BT` / `RL` 靠**层序反转**实现，不镜像坐标（镜像会把字也翻过去）。边走正交折线：出口 → 半空 → 入口，**中间层挡着别的节点时自动绕到那一摞的上边或下边**（否则线会穿框、标签会压在别人的字上），标签贴在「离目标最近的那段长线」中间。
+  视图层只搬东西：闭合形/折线交给 `PathBuilder`（`stroke` 描边、箭头三角 `fill`），文字按基线 `shape_line`。踩到的坑：`window.paint_path` 只能在 paint 阶段调用（在 prepaint 里调会 panic「this method can only be called during paint」），所以 `Path` 先在 prepaint 里 build 好、存进 `PrepaintState.paths`，paint 时按「底色 → 线 → 文字」的顺序刷。
+  画成图的块**不再画代码块头部条**（那条「mermaid · 6 行」压在图上，看着像渲染失败），光标进去退回源码时才出现，和普通代码块一样能换语言、能折叠。
 
 ## 已知缺口
 
@@ -236,6 +246,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 图片只支持本地文件（相对路径按文档所在目录解析），网络图、GIF 动画、SVG 都不处理；不能拖拽缩放，alt 不会保存（编辑后再序列化会变成 `![](url)`）。行内图片的行高规则是固定阈值（1.6 倍行高），不做 baseline 的精确对齐——图片底边贴行底，而不是严格的字母基线。
 - 代码块着色是词法级：多行字符串、宏、泛型嵌套这类上下文相关的东西不保证正确。
 - 公式只认上面列的 LaTeX 子集：不支持行内 `$…$`（会被当普通文本）、`\begin{aligned}` 之类的环境、`\hat{}`/`\bar{}`/`\vec{}` 重音，`\left(`/`\right)` 也不会自动长高（只当普通括号）；导出 HTML 时公式写成 `<div class="math">\[…\]</div>`，需要在页面里自己挂 MathJax/KaTeX 才会渲染。
+- Mermaid 只做 flowchart：`sequenceDiagram` / `classDiagram` / `gantt` / `pie` / `stateDiagram` 都不认（会退回显示源码），`subgraph` 分组、`classDef` 配色、点击跳转也不支持；图宽超过版心不缩放（会溢出），不导出到 HTML（导出时仍按代码块写 `<pre>`）。
 - `Ctrl+S` 的物理按键路径没在本机做过自动化验证（Windows 前台锁定，脚本抢不到焦点），但按键映射与"序列化 → 写盘"这条链路已由 `examples/roundtrip` 覆盖。
 
 ## GPUI 0.3.0 在本机编译的补丁
