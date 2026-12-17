@@ -196,8 +196,40 @@ actions!(
         ToggleOutline,
         ToggleTheme,
         ToggleRecent,
+        NewTab,
+        CloseTab,
+        NextTab,
+        PrevTab,
     ]
 );
+
+/// 一个标签页背后的完整文档状态。
+///
+/// 为什么要单独拎出来：多标签不需要把 `MarkDocs` 拆成一堆 `Entity`，
+/// 只需要「把非活动文档整体搬走、把目标整体搬回来」——`Editor` 里本来就装着
+/// 光标、滚动位置、撤销栈，开关标签页天然保持原样。搬运用 move 而不是 clone，
+/// 所以标签里的文档再大也没有拷贝开销。
+struct Doc {
+    editor: Editor,
+    path: Option<std::path::PathBuf>,
+    saved_rev: u64,
+    base_dir: Option<std::path::PathBuf>,
+}
+
+impl Doc {
+    fn is_dirty(&self) -> bool {
+        self.editor.revision != self.saved_rev
+    }
+
+    /// 标签栏上显示的名字
+    fn name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "未命名".to_string())
+    }
+}
 
 struct MarkDocs {
     editor: Editor,
@@ -234,6 +266,12 @@ struct MarkDocs {
     recent: Vec<std::path::PathBuf>,
     /// 「最近打开」浮层是否显示（`Ctrl+Shift+R` 切换）
     show_recent: bool,
+    /// 标签栏：每格对应一个标签，**当前活动那一格是 `None`**（它的状态在下面的活动字段里）。
+    /// 用「活动态外置 + 其它格存整份 Doc」而不是 `Vec<Doc> + 索引`，是为了让所有既有
+    /// 编辑代码继续直接读 `self.editor`，一行都不用改。
+    tabs: Vec<Option<Doc>>,
+    /// 当前活动标签在 `tabs` 里的下标
+    active_tab: usize,
 }
 
 impl Focusable for MarkDocs {
@@ -574,23 +612,41 @@ impl MarkDocs {
         };
         let picked = path.to_path_buf();
         let base_dir = picked.parent().map(|d| d.to_path_buf());
-        self.editor = build_editor(window, &source, base_dir.as_deref());
-        self.path = Some(picked.clone());
-        self.base_dir = base_dir;
+        let editor = build_editor(window, &source, base_dir.as_deref());
+        let new_doc = Doc {
+            editor,
+            path: Some(picked.clone()),
+            saved_rev: 0,
+            base_dir,
+        };
+        // 当前这份已经是「有路径的文档」→ 新开一个标签，别把它顶掉（Typora 的打开也是新标签）
+        let into_new_tab = self.path.is_some();
+        if into_new_tab {
+            let current = self.swap_active(new_doc);
+            self.tabs[self.active_tab] = Some(current);
+            self.tabs.push(None);
+            self.active_tab = self.tabs.len() - 1;
+        } else {
+            self.editor = new_doc.editor;
+            self.path = new_doc.path;
+            self.base_dir = new_doc.base_dir;
+            self.images.clear();
+        }
         self.saved_rev = self.editor.revision;
-        self.images.clear();
         self.title_cache.clear();
         self.status = None;
         self.show_recent = false;
-        if recent_touch(&mut self.recent, &picked) {
-            // 列表变了，浮层下次打开按新顺序排
-        }
+        self.search_open = false;
+        self.search_hits.clear();
+        self.search_query.clear();
+        self.last_caret = None;
+        recent_touch(&mut self.recent, &picked);
         cx.notify();
     }
 
     /// 由平台在关窗时回调：返回 false 表示先别关。
     fn should_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.force_close || !self.is_dirty() {
+        if self.force_close || !self.any_dirty() {
             return true;
         }
         self.pending_close = true;
@@ -607,11 +663,22 @@ impl MarkDocs {
     ) {
         // 还没路径就没法直接关，转去另存为；存完再关一次就行
         let Some(path) = self.path.clone() else {
+            // 别的标签还是脏的就别急着另存为，先把它们写掉
+            if self.save_background_tabs() {
+                self.pending_close = false;
+                self.save_as(&SaveAs, window, cx);
+                return;
+            }
             self.pending_close = false;
-            self.save_as(&SaveAs, window, cx);
+            cx.notify();
             return;
         };
         if self.save_to(path) {
+            if !self.save_background_tabs() {
+                self.pending_close = false;
+                cx.notify();
+                return;
+            }
             self.pending_close = false;
             self.force_close = true;
             window.remove_window();
@@ -620,6 +687,29 @@ impl MarkDocs {
             self.pending_close = false;
             cx.notify();
         }
+    }
+
+    /// 关窗前把非活动标签里的脏文档也写回。全部成功返回 true；
+    /// 有标签没路径（从没存过）就写不了，留在状态栏里让人先切过去另存为。
+    fn save_background_tabs(&mut self) -> bool {
+        for (i, slot) in self.tabs.iter_mut().enumerate() {
+            let Some(d) = slot.as_mut() else { continue };
+            if !d.is_dirty() {
+                continue;
+            }
+            let Some(path) = d.path.clone() else {
+                self.status = Some(format!("第 {} 个标签还没保存过（无路径），先切过去另存为", i + 1));
+                return false;
+            };
+            match std::fs::write(&path, d.editor.markdown()) {
+                Ok(_) => d.saved_rev = d.editor.revision,
+                Err(e) => {
+                    self.status = Some(format!("标签 {} 保存失败：{e}", d.name()));
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// 确认层「不保存」：放弃改动直接关。
@@ -643,6 +733,156 @@ impl MarkDocs {
     /// 是否有未保存的改动
     fn is_dirty(&self) -> bool {
         self.editor.revision != self.saved_rev
+    }
+
+    /// 有没有任何一个标签页是脏的（关窗确认要按这个判，而不是只看当前标签）
+    fn any_dirty(&self) -> bool {
+        self.is_dirty() || self.tabs.iter().flatten().any(|d| d.is_dirty())
+    }
+
+    /// 脏标签的个数（关窗确认层上要如实报出来）
+    fn dirty_tab_count(&self) -> usize {
+        usize::from(self.is_dirty()) + self.tabs.iter().flatten().filter(|d| d.is_dirty()).count()
+    }
+
+    /// 把活动文档的状态搬进 `incoming` 的格子，同时把 `incoming` 装进活动字段。
+    /// 全程 move：`std::mem::replace` 换出去的是旧值，装进来的是新值，没有一次 clone。
+    fn swap_active(&mut self, incoming: Doc) -> Doc {
+        self.images.clear();
+        Doc {
+            editor: std::mem::replace(&mut self.editor, incoming.editor),
+            path: std::mem::replace(&mut self.path, incoming.path),
+            saved_rev: std::mem::replace(&mut self.saved_rev, incoming.saved_rev),
+            base_dir: std::mem::replace(&mut self.base_dir, incoming.base_dir),
+        }
+    }
+
+    /// 切到第 `target` 个标签
+    fn switch_tab(&mut self, target: usize) {
+        if target == self.active_tab || target >= self.tabs.len() {
+            return;
+        }
+        let Some(incoming) = self.tabs[target].take() else {
+            return;
+        };
+        let current = self.swap_active(incoming);
+        self.tabs[self.active_tab] = Some(current);
+        self.active_tab = target;
+        // 换了一份文档，查找面板和内存里的命中都得作废
+        self.search_open = false;
+        self.search_hits.clear();
+        self.search_query.clear();
+        self.last_caret = None;
+    }
+
+    /// Ctrl+N：新开一个空白标签
+    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let blank = build_editor(window, "", None);
+        let fresh = Doc {
+            editor: blank,
+            path: None,
+            saved_rev: 0,
+            base_dir: None,
+        };
+        let current = self.swap_active(fresh);
+        self.tabs[self.active_tab] = Some(current);
+        self.tabs.push(None);
+        self.active_tab = self.tabs.len() - 1;
+        self.search_open = false;
+        self.search_hits.clear();
+        self.search_query.clear();
+        self.status = None;
+        self.last_caret = None;
+        cx.notify();
+    }
+
+    /// Ctrl+W：关掉当前标签。脏的先拦，最后一个标签关掉就换个空白文档（窗口不关）。
+    fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_dirty() {
+            self.status = Some("当前标签有未保存改动：先 Ctrl+S 保存再关".to_string());
+            cx.notify();
+            return;
+        }
+        if self.tabs.len() == 1 {
+            // 只剩一个：换成空白文档，而不是把窗口关掉
+            let blank = build_editor(window, "", None);
+            self.editor = blank;
+            self.path = None;
+            self.base_dir = None;
+            self.saved_rev = self.editor.revision;
+            self.images.clear();
+            self.status = None;
+            self.search_open = false;
+            cx.notify();
+            return;
+        }
+        let idx = self.active_tab;
+        // 先把活动那一格（None）删掉，剩下 n-1 格全是 Some
+        self.tabs.remove(idx);
+        // 优先接管右边那格（删掉后它正好挪到 idx 位置），没有就接管最后一格
+        let next = if idx < self.tabs.len() { idx } else { idx - 1 };
+        if let Some(incoming) = self.tabs[next].take() {
+            // 当前活动文档不要了，swap 回来直接丢掉
+            let stale = self.swap_active(incoming);
+            drop(stale);
+        }
+        self.active_tab = next;
+        self.search_open = false;
+        self.search_hits.clear();
+        self.search_query.clear();
+        self.status = None;
+        self.last_caret = None;
+        cx.notify();
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab：循环切标签
+    fn cycle_tab(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.tabs.len() as isize;
+        if n <= 1 {
+            return;
+        }
+        let target = (self.active_tab as isize + delta).rem_euclid(n) as usize;
+        self.switch_tab(target);
+        cx.notify();
+    }
+
+    fn next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_tab(1, cx);
+    }
+
+    fn prev_tab(&mut self, _: &PrevTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_tab(-1, cx);
+    }
+
+    fn new_tab_action(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_tab(window, cx);
+    }
+
+    fn close_tab_action(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab(window, cx);
+    }
+
+    /// 标签栏一行的数据：名字 + 是否脏（活动那一格要现算）
+    fn tab_entries(&self) -> Vec<(String, bool)> {
+        (0..self.tabs.len())
+            .map(|i| {
+                if i == self.active_tab {
+                    let name = self
+                        .path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "未命名".to_string());
+                    (name, self.is_dirty())
+                } else {
+                    let d = self.tabs[i].as_ref();
+                    match d {
+                        Some(d) => (d.name(), d.is_dirty()),
+                        None => ("未命名".to_string(), false),
+                    }
+                }
+            })
+            .collect()
     }
 
     /// 图片走「读到就缓存」的策略：原型阶段同步解码足够，
@@ -2337,6 +2577,10 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::toggle_outline))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::toggle_recent))
+            .on_action(cx.listener(Self::new_tab_action))
+            .on_action(cx.listener(Self::close_tab_action))
+            .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::prev_tab))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -2344,11 +2588,66 @@ impl Render for MarkDocs {
                 let dy = f32::from(e.delta.pixel_delta(px(20.0)).y) as f64;
                 this.scroll_by(-dy, cx);
             }))
+            // 标签栏：只在真的开了两个以上才占地方（单文档时不留一条空条）
+            .child(if self.tabs.len() > 1 {
+                let entries = self.tab_entries();
+                let mut bar = div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .bg(rgb(th().outline_bg))
+                    .border_b_1()
+                    .border_color(rgb(th().status_sep))
+                    .overflow_hidden();
+                for (i, (name, dirty)) in entries.into_iter().enumerate() {
+                    let active = i == self.active_tab;
+                    bar = bar.child(
+                        div()
+                            .id(format!("md-tab-{i}"))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_3()
+                            .py_1()
+                            .cursor_pointer()
+                            .border_r_1()
+                            .border_color(rgb(th().status_sep))
+                            // 活动标签用页面底色「浮起来」，并在顶部压一条强调色
+                            .bg(rgb(if active { th().page } else { th().outline_bg }))
+                            .border_t_2()
+                            .border_color(rgb(if active { th().accent } else { th().status_sep }))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(if active { th().text } else { th().outline_text }))
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(if dirty { th().dirty } else { th().muted }))
+                                    .child(if dirty { "●" } else { "" }),
+                            )
+                            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                                this.switch_tab(i);
+                                cx.notify();
+                            })),
+                    );
+                }
+                bar
+            } else {
+                div()
+            })
             // 正文和状态栏上下分栏：状态栏占自己的一行，不再浮在正文上
             .child(
                 div()
                     .flex()
                     .flex_col()
+                    // 标签栏占了顶部一条，正文这栏要自己撑满剩下高度
+                    .flex_1()
+                    .min_h_0()
                     .size_full()
                     .child(
                         div()
@@ -2413,7 +2712,16 @@ impl Render for MarkDocs {
                                 div()
                                     .text_sm()
                                     .text_color(rgb(th().muted))
-                                    .child(format!("{file_name} 还没保存，关闭会丢掉刚才的修改。")),
+                                    .child({
+                                        let n = self.dirty_tab_count();
+                                        if n > 1 {
+                                            format!(
+                                                "{file_name} 等 {n} 个标签还没保存，关闭会丢掉刚才的修改。"
+                                            )
+                                        } else {
+                                            format!("{file_name} 还没保存，关闭会丢掉刚才的修改。")
+                                        }
+                                    }),
                             )
                             .child(
                                 div()
@@ -2823,6 +3131,10 @@ fn main() {
             KeyBinding::new("ctrl-shift-o", ToggleOutline, None),
             KeyBinding::new("ctrl-t", ToggleTheme, None),
             KeyBinding::new("ctrl-shift-r", ToggleRecent, None),
+        KeyBinding::new("ctrl-n", NewTab, None),
+        KeyBinding::new("ctrl-w", CloseTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
         ]);
 
         let bounds = Bounds::centered(None, size(px(700.0), px(462.0)), cx);
@@ -2884,7 +3196,35 @@ fn main() {
                     show_recent: path.is_none()
                         && std::env::var("MARKDOCS_RECENT").map(|v| v != "0").unwrap_or(true)
                         && !recent_load().is_empty(),
+                    tabs: vec![None],
+                    active_tab: 0,
                 });
+                // 调试入口：MARKDOCS_TABS="a.md,b.md" 把这几份文件额外开成标签
+                // （物理按键注入在本机抢不到前台，没法用 Ctrl+N 造多标签场景截图）
+                if let Ok(spec) = std::env::var("MARKDOCS_TABS") {
+                    let base = std::env::current_dir().ok();
+                    for name in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        let p = match base.as_ref() {
+                            Some(b) => b.join(name),
+                            None => std::path::PathBuf::from(name),
+                        };
+                        view.update(cx, |v, cx| v.open_path(&p, window, cx));
+                    }
+                }
+                // 调试入口：MARKDOCS_ACTIVE=0 启动后切到第 N 个标签
+                // （点标签栏需要真实鼠标，合成事件在本机打不到 GPUI 窗口）
+                if let Ok(spec) = std::env::var("MARKDOCS_ACTIVE") {
+                    if let Ok(i) = spec.trim().parse::<usize>() {
+                        view.update(cx, |v, cx| {
+                            v.switch_tab(i);
+                            cx.notify();
+                        });
+                    }
+                }
+                // 调试入口：MARKDOCS_CLOSE=1 启动后关掉当前标签（对应 Ctrl+W）
+                if std::env::var("MARKDOCS_CLOSE").map(|v| v == "1").unwrap_or(false) {
+                    view.update(cx, |v, cx| v.close_tab(window, cx));
+                }
                 // 带文件启动也算「打开过」，记进最近列表
                 view.update(cx, |v, _| {
                     if let Some(p) = v.path.clone() {

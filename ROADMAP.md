@@ -18,6 +18,7 @@
 | 表格（可编辑） | `core/model.rs`、`core/inline.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 8 项单测 + `markdocs-table.png`、`markdocs-table-edit.png` |
 | 引用式链接 / 裸地址、大纲侧栏、脚注、缩进代码块 | `core/*`、`app/main.rs` | 88 项单测 + `markdocs-links-ref.png`、`markdocs-outline.png`、`markdocs-footnotes.png`、`markdocs-code-indent.png` |
 | 明暗主题、最近打开 + 拖拽打开 | `app/main.rs` | 4 项 app 单测 + `markdocs-dark.png`、`markdocs-recent.png` |
+| 多标签 | `app/main.rs` | `markdocs-tabs.png` + `MARKDOCS_TABS/ACTIVE/CLOSE` 钩子逐条验 |
 
 ## 优先级队列
 
@@ -56,7 +57,8 @@
 12. ~~**主题**~~ ✅ 配色收进 `Theme`（26 个字段，`LIGHT` / `DARK` 两张常量表），渲染统一走 `th()` 取色，`Ctrl+T` 翻转全局 `AtomicBool` 即刻换肤，`MARKDOCS_DARK=1` 深色启动。字号未做：`FONT_SIZE` 是常量、散落在绘制路径里，改成可变要先把字号串进每个绘制函数并重测字宽，单开一项。
 13. ~~**最近打开 + 拖拽打开**~~ ✅ 列表存 `%APPDATA%\MarkDocs\recent.txt`（一行一个绝对路径、最多 8 条、去重挪到最前、读入时丢掉已删文件）；不带文件启动且表非空就弹浮层（`Ctrl+Shift+R` 开关，点一行打开、点空白收起）；`on_drop::<ExternalPaths>` 收资源管理器拖进来的文件。三条入口共用 `open_path`，脏文档统一先拦。写盘用纯文本行而不是 JSON：没有 serde，手写转义一旦出错整张表就废。
     未做：列表项右键删除、置顶、按项目分组；拖进来多选只取第一个。
-14. **多标签（3 天）**：`Document` 实例化多个 `MarkDocs`，需要一个 `TabBar`；关窗确认逻辑要提升到「有任一脏标签」。
+14. ~~**多标签**~~ ✅ `tabs: Vec<Option<Doc>>` + 活动格存 `None`：切换标签用 `mem::replace` 把活动状态搬回旧格子、把目标格子搬出来，**零 clone**，`Editor` 与全部编辑代码一行未改。`Ctrl+N` / `Ctrl+W` / `Ctrl+Tab` / `Ctrl+Shift+Tab`；标签栏两个以上才出现，活动标签顶部压强调色；关窗确认改成 `any_dirty()`，「保存并关闭」会把所有有路径的脏标签一起写回。
+    未做：标签上的关闭按钮、拖拽重排、拆分窗口、把标签状态持久化到下次启动。
 15. **导出 HTML / PDF（2 天）**：HTML 直接由 `serialize_document` 走一遍简单模板；PDF 建议走系统打印（`PrintWindow` 不行，需要 WebView 或 `pdfium`，先做 HTML）。
 
 ### P3 · 高级排版（按需）
