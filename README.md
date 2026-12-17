@@ -24,6 +24,7 @@ demo-links.md        功能演示：行内链接、幽灵方括号、Ctrl+点击
 demo-heading.md      功能演示：标题折行不缩进 vs 正文续行缩进
 demo-footnotes.md    功能演示：脚注上标 + 文末定义区
 demo-code-indent.md  功能演示：四空格缩进代码块
+demo-code-fold.md    功能演示：代码块语言标签条与折叠
 demo-icon.png         72×24 的小图标，专为演示"和文字同一行"准备
 shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知）
 ```
@@ -46,6 +47,8 @@ shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知
 | `Ctrl+点击链接` | 用系统浏览器打开 |
 | `Ctrl+点击脚注上标` | 跳到文末对应的脚注定义 |
 | `Ctrl+T` | 明暗主题切换 |
+| 点代码块左上语言名 | 换语言（17 种，`json`/`sql` 这类也记得住） |
+| 点代码块头部 | 折叠 / 展开（折叠后显示`语言 · N 行`） |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 字号变大 / 变小 / 回到 17px |
 | `Ctrl+Shift+R` | 最近打开列表（点一行直接打开） |
 | `Ctrl+Shift+E` | 导出 HTML（存到当前文档同名 .html） |
@@ -98,6 +101,8 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 
 多标签的三个人工入口也都留了调试钩子（点标签栏、按 Ctrl+W 需要真实鼠标键盘，合成事件在本机打不到 GPUI 窗口）：`MARKDOCS_TABS="a.md,b.md"` 额外开成标签、`MARKDOCS_ACTIVE=0` 启动后切到第 N 个、`MARKDOCS_CLOSE=1` 启动后关掉当前标签。
 
+代码块那两个「只能点」的入口同理：`MARKDOCS_FOLD="4,6"` 启动即折叠这些块、`MARKDOCS_LANG="4=sql,6=rust"` 启动即换语言（`4=-` 表示去掉语言）、`MARKDOCS_LANG_MENU=4` 把语言面板摆出来。
+
 截图（`shot.ps1` 用 `SetProcessDPIAware` + `PrintWindow` 抓窗口，绕开高 DPI 下 `GetWindowRect` 返回虚拟化尺寸的问题）：
 
 ```powershell
@@ -136,6 +141,9 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 光标处语法显形：光标落在某块时，`# `、`**`、`` ` ``、`~~` 这些标记以灰字插回原位置，光标移走就消失。
   实现方式是给每块生成一份"显示串 + 源字节↔显示字节映射"，排版、光标、选区都在显示坐标系里算，再映射回源字节。
 - 代码块有灰底 + Consolas 等宽字体，行内代码有浅底和细下划线。
+- **代码块标签条 + 折叠**：每个代码块顶上多一行高一类的头部条（`ParaLayout.header`），左边是语言名、右边是折叠角标。点语言名弹出 17 种语言的小面板；点头部其余位置折叠，折叠后标签变成 `rust · 9 行`、块只剩这一条。
+  两处设计值得记：**语言名单独存 `Block.fence_info`**——`Lang` 只有 5 档（rust/js/python/sh/other），`json`/`sql`/`go` 全落在 other 里，只靠它写回会把语言名吃掉；**折叠只改排版不改模型**，`LayoutCache` 记一份按 `Block.id` 的折叠集合，折叠的块 `layout_block_folded` 只返回头部高度、不给文本行，所以「折叠→展开」不碰文本、不碰偏移量、不影响写回文件，撤销栈里也不会多出一堆无意义的记录。
+  联动的一条硬规矩：**光标走进折叠块就地展开**。折叠的块没有文本行，字打进去就是打进看不见的地方，这类 bug 最难查，所以 `set_caret` 里直接展开；反过来光标在块里时拒绝折叠（状态栏说一句「先移开再折叠」）。
 - 列表符号 `•`、有序编号 `1.`、引用竖线 `▌` 作为左侧装饰绘制，不参与文本偏移。
 - `Ctrl+S` 写回原文件：没编辑过的块按 `Block.source` 原样写回，只重写真正改动的那块；状态栏显示保存路径。
 - 未保存标记：`Editor.revision` 每次改动 +1，视图层拿它和"上次保存时的值"比对，不需要每敲一个字就序列化全文再比字符串。脏的时候标题栏出现 `●`、右下角变成橙色的 `● 未保存 · Ctrl+S 保存`。

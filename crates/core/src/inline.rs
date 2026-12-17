@@ -430,6 +430,29 @@ pub fn serialize_block(block: &Block) -> String {
     if let Some(src) = &block.source {
         return src.clone();
     }
+    if let BlockKind::CodeFence(_) = block.kind {
+        // 编辑过的代码块：按模型重新长成围栏块。语言优先用 `fence_info`
+        // （`json`/`sql` 这些 `Lang` 认不出的名字只有它记得住），
+        // 收尾围栏也在这里补上——漏了它，存一次盘代码块就「打开」了
+        let info = block
+            .fence_info
+            .clone()
+            .or_else(|| match block.kind {
+                BlockKind::CodeFence(Some(l)) => Some(l.as_str().to_string()),
+                _ => None,
+            })
+            .filter(|s| !s.trim().is_empty());
+        let open = match info {
+            Some(n) => format!("```{}", n.trim()),
+            None => "```".to_string(),
+        };
+        let body = block.text.trim_end_matches('\n');
+        return if body.is_empty() {
+            format!("{open}\n```")
+        } else {
+            format!("{open}\n{body}\n```")
+        };
+    }
     if block.kind == BlockKind::FootnoteDef {
         // 改过正文的脚注定义：用块里记着的标签重新长成 `[^1]: 正文`
         let label = block
@@ -440,7 +463,6 @@ pub fn serialize_block(block: &Block) -> String {
         return format!("[^{}]: {}", label, serialize_inline(block));
     }
     if block.kind == BlockKind::Table {
-        // 编辑过的表格：按 TSV 文本 + 对齐表重建 Markdown
         let aligns = block
             .table
             .as_ref()

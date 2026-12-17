@@ -7,7 +7,7 @@
 //! 模型里已经有解析好的行内样式（`runs`）、链接表、脚注表、表格网格，
 //! 直接映射到 HTML 元素是纯翻译，不需要第二次解析，也不会因为重新解析而丢细节。
 
-use crate::model::{Align, Block, BlockKind, Document, InlineLink, Style, Table};
+use crate::model::{Align, Block, BlockKind, Document, Style, Table};
 
 /// 行内样式区间：`[start, end)` 上保持不变的那一段
 struct Seg {

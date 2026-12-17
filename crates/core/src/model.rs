@@ -257,6 +257,23 @@ impl Lang {
     }
 }
 
+/// 从代码块的原始源码首行取 info string（` ```rust ` → `rust`）。
+///
+/// 缩进式代码块（首行是四个空格）没有围栏，返回 `None`。
+pub fn fence_info_of_raw(raw: &str) -> Option<String> {
+    let first = raw.lines().next()?;
+    let t = first.trim_start();
+    if !t.starts_with("```") {
+        return None;
+    }
+    let info = t.trim_start_matches('`').trim();
+    if info.is_empty() {
+        None
+    } else {
+        Some(info.to_string())
+    }
+}
+
 /// 段落里的一张行内图片。
 ///
 /// 做法是**对象替换字符**：`text` 里对应位置放一个 `U+FFFC`，
@@ -322,6 +339,11 @@ pub struct Block {
     /// 脚注引用：(文本起始字节, 结束字节, 标签)。区间里放的是上标数字（`¹²`），
     /// 原始写法 `[^1]` 记在标签里，写回时按它还原。
     pub footnotes: Vec<(usize, usize, String)>,
+    /// 代码围栏的 info string 原文（` ```rust ` 里的 `rust`）。
+    ///
+    /// `Lang` 只有 5 个档位，`json`/`sql`/`go` 这些都会落到 `Lang::Other`，
+    /// 光靠它写回就会把语言名吃掉。这里存原始名字，切语言时也改它。
+    pub fence_info: Option<String>,
 }
 
 impl Block {
@@ -347,6 +369,41 @@ impl Block {
             links: Vec::new(),
             table: None,
             footnotes: Vec::new(),
+            fence_info: None,
+        }
+    }
+
+    /// 换代码块的语言：`None` = 去掉语言（``` 光板）。
+    ///
+    /// 两件事一起做：改 `kind`（着色档位）、改 `fence_info`（写回用的原始名字）。
+    /// 已经编辑过（`source` 没了）的块不用管；还带着原始源码的块要把首行
+    /// ` ```old ` 就地换成 ` ```new `，否则写回时整行还是老语言——
+    /// 界面显示已经变了、存盘却没变，这种不一致最难查。
+    pub fn set_fence_lang(&mut self, name: Option<&str>) {
+        let name = name.map(|s| s.trim()).filter(|s| !s.is_empty());
+        self.kind = BlockKind::CodeFence(name.map(Lang::parse));
+        self.fence_info = name.map(|s| s.to_string());
+        if let Some(src) = &self.source {
+            let (first, rest) = match src.split_once('\n') {
+                Some((a, b)) => (a.to_string(), Some(b.to_string())),
+                None => (src.clone(), None),
+            };
+            if !first.trim_start().starts_with("```") {
+                // 缩进式代码块（四空格）没有围栏行可改：放弃原始源码，
+                // 让序列化按 ` ```lang ` 重新生成——切语言本来就意味着它要变成围栏块
+                self.source = None;
+                return;
+            }
+            let fence = match name {
+                Some(n) => format!("```{n}"),
+                None => "```".to_string(),
+            };
+            // 保留原围栏的缩进
+            let indent: String = first.chars().take_while(|c| *c == ' ').collect();
+            self.source = Some(match rest {
+                Some(r) => format!("{indent}{fence}\n{r}"),
+                None => format!("{indent}{fence}"),
+            });
         }
     }
 

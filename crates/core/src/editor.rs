@@ -87,6 +87,12 @@ impl Editor {
             // 导出的 HTML 也就没有 `#fn-x` 可指（视图层自己另拷了一份，所以界面看不出来）
             b.footnotes = inl.footnotes;
             b.table = inl.table;
+            // 围栏的语言名单独记一份：`Lang` 只有 5 档，`json`/`sql` 都会落到 Other
+            b.fence_info = if matches!(kind, BlockKind::CodeFence(_)) {
+                crate::model::fence_info_of_raw(&raw)
+            } else {
+                None
+            };
             b.source = Some(raw);
             doc.blocks.push(b);
         }
@@ -170,9 +176,53 @@ impl Editor {
     }
 
     pub fn set_caret(&mut self, block: usize, byte: usize) {
+        // 光标走进折叠块就地展开：折叠只是排版上不给行，文本一直在，
+        // 但「字打在看不见的地方」是最难受的一种 bug，所以这里强制展开
+        if self
+            .doc
+            .blocks
+            .get(block)
+            .map(|b| self.layout.is_folded(b.id))
+            .unwrap_or(false)
+        {
+            self.layout.unfold(block, &self.doc.blocks);
+        }
         self.caret = Caret { block, byte };
         self.anchor = None;
         self.goal_x = None;
+    }
+
+    /// 折叠/展开某块（返回折叠后的状态）。非代码块返回 `None`。
+    pub fn toggle_fold(&mut self, idx: usize) -> Option<bool> {
+        match self.doc.blocks.get(idx) {
+            Some(b) if matches!(b.kind, BlockKind::CodeFence(_)) => {
+                Some(self.layout.toggle_fold(idx, &self.doc.blocks))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn is_folded(&self, idx: usize) -> bool {
+        self.doc
+            .blocks
+            .get(idx)
+            .map(|b| self.layout.is_folded(b.id))
+            .unwrap_or(false)
+    }
+
+    /// 换代码块语言：改 `kind` + `fence_info` + 原始围栏行，然后重排并标记改动。
+    pub fn set_fence_lang(&mut self, idx: usize, name: Option<&str>) {
+        let Some(b) = self.doc.blocks.get_mut(idx) else {
+            return;
+        };
+        if !matches!(b.kind, BlockKind::CodeFence(_)) {
+            return;
+        }
+        b.set_fence_lang(name);
+        self.revision += 1;
+        let b = self.doc.blocks[idx].clone();
+        self.layout.invalidate(idx);
+        self.layout.relayout(idx, &b);
     }
 
 
@@ -872,6 +922,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Lang;
 
     #[test]
     fn typing_a_word_is_one_undo_step() {
@@ -1124,6 +1175,51 @@ mod tests {
         assert!(e.goal_x.is_some());
         e.move_right(false);
         assert!(e.goal_x.is_none(), "横向移动后目标列应清空");
+    }
+
+    #[test]
+    fn switching_fence_language_rewrites_the_fence_line() {
+        // 只改 kind 不改原始围栏行的话，界面变了、存盘没变
+        let mut e = Editor::from_markdown("```json\n{\"a\": 1}\n```\n");
+        assert_eq!(e.doc.blocks[0].fence_info.as_deref(), Some("json"));
+        e.set_fence_lang(0, Some("rust"));
+        let md = e.markdown();
+        assert!(md.starts_with("```rust\n"), "实际写回：{md:?}");
+        assert!(md.trim_end().ends_with("```"));
+        // 去掉语言
+        e.set_fence_lang(0, None);
+        assert!(e.markdown().starts_with("```\n"));
+    }
+
+    #[test]
+    fn unknown_fence_language_is_not_lost() {
+        // `sql` 在 `Lang` 里是 Other，靠 fence_info 才留得住
+        let mut e = Editor::from_markdown("```sql\nselect 1;\n```\n");
+        assert!(matches!(e.doc.blocks[0].kind, BlockKind::CodeFence(Some(Lang::Other))));
+        e.insert_text("x");
+        let md = e.markdown();
+        assert!(md.starts_with("```sql\n"), "实际写回：{md:?}");
+    }
+
+    #[test]
+    fn edited_code_block_gets_its_closing_fence_back() {
+        // 编辑过的块不再用原始源码，重新生成时必须补收尾围栏
+        let mut e = Editor::from_markdown("```rust\nlet a = 1;\n```\n");
+        e.set_caret(0, 0);
+        e.insert_text("// hi\n");
+        let md = e.markdown();
+        assert_eq!(md.matches("```").count(), 2, "实际写回：{md:?}");
+    }
+
+    #[test]
+    fn caret_moves_into_folded_block_unfold_it() {
+        let mut e = Editor::from_markdown("```rust\nlet a = 1;\nlet b = 2;\n```\n");
+        assert_eq!(e.toggle_fold(0), Some(true));
+        assert!(e.is_folded(0));
+        assert!(e.layout.get(0, &e.doc.blocks[0]).lines.is_empty());
+        e.set_caret(0, 3);
+        assert!(!e.is_folded(0), "光标走进去必须展开");
+        assert!(!e.layout.get(0, &e.doc.blocks[0]).lines.is_empty());
     }
 
     #[test]

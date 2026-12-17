@@ -69,6 +69,8 @@ struct Theme {
     accent: u32,
     /// 代码块底色
     code_bg: u32,
+    /// 代码块头部条（语言标签 + 折叠按钮）
+    code_header: u32,
     /// 行内代码底色
     inline_code_bg: u32,
     /// 代码正文色
@@ -114,6 +116,7 @@ const LIGHT: Theme = Theme {
     ghost: 0xa8adb5,
     accent: 0x1a73e8,
     code_bg: 0xf2f1ee,
+    code_header: 0xe8e6e1,
     inline_code_bg: 0xf0efe9,
     code_text: 0x24292f,
     tok_kw: 0x0b5394,
@@ -145,6 +148,7 @@ const DARK: Theme = Theme {
     ghost: 0x64696f,
     accent: 0x5aa9ff,
     code_bg: 0x25272b,
+    code_header: 0x1e2023,
     inline_code_bg: 0x2e3135,
     code_text: 0xd3d3d1,
     tok_kw: 0x7aa6e0,
@@ -287,6 +291,12 @@ struct MarkDocs {
     search_cur: usize,
     /// 任务列表勾选框的命中区域（窗口坐标 → 块序号），每帧 prepaint 时刷新
     task_boxes: Vec<(usize, Bounds<Pixels>)>,
+    /// 代码块头部条（整条 = 折叠/展开）的命中区域
+    fold_boxes: Vec<(usize, Bounds<Pixels>)>,
+    /// 代码块头部左侧语言标签的命中区域（点它换语言）
+    lang_boxes: Vec<(usize, Bounds<Pixels>)>,
+    /// 语言选择菜单对应的块序号；`None` = 菜单关着
+    lang_menu: Option<usize>,
     /// 大纲侧栏是否打开（`Ctrl+Shift+O` 切换）
     outline: bool,
     /// 最近打开过的文件（新的在前，最多 `RECENT_MAX` 条）
@@ -306,6 +316,35 @@ impl Focusable for MarkDocs {
         self.focus_handle.clone()
     }
 }
+
+/// 代码块头部显示的语言名：没写语言就叫「纯文本」（对齐 Typora 的说法）
+fn fence_label(br: &BlockRef) -> String {
+    br.fence_info
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "纯文本".to_string())
+}
+
+/// 语言菜单里能选的名字。前四个是着色器真正认识的，后面这些选上只是改标签
+const LANGUAGES: &[(&str, &str)] = &[
+    ("纯文本", ""),
+    ("Rust", "rust"),
+    ("JavaScript", "js"),
+    ("Python", "python"),
+    ("Shell", "sh"),
+    ("JSON", "json"),
+    ("YAML", "yaml"),
+    ("SQL", "sql"),
+    ("Go", "go"),
+    ("C", "c"),
+    ("C++", "cpp"),
+    ("Java", "java"),
+    ("HTML", "html"),
+    ("CSS", "css"),
+    ("Markdown", "md"),
+    ("Diff", "diff"),
+    ("TOML", "toml"),
+];
 
 /// 侧栏点击命中：给相对窗口顶部的 y，算出第几行（固定行高，不做折行）
 fn outline_row_index(rel_y: f32, count: usize) -> Option<usize> {
@@ -1060,11 +1099,54 @@ impl MarkDocs {
             cx.notify();
             return;
         }
+        // 代码块头部：左侧语言标签先查（点它开菜单），其余位置折叠/展开
+        if let Some(idx) = task_box_at(&self.lang_boxes, e.position) {
+            self.lang_menu = Some(idx);
+            cx.notify();
+            return;
+        }
+        if let Some(idx) = task_box_at(&self.fold_boxes, e.position) {
+            self.toggle_fold_at(idx, cx);
+            return;
+        }
         self.selecting = true;
         if let Some((block, byte)) = self.hit_test(e.position.x, e.position.y) {
             self.editor.set_caret(block, byte);
             cx.notify();
         }
+    }
+
+    /// 折叠/展开一块代码块。光标在块里时不让折（字会打进看不见的地方），
+/// 和 `Editor::set_caret` 的自动展开是同一个理由。
+    fn toggle_fold_at(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if self.editor.caret.block == idx && !self.editor.is_folded(idx) {
+            self.status = Some("光标在这个块里，先移开再折叠".to_string());
+            cx.notify();
+            return;
+        }
+        match self.editor.toggle_fold(idx) {
+            Some(on) => {
+                let n = self.editor.doc.blocks[idx].text.lines().count();
+                self.status = Some(if on {
+                    format!("已折叠代码块（{n} 行）")
+                } else {
+                    "已展开代码块".to_string()
+                });
+            }
+            None => self.status = Some("只有代码块能折叠".to_string()),
+        }
+        cx.notify();
+    }
+
+    /// 给某块换语言：`None` = 去掉语言
+    fn set_lang(&mut self, idx: usize, name: Option<&str>, cx: &mut Context<Self>) {
+        self.editor.set_fence_lang(idx, name);
+        self.lang_menu = None;
+        self.status = Some(match name {
+            Some(n) => format!("代码块语言：{n}"),
+            None => "代码块语言：纯文本".to_string(),
+        });
+        cx.notify();
     }
 
     /// 命中的链接（点在链接文字上才算）
@@ -1341,6 +1423,12 @@ struct BlockRef {
     /// 光标块要显示的语法标记（源字节位置 → 标记文本），其他块为空
     ghost: Vec<(usize, String)>,
     lh: f32,
+    /// 块顶到首行的头部高度（代码块的语言条，其他块为 0）
+    header: f32,
+    /// 这块是不是折叠着的代码块（折叠时 `lines` 为空，只画头部）
+    folded: bool,
+    /// 代码块围栏的语言原文（` ```rust ` → `rust`），写回和标签都用它
+    fence_info: Option<String>,
     /// 表格块的网格与几何（其他块为 None）
     table: Option<TableRef>,
 }
@@ -1491,7 +1579,7 @@ impl Element for DocElement {
                             ))
                         })
                 };
-                let mut dy = 0.0f32;
+                let mut dy = layout.header;
                 let lines: Vec<LineRef> = layout
                     .lines
                     .iter()
@@ -1547,6 +1635,9 @@ impl Element for DocElement {
                     lines,
                     ghost,
                     lh,
+                    header: layout.header,
+                    folded: matches!(block.kind, BlockKind::CodeFence(_)) && layout.lines.is_empty(),
+                    fence_info: block.fence_info.clone(),
                     table: match (block.table.clone(), layout.table.clone()) {
                         (Some(grid), Some(geo)) => Some(TableRef { grid, geo }),
                         _ => None,
@@ -1597,6 +1688,9 @@ impl Element for DocElement {
         let mut check_quads: Vec<PaintQuad> = Vec::new();
         let mut check_marks: Vec<(Point<Pixels>, ShapedLine)> = Vec::new();
         let mut task_boxes: Vec<(usize, Bounds<Pixels>)> = Vec::new();
+        // 代码块头部：整条 = 折叠/展开，左侧语言标签 = 换语言
+        let mut fold_boxes: Vec<(usize, Bounds<Pixels>)> = Vec::new();
+        let mut lang_boxes: Vec<(usize, Bounds<Pixels>)> = Vec::new();
         let mut cells: Vec<(Pixels, Pixels, ShapedLine, f32)> = Vec::new();
 
         let base_font = font("Microsoft YaHei");
@@ -1657,15 +1751,94 @@ impl Element for DocElement {
             let is_code = matches!(br.kind, BlockKind::CodeFence(_));
             let body_font = if is_code { &code_font } else { &base_font };
 
-            // 代码块底色
-            if is_code && !br.lines.is_empty() {
-                let h = br.lines.len() as f32 * br.lh;
+            // 代码块：整块底色 + 顶部头部条（语言标签 / 折叠按钮）。
+            // 折叠的块 `lines` 为空，只剩头部这一条
+            if is_code {
+                let body_h: f32 = br.lines.iter().map(|l| l.h).sum();
+                let box_w = col_right - content_x + px(20.0);
+                let left = content_x - px(12.0);
+                let top = bounds.top() + px(br.top);
                 bgs.push(fill(
-                    Bounds::new(
-                        point(content_x - px(12.0), bounds.top() + px(br.top)),
-                        size(col_right - content_x + px(20.0), px(h)),
-                    ),
+                    Bounds::new(point(left, top), size(box_w, px(br.header + body_h))),
                     rgb(th().code_bg),
+                ));
+                if br.header > 0.0 {
+                    bgs.push(fill(
+                        Bounds::new(point(left, top), size(box_w, px(br.header))),
+                        rgb(th().code_header),
+                    ));
+                    // 头部和代码之间的分隔线：折叠时也留着，看着才是一条「标签条」
+                    bgs.push(fill(
+                        Bounds::new(point(left, top + px(br.header) - px(1.0)), size(box_w, px(1.0))),
+                        rgb(th().status_sep),
+                    ));
+                }
+                // 语言标签（左）：点它换语言。没写语言就显示「纯文本」
+                let lang_text = fence_label(br);
+                let label_text = if br.folded {
+                    let n = br.text.lines().count();
+                    format!("{lang_text} · {n} 行")
+                } else {
+                    lang_text
+                };
+                let label_px = px((fs() * 0.78).max(11.0));
+                let label_len = label_text.len();
+                let label = window.text_system().shape_line(
+                    SharedString::from(label_text),
+                    label_px,
+                    &[TextRun {
+                        len: label_len,
+                        font: code_font.clone(),
+                        color: rgb(th().muted).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                );
+                let label_h = label_px.as_f32() * 1.3;
+                let label_y = br.top + (br.header - label_h) * 0.5;
+                cells.push((
+                    bounds.top() + px(label_y),
+                    content_x,
+                    label.clone(),
+                    label_h,
+                ));
+                // 折叠角标（右）：▸ 折着 / ▾ 展开着
+                let chev = if br.folded { "▸" } else { "▾" };
+                let chev_shaped = window.text_system().shape_line(
+                    SharedString::from(chev),
+                    label_px,
+                    &[TextRun {
+                        len: chev.len(),
+                        font: base_font.clone(),
+                        color: rgb(th().muted).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                );
+                let chev_x = col_right - px(18.0) - chev_shaped.width();
+                cells.push((
+                    bounds.top() + px(label_y),
+                    chev_x,
+                    chev_shaped,
+                    label_h,
+                ));
+                // 命中区：整条头部 = 折叠/展开，左侧标签那一小片 = 换语言
+                // （`lang_at` 先查，所以点标签不会顺带折叠）
+                let head_rect = Bounds::new(
+                    point(left, top),
+                    size(box_w, px(br.header.max(1.0))),
+                );
+                fold_boxes.push((br.idx, head_rect));
+                lang_boxes.push((
+                    br.idx,
+                    Bounds::new(
+                        point(content_x - px(4.0), top),
+                        size(label.width() + px(10.0), px(br.header.max(1.0))),
+                    ),
                 ));
             }
 
@@ -2044,7 +2217,11 @@ impl Element for DocElement {
 
         // 勾选框的命中区域交给视图层：鼠标按下时按窗口坐标直接比对，
         // 不用再从坐标反推「这是第几块的方框」
-        view.update(cx, |v, _| v.task_boxes = task_boxes);
+        view.update(cx, |v, _| {
+            v.task_boxes = task_boxes;
+            v.fold_boxes = fold_boxes;
+            v.lang_boxes = lang_boxes;
+        });
 
         PrepaintState {
             lines,
@@ -2982,6 +3159,80 @@ impl Render for MarkDocs {
             } else {
                 div()
             })
+            // 代码块语言菜单：点语言标签弹出，点一项就换，点空白处收起
+            .child(if let Some(idx) = self.lang_menu {
+                let mut panel = div()
+                    .w(px(300.0))
+                    .p_3()
+                    .rounded(px(10.0))
+                    .bg(rgb(th().on_accent))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(th().text))
+                            .child("代码块语言"),
+                    );
+                let cur = self
+                    .editor
+                    .doc
+                    .blocks
+                    .get(idx)
+                    .and_then(|b| b.fence_info.clone())
+                    .unwrap_or_default();
+                // 两列排：17 个语言竖着排会把面板顶出屏幕
+                let mut grid = div().flex().flex_row().gap_1();
+                let mut col = div().flex().flex_col().gap_1().w(px(140.0));
+                for (i, (label, name)) in LANGUAGES.iter().enumerate() {
+                    let name_owned = name.to_string();
+                    let picked = cur.eq_ignore_ascii_case(name);
+                    let item = div()
+                        .id(format!("md-lang-{i}"))
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(if picked {
+                            rgb(th().accent)
+                        } else {
+                            rgb(th().text)
+                        })
+                        .hover(|s| s.bg(rgb(th().code_bg)))
+                        .child(*label)
+                        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                            this.set_lang(idx, Some(&name_owned), cx);
+                        }));
+                    col = col.child(item);
+                    if i == LANGUAGES.len() / 2 {
+                        grid = grid.child(col);
+                        col = div().flex().flex_col().gap_1().w(px(140.0));
+                    }
+                }
+                grid = grid.child(col);
+                panel = panel.child(grid);
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgba(th().mask))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            this.lang_menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(panel)
+            } else {
+                div()
+            })
     }
 }
 
@@ -3092,6 +3343,13 @@ fn build_editor(
         b.footnotes = inl.footnotes;
         // 表格网格：漏了这一句，块高留出来了但画不出内容
         b.table = inl.table;
+        // 围栏语言名（` ```rust ` → `rust`）。视图层自己建块，漏了这句界面上
+        // 标签永远显示「纯文本」，和 core 里 `from_markdown` 的行为对不上
+        b.fence_info = if matches!(kind, BlockKind::CodeFence(_)) {
+            markdocs_core::model::fence_info_of_raw(&raw)
+        } else {
+            None
+        };
         b.source = Some(raw);
         // 行内图片：读文件头拿尺寸，排版才能留出正确的高度
         if !inl.images.is_empty() {
@@ -3378,6 +3636,9 @@ fn main() {
                     search_hits: Vec::new(),
                     search_cur: 0,
                     task_boxes: Vec::new(),
+                        fold_boxes: Vec::new(),
+                        lang_boxes: Vec::new(),
+                        lang_menu: None,
                     outline: std::env::var("MARKDOCS_OUTLINE").map(|v| v != "0").unwrap_or(false),
                     recent: recent_load(),
                     // 没带文件启动、又存过最近列表：直接把「最近打开」摆出来
@@ -3423,6 +3684,45 @@ fn main() {
                             } else {
                                 v.zoom_by(delta, cx);
                             }
+                        });
+                    }
+                }
+                // 调试入口：MARKDOCS_FOLD="0,3" 启动即折叠这些代码块（鼠标点击注入不进来，
+// 折叠态只能这样截图）；MARKDOCS_LANG="0=rust,2=sql" 启动即给这些块换语言
+                if let Ok(spec) = std::env::var("MARKDOCS_FOLD") {
+                    view.update(cx, |v, cx| {
+                        for part in spec.split(',') {
+                            if let Ok(idx) = part.trim().parse::<usize>() {
+                                v.editor.toggle_fold(idx);
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+                if let Ok(spec) = std::env::var("MARKDOCS_LANG") {
+                    view.update(cx, |v, cx| {
+                        for part in spec.split(',') {
+                            if let Some((idx, name)) = part.split_once('=') {
+                                if let Ok(idx) = idx.trim().parse::<usize>() {
+                                    let name = name.trim();
+                                    let name = if name.is_empty() || name == "-" {
+                                        None
+                                    } else {
+                                        Some(name)
+                                    };
+                                    v.editor.set_fence_lang(idx, name);
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+                // 调试入口：MARKDOCS_LANG_MENU="4" 直接把语言菜单摆在某块上（鼠标点不出来）
+                if let Ok(spec) = std::env::var("MARKDOCS_LANG_MENU") {
+                    if let Ok(idx) = spec.trim().parse::<usize>() {
+                        view.update(cx, |v, cx| {
+                            v.lang_menu = Some(idx);
+                            cx.notify();
                         });
                     }
                 }
@@ -3625,6 +3925,9 @@ mod tests {
             lines: Vec::new(),
             ghost: Vec::new(),
             lh: 29.75,
+            header: 0.0,
+            folded: false,
+            fence_info: None,
             table: None,
         };
         let disp = build_display(&br);

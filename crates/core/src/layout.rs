@@ -200,6 +200,9 @@ pub struct ParaLayout {
     pub ghost_width: f32,
     /// 表格的二维几何（仅 `BlockKind::Table` 有值）
     pub table: Option<TableLayout>,
+    /// 块顶到首行之间的「头部」高度（目前只有代码块有：语言标签 + 折叠按钮那条）。
+    /// 绘制和命中测试都从这个值起算，别处再各自推一遍必然漂。
+    pub header: f32,
 }
 
 /// 表格的二维排版结果：列宽、行高、总行数。
@@ -514,6 +517,7 @@ fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
             width: acc,
             display,
         }),
+        header: 0.0,
     }
 }
 
@@ -526,6 +530,9 @@ pub fn layout_block(
     let lh = metrics.line_height() * scale;
     let width_limit = metrics.max_width;
     let is_code = matches!(block.kind, BlockKind::CodeFence(_));
+    // 代码块头部：一行高的条带，放语言标签和折叠按钮。
+    // 它必须计入块高，否则绘制时会挤在第一行代码上。
+    let header = if is_code { lh } else { 0.0 };
     let char_style = if is_code {
         Style {
             code: true,
@@ -589,6 +596,7 @@ pub fn layout_block(
             width: 0.0,
             ghost_width: 0.0,
             table: None,
+            header: 0.0,
         };
     }
 
@@ -609,6 +617,7 @@ pub fn layout_block(
             width: disp_w,
             ghost_width: 0.0,
             table: None,
+            header: 0.0,
         };
     }
 
@@ -623,10 +632,12 @@ pub fn layout_block(
         });
         return ParaLayout {
             lines,
-            height: (lh * 0.45).max(metrics.block_gap),
+            // 代码块空着也要留出头部（语言标签那条），否则光标一进就跳
+            height: header + (lh * 0.45).max(metrics.block_gap),
             width: ghost_width,
             ghost_width,
             table: None,
+            header,
         };
     }
 
@@ -827,10 +838,27 @@ pub fn layout_block(
     let total_h: f32 = lines.iter().map(|l| l.h).sum();
     ParaLayout {
         lines,
-        height: total_h + metrics.block_gap,
+        height: header + total_h + metrics.block_gap,
         width: max_line_w,
         ghost_width,
         table: None,
+        header,
+    }
+}
+
+/// 折叠起来的代码块：只有头部（语言 + `N 行`），没有文本行。
+///
+/// 折叠**不改模型**——文本、偏移量、序列化全都不动，只是排版不给它行。
+/// 所以「折叠 → 展开」是零成本的，也不会影响写回文件。
+fn layout_block_folded(block: &Block, metrics: &Metrics) -> ParaLayout {
+    let lh = metrics.line_height() * Metrics::scale_for(block.kind);
+    ParaLayout {
+        lines: Vec::new(),
+        height: lh + metrics.block_gap,
+        width: 0.0,
+        ghost_width: 0.0,
+        table: None,
+        header: lh,
     }
 }
 
@@ -908,6 +936,8 @@ pub struct LayoutCache {
     heights: Vec<f64>,
     fenwick: Fenwick,
     cache: Vec<Option<Arc<ParaLayout>>>,
+    /// 折叠起来的块（按 `Block.id`，不是下标——编辑会让下标漂，id 不会）
+    folded: std::collections::HashSet<u64>,
     /// 统计：累计真正做过几次段落排版（用来证明缓存生效）
     pub layout_ops: u64,
 }
@@ -919,6 +949,7 @@ impl LayoutCache {
             heights: Vec::new(),
             fenwick: Fenwick::default(),
             cache: Vec::new(),
+            folded: std::collections::HashSet::new(),
             layout_ops: 0,
         }
     }
@@ -957,6 +988,77 @@ impl LayoutCache {
         }
     }
 
+    /// 换一批折叠的块：只重排「折叠状态真的变了」的那几块。
+    ///
+    /// 折叠集按 `Block.id` 存，所以前面插字、删块都不影响它；
+    /// 反复点同一个块（集合没变）直接返回，不会白白重排一遍全文。
+    pub fn set_folded(&mut self, folded: &std::collections::HashSet<u64>, blocks: &[Block]) {
+        if self.folded == *folded {
+            return;
+        }
+        let changed: Vec<u64> = self
+            .folded
+            .symmetric_difference(folded)
+            .copied()
+            .collect();
+        self.folded = folded.clone();
+        for (i, b) in blocks.iter().enumerate() {
+            if i >= self.heights.len() {
+                break;
+            }
+            if changed.contains(&b.id) {
+                self.invalidate(i);
+                self.relayout(i, b);
+            }
+        }
+    }
+
+    pub fn is_folded(&self, id: u64) -> bool {
+        self.folded.contains(&id)
+    }
+
+    /// 折叠/展开一块（就地改那一块的高度，不碰别的块）。
+    pub fn toggle_fold(&mut self, idx: usize, blocks: &[Block]) -> bool {
+        let Some(b) = blocks.get(idx) else {
+            return false;
+        };
+        let id = b.id;
+        let on = !self.folded.contains(&id);
+        if on {
+            self.folded.insert(id);
+        } else {
+            self.folded.remove(&id);
+        }
+        for (i, blk) in blocks.iter().enumerate() {
+            if i >= self.heights.len() {
+                break;
+            }
+            if blk.id == id {
+                self.invalidate(i);
+                self.relayout(i, blk);
+            }
+        }
+        on
+    }
+
+    /// 展开一块（光标走进去时必须展开，否则字打进看不见的地方）。
+    pub fn unfold(&mut self, idx: usize, blocks: &[Block]) -> bool {
+        let Some(b) = blocks.get(idx) else {
+            return false;
+        };
+        if self.folded.remove(&b.id) {
+            self.invalidate(idx);
+            self.relayout(idx, b);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn folded_count(&self) -> usize {
+        self.folded.len()
+    }
+
     /// 与文档块数对齐。新增的块视为脏。
     pub fn sync_len(&mut self, n: usize) {
         if self.heights.len() == n {
@@ -973,13 +1075,22 @@ impl LayoutCache {
         self.fenwick = fenwick;
     }
 
+    /// 算一块的排版（折叠的代码块只算头部）
+    fn build(&self, block: &Block, ghost: &[(usize, String)]) -> ParaLayout {
+        if ghost.is_empty() && self.folded.contains(&block.id) {
+            layout_block_folded(block, &self.metrics)
+        } else {
+            layout_block(block, &self.metrics, ghost)
+        }
+    }
+
     /// 取排版结果；没有就打一次。
     pub fn get(&mut self, idx: usize, block: &Block) -> Arc<ParaLayout> {
         self.sync_len_at_least(idx + 1);
         if let Some(Some(l)) = self.cache.get(idx) {
             return l.clone();
         }
-        let l = Arc::new(layout_block(block, &self.metrics, &[]));
+        let l = Arc::new(self.build(block, &[]));
         self.layout_ops += 1;
         if idx < self.heights.len() {
             self.heights[idx] = l.height as f64;
@@ -1009,7 +1120,7 @@ impl LayoutCache {
 
     /// 重排某块并刷新高度。
     pub fn relayout(&mut self, idx: usize, block: &Block) -> Arc<ParaLayout> {
-        let l = Arc::new(layout_block(block, &self.metrics, &[]));
+        let l = Arc::new(self.build(block, &[]));
         self.layout_ops += 1;
         self.set_height(idx, block, (*l).clone());
         l
@@ -1106,6 +1217,62 @@ mod tests {
         cache.set_font_size(Metrics::default().font_size, &blocks);
         let back: f64 = (0..blocks.len()).map(|i| cache.height_of(i)).sum();
         assert!((back - before).abs() < 0.5, "before={before} back={back}");
+    }
+
+    #[test]
+    fn folded_code_block_keeps_only_its_header() {
+        // 折叠 = 排版不给它文本行，只留头部那条；展开后高度必须原样回来
+        let m = Metrics {
+            max_width: 200.0,
+            ..Metrics::default()
+        };
+        let mut body = String::new();
+        for i in 0..8 {
+            body.push_str(&format!("let a{i} = {i};\n"));
+        }
+        let blocks = vec![Block::new(
+            1,
+            BlockKind::CodeFence(Some(crate::model::Lang::Rust)),
+            body,
+        )];
+        let mut cache = LayoutCache::new(m.clone());
+        cache.relayout(0, &blocks[0]);
+        let open_h = cache.height_of(0);
+        let open_lines = cache.get(0, &blocks[0]).lines.len();
+        assert!(open_lines >= 8, "打开时应有 8 行以上，实际 {open_lines}");
+
+        // 点一下折叠
+        let folded = cache.toggle_fold(0, &blocks);
+        assert!(folded);
+        let closed = cache.get(0, &blocks[0]);
+        assert!(closed.lines.is_empty(), "折叠后不该有文本行");
+        assert!(closed.header > 0.0, "折叠后要留出头部高度");
+        let closed_h = cache.height_of(0);
+        assert!(
+            closed_h < open_h * 0.35,
+            "折叠后应明显变矮：open={open_h} closed={closed_h}"
+        );
+        // 前缀高度也要跟着变，否则下面的块会画错位置
+        assert!((cache.total_height() - closed_h).abs() < 0.01);
+
+        // 再展开
+        assert!(!cache.toggle_fold(0, &blocks));
+        assert_eq!(cache.get(0, &blocks[0]).lines.len(), open_lines);
+        assert!((cache.height_of(0) - open_h).abs() < 0.01);
+    }
+
+    #[test]
+    fn code_block_leaves_room_for_header() {
+        // 头部高度必须是额外的：代码行不能压在后来的标签条上
+        let blocks = vec![Block::new(
+            1,
+            BlockKind::CodeFence(None),
+            "fn main() {}\n",
+        )];
+        let l = layout_block(&blocks[0], &Metrics::default(), &[]);
+        assert!(l.header > 0.0);
+        let line_h: f32 = l.lines.iter().map(|x| x.h).sum();
+        assert!((l.height - (l.header + line_h + Metrics::default().block_gap)).abs() < 0.01);
     }
 
     #[test]

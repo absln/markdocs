@@ -21,6 +21,7 @@
 | 多标签 | `app/main.rs` | `markdocs-tabs.png` + `MARKDOCS_TABS/ACTIVE/CLOSE` 钩子逐条验 |
 | 导出 HTML | `core/export.rs` | 12 项单测 + `markdocs-export.html`、`markdocs-export-browser.png` |
 | 字号可调 + 主题/字号持久化 | `core/layout.rs`、`app/main.rs` | 单测（缓存重建 + ui.txt 往返）+ `markdocs-font.png` |
+| 代码块语言标签条 + 折叠 | `core/model.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 5 项单测 + `markdocs-code-fold.png`、`markdocs-code-lang.png` |
 
 ## 优先级队列
 
@@ -67,7 +68,8 @@
 
 ### P3 · 高级排版（按需）
 
-16. **代码块语言选择与折叠（2 天）**：语言下拉 + 超过 30 行折叠，`highlight.rs` 已经是「换一个函数就能换 lexer」的结构。
+16. ~~**代码块语言选择与折叠**~~ ✅ 代码块顶上多一条头部条（`ParaLayout.header`，计入块高）：左边语言名、右边折叠角标。点语言名弹 17 种语言的菜单，点头部折叠。语言名单独存 `Block.fence_info`（`Lang` 只有 5 档，`json`/`sql` 会落在 Other，靠它才写回得去）；折叠只改排版不改模型（`LayoutCache.folded` 按 `Block.id`，折叠块 `layout_block_folded` 只返回头部高度），所以折叠/展开零文本改动、不影响写回；`set_caret` 进折叠块自动展开，光标在块里时拒绝折叠。
+    未做：超过 N 行自动折叠、折叠集持久化到文件、按语言分组的自定义列表。
 17. **数学公式（4 天）**：`$...$` 与 `$$...$$`，渲染走 `latex` → SVG → `RenderImage`，公式块按图片对象参与排版（复用行内对象那套 `Piece::Image`）。
 18. **Mermaid 图（3–5 天）**：同上，外部进程渲染成图片再贴。
 19. **增量解析（3 天）**：现在打开文档是「全量 parse + 全量首排」。长文档二次打开可以按块缓存 parse 结果（key = 源行哈希），首屏只排可见块。
