@@ -98,6 +98,10 @@ $env:MARKDOCS_OUTLINE='1'; $env:MARKDOCS_SCROLL='4200'; cargo run -p markdocs-ap
 $env:MARKDOCS_OUTLINE='1'; $env:MARKDOCS_OUTLINE_FILTER='第 3'; cargo run -p markdocs-app -- .\demo-outline-long.md  # 大纲过滤
 $env:MARKDOCS_TABS='demo-table.md,demo-footnotes.md'; cargo run -p markdocs-app -- .\demo.md   # 标签栏（每格带 ×，可拖拽重排）
 cargo run -p markdocs-app                        # 不带文件：直接进空白文档，Ctrl+Shift+R 看最近打开
+
+# 装成「双击 .md 就能用」
+.\target\release\markdocs-app.exe --register     # 把 .md 关联到本程序（写 HKCU，不需要管理员）
+.\target\release\markdocs-app.exe --unregister   # 还原成关联前的样子（会先把原关联备份下来）
 cargo test -p markdocs-core
 cargo run --release --example bench -p markdocs-core
 cargo run --release --example cachebench -p markdocs-core   # 解析缓存实测（不给参数就自己造百万字文档）
@@ -133,6 +137,8 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 `MARKDOCS_FONT=21` 指定启动字号、`MARKDOCS_ZOOM="+4"` 启动后走一遍缩放动作（`Ctrl+=` 在本机抢不到前台）、`MARKDOCS_UI_FILE=<路径>` 把主题/字号那份状态指到别处（单测就靠它不碰用户真实的那份）。
 
 `MARKDOCS_IME="zhong"` 启动即进入输入法组合态（拼音还没上屏），`MARKDOCS_ESC=1` 启动后按一次 Esc。本机既敲不进真拼音、也调不动系统输入法，这两个钩子是组合态唯一的取证手段。
+
+`MARKDOCS_NO_RESTORE=1` 关掉「启动恢复上次标签」，`MARKDOCS_SESSION_FILE=<路径>` 把会话文件指到别处——截图取证时不带别人的历史、单测不碰真实那份。
 
 `MARKDOCS_GOTO="12000"` 启动就跳到第 N 块并滚到视口顶，用来验大文档（首屏 + 后台补齐）的跳转定位。
 `MARKDOCS_SCROLL="980"` 启动后直接滚一段（滚轮、拖动滚动条都抢不到前台，要截第二屏、第三屏只能这样取证）。
@@ -231,6 +237,11 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
   每个标签自带 `×`：只关那一格（后台格脏就拦住并提示，不会静悄悄丢改动），点击时 `cx.stop_propagation()` 免得顺手切到那一格；关掉后台格之后按「唯一那个 `None`」重新认领 `active_tab`，索引跟着 None 走，不用手算左移。
   标签可以**拖拽重排**：`on_drag` 带一个 `TabDrag { from, name }`（拖动时跟手的是 `TabGhost` 预览），落到别的标签上 `on_drop` 调 `move_tab(from, to)`——`Vec::remove` + `insert`，同样用 None 的位置重算活动索引，所以拖的正好是活动格也不会串。
   `Ctrl+O` / 最近打开 / 拖拽在「当前已经有路径」时一律开成新标签（Typora 也是这样），只有面对未命名的空白文档才就地替换。关窗确认改成按 `any_dirty()` 判——任何一个标签脏都要弹层，「保存并关闭」会把所有有路径的脏标签一起写回；有标签从没存过就没法写，状态栏点名让你先切过去另存为。
+- **能当默认编辑器用（P6 第一批）**：三件事一起做，缺一件「双击 .md」这条路就走不通。
+  - `--register` 把 `.md` 关联到本程序，只写 `HKCU\Software\Classes`（当前用户级，不需要管理员——要求提权是这类小工具最容易被劝退的第一步）。用独立 ProgID `MarkDocs.md` 承载图标和 `open` 命令，而不是直接改 `.md` 的 `shell\open\command`；注册前把原来的 `.md` 指向备份到 `%APPDATA%\MarkDocs\assoc-backup.txt`，`--unregister` 照着还原。两个坑：`reg query` 对「键在但没设值」会吐 `(value not set)`，当成真值写回去会把关联指到一个不存在的地方；重复 `--register` 时读到的「原值」正是自己上一次写的 `MarkDocs.md`，得当成空处理，否则卸载后 `.md` 指向已删除的 ProgID。
+  - **单实例**：本进程在 `127.0.0.1:47823` 监听，第二个实例把文件路径通过回环 TCP 递过去就退出。用 TCP 而不是命名管道，是因为 `std` 没有 `CreateNamedPipeW`，为传一行路径去拉 `windows-sys` 不值。收到的路径先落全局队列，`render` 每帧取走并用 `defer_in` 打开（只有 `render` 同时拿得到 `Window` 和 `Context`，`open_path` 才建得出编辑器）；另有一个 200 ms 的轻轮询在队列非空时 `cx.notify()` **叫醒窗口**——窗口最小化或屏幕锁着时 GPUI 不重绘，只靠 render 消费会让「双击第二个文件」看起来像没反应（这一条就是锁屏时测出来的）。
+  - **会话恢复**：`%APPDATA%\MarkDocs\session.txt` 记 `active=N` 加一行一个路径，标签增删、切换、打开文件、启动时各写一次。没有路径的标签不记——恢复出一张空的「未命名」没有意义。恢复时先开第一个（替换掉刚建的空白文档）、其余开成标签、最后按 `active` 切回上次那一格。
+
 - **关窗未保存确认**：`window.on_window_should_close` 返回 `false` 就能拦住关闭，然后由视图层自己画确认层（`pending_close`）——不用系统 `MessageBox`，因为弹层在自绘坐标系里，截图和自动化都验得到，也不会让平台线程阻塞在我们的回调里。三个出口：保存并关闭（写盘成功才关）、不保存、取消。
   遮罩色（`th().mask`）必须用 `rgba()` 而不是 `rgb()` 画：`rgb()` 丢掉 alpha 位、按不透明色处理，`0x00000033` 会变成一堵 `#000033` 的深蓝色墙，两个弹层都中过这个招。
 - **标题**：整块按粗体排（`build_runs` 的 `heading` 参数），字号按级别缩放；标题折行不做悬挂缩进——缩进只对正文段落生效，标题续行和首行左对齐，和 Typora 的观感一致。
@@ -331,4 +342,4 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 ## 路线图
 
 后续功能规划、优先级与每项的落点见 [ROADMAP.md](ROADMAP.md)：P0 查找替换/列表语义/撤销粒度，P1 表格与结构语法，P2 大纲、主题、多标签，P3 公式与 Mermaid；
-已完成的 33 项在下半部分，P4（行内公式、解析缓存、图片逐帧解码）与 P5（绿色版单文件 exe、首启空白文档、反馈入口）都已落地；另有一份「明确冻结」清单说明哪些功能不再投入，以及两项目前只能靠真人试用度量的留存指标。
+已完成的 36 项在下半部分，P4（行内公式、解析缓存、图片逐帧解码）、P5（绿色版单文件 exe、首启空白文档、反馈入口）与 P6 第一批（文件关联、单实例转发、会话恢复）都已落地；另有一份「明确冻结」清单说明哪些功能不再投入，以及两项目前只能靠真人试用度量的留存指标。

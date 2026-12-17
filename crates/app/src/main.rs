@@ -828,6 +828,7 @@ impl MarkDocs {
         self.last_caret = None;
         // 最近列表记录**来源文件**：点它等于再做一次导入，比记住还没生成的 .md 更有意义
         recent_touch(&mut self.recent, path);
+        self.save_session();
         cx.notify();
     }
 
@@ -961,6 +962,30 @@ impl MarkDocs {
         self.search_hits.clear();
         self.search_query.clear();
         self.last_caret = None;
+        self.save_session();
+    }
+
+    /// 把「现在开着哪些标签」写进 `session.txt`，下次启动照着恢复。
+    ///
+    /// 没有路径的标签（未命名空白文档）不记：恢复出一张空的「未命名」没有意义，
+    /// 而且用户很可能在关窗前把它当成草稿纸。
+    fn save_session(&self) {
+        let mut files = Vec::with_capacity(self.tabs.len());
+        let mut active = 0usize;
+        for (i, slot) in self.tabs.iter().enumerate() {
+            let path = if i == self.active_tab {
+                self.path.clone()
+            } else {
+                slot.as_ref().and_then(|d| d.path.clone())
+            };
+            if let Some(p) = path {
+                if i == self.active_tab {
+                    active = files.len();
+                }
+                files.push(p);
+            }
+        }
+        session_save(&files, active);
     }
 
     /// 字号改了之后要把所有标签页的排版都按新字号重排一遍。
@@ -1067,6 +1092,7 @@ impl MarkDocs {
         self.search_query.clear();
         self.status = None;
         self.last_caret = None;
+        self.save_session();
         cx.notify();
     }
 
@@ -1088,6 +1114,7 @@ impl MarkDocs {
         self.image_pending.clear();
             self.status = None;
             self.search_open = false;
+            self.save_session();
             cx.notify();
             return;
         }
@@ -1107,6 +1134,7 @@ impl MarkDocs {
         self.search_query.clear();
         self.status = None;
         self.last_caret = None;
+        self.save_session();
         cx.notify();
     }
 
@@ -1132,6 +1160,7 @@ impl MarkDocs {
             .iter()
             .position(|t| t.is_none())
             .unwrap_or(0);
+        self.save_session();
         cx.notify();
     }
 
@@ -3393,6 +3422,12 @@ impl EntityInputHandler for MarkDocs {
 
 impl Render for MarkDocs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 别的实例递过来的文件（双击第二个 .md 时走这里）：现在开成新标签。
+        // `defer_in` 把动作推到本帧之后，避免在绘制中途改文档状态。
+        for p in take_incoming() {
+            let pb = std::path::PathBuf::from(p);
+            cx.defer_in(window, move |v, window, cx| v.open_path(&pb, window, cx));
+        }
         // 标题栏跟着「有无未保存改动」走，只在真的变了时才调一次系统 API
         let title = self.window_title();
         if title != self.title_cache {
@@ -4300,7 +4335,252 @@ fn ui_save() {
     let _ = std::fs::write(p, body);
 }
 
+// ---------------------------------------------------------------- 单实例与文件关联
+
+/// 第二个实例把「要打开的文件」发到这个回环端口，然后自己退出。
+///
+/// 用 TCP 而不是命名管道：`std` 里没有 `CreateNamedPipeW`，为这一件事拉
+/// `windows-sys` 不值得；回环连接在本机是微秒级，足够传一行一个路径。
+const INSTANCE_PORT: u16 = 47_823;
+
+/// 文件关联在注册表里的 ProgID。用独立 ProgID 而不是直接改 `.md` 的
+/// `shell\open\command`，卸载时才能干净地还原（用户原来可能关联给别的编辑器）。
+const PROG_ID: &str = "MarkDocs.md";
+
+/// 把路径转给已在运行的实例。成功（对端收下了）返回 true。
+fn forward_to_running_instance(files: &[String]) -> bool {
+    use std::io::Write;
+    if files.is_empty() {
+        return false;
+    }
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], INSTANCE_PORT));
+    let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250))
+    else {
+        return false;
+    };
+    let body = format!("{}\n", files.join("\n"));
+    s.write_all(body.as_bytes()).is_ok()
+}
+
+/// 主实例在这里等别人递路径。每个连接读到底，按行塞进共享队列，
+/// 由 `render` 每帧取走（只有 render 能同时拿到 window 和 Context）。
+///
+/// 端口被占说明已经有实例在跑，本函数安静返回——那不是错误。
+fn serve_instance_queue(queue: std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::BufRead;
+    let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", INSTANCE_PORT)) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let reader = std::io::BufReader::new(conn);
+            for line in reader.lines().map_while(Result::ok) {
+                let p = line.trim().to_string();
+                if !p.is_empty() {
+                    queue.lock().unwrap().push(p);
+                }
+            }
+        }
+    });
+}
+
+/// 全局「待打开」队列。放全局而不是 MarkDocs 字段，是因为接收线程在
+/// 窗口创建之前就起来了，那时还没有 entity 可以挂。
+static INCOMING: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<String>>>> =
+    std::sync::OnceLock::new();
+
+fn incoming_queue() -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    INCOMING
+        .get_or_init(|| std::sync::Arc::new(std::sync::Mutex::new(Vec::new())))
+        .clone()
+}
+
+/// 取走当前积压的路径（没有就返回空 Vec，开销只有一次加锁）
+fn take_incoming() -> Vec<String> {
+    let q = incoming_queue();
+    let mut guard = q.lock().unwrap();
+    std::mem::take(&mut *guard)
+}
+
+/// 队列里有没有待打开的文件。窗口最小化/锁屏时不会重绘，光靠 `render` 消费
+/// 会让请求一直排队，所以另有一个轻量轮询负责「叫醒」窗口。
+fn has_incoming() -> bool {
+    !incoming_queue().lock().unwrap().is_empty()
+}
+
+/// 读注册表里某个键的默认值（`reg query` 输出的最后一段）。
+fn reg_query_default(key: &str) -> Option<String> {
+    let out = std::process::Command::new("reg")
+        .args(["query", key, "/ve"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    // 输出形如：`    (默认)    REG_SZ    C:\path\app.exe`
+    text.lines()
+        .find(|l| l.contains("REG_SZ") || l.contains("REG_EXPAND_SZ"))
+        .and_then(|l| l.split("REG_SZ").nth(1).or_else(|| l.split("REG_EXPAND_SZ").nth(1)))
+        .map(|v| v.trim().to_string())
+        // 键存在但没设值，`reg query` 会吐「(value not set)」，别把它当成真的值
+        .filter(|v| !v.is_empty() && !v.contains("value not set"))
+}
+
+fn reg_add(key: &str, value: &str) -> Result<(), String> {
+    let out = std::process::Command::new("reg")
+        .args(["add", key, "/ve", "/d", value, "/f"])
+        .output()
+        .map_err(|e| format!("调不起 reg.exe：{e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+fn reg_delete_tree(key: &str) {
+    let _ = std::process::Command::new("reg")
+        .args(["delete", key, "/f"])
+        .output();
+}
+
+/// 关联备份文件：记下 `.md` 原来指向哪个 ProgID，卸载时还原。
+fn assoc_backup_file() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("APPDATA").map(std::path::PathBuf::from)?;
+    Some(base.join("MarkDocs").join("assoc-backup.txt"))
+}
+
+/// 注册 `.md` 关联（HKCU，不需要管理员）。
+///
+/// 只写 HKCU\Software\Classes：这是「当前用户」级别的关联，不污染系统级设置，
+/// 也不需要提权——要求管理员权限的安装器是这类小工具最容易被劝退的第一步。
+fn register_extension() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("取不到自身路径：{e}"))?;
+    let exe_s = exe.display().to_string();
+
+    // 先备份原来的 .md → ProgID 指向，只备份一次（重复注册不要被自己覆盖）
+    if let Some(f) = assoc_backup_file() {
+        if !f.exists() {
+            if let Some(dir) = f.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let prev = reg_query_default(r"HKCU\Software\Classes\.md").unwrap_or_default();
+            // 上一次注册留下的值（`MarkDocs.md`）不算「原值」，否则重复注册会把自己
+            // 备份成原值，卸载时又把 `.md` 指回一个已经删掉的 ProgID
+            let prev = if prev == PROG_ID { String::new() } else { prev };
+            let _ = std::fs::write(&f, format!("{prev}\n"));
+        }
+    }
+
+    reg_add(&format!(r"HKCU\Software\Classes\{PROG_ID}"), "Markdown 文档")?;
+    reg_add(
+        &format!(r"HKCU\Software\Classes\{PROG_ID}\DefaultIcon"),
+        &format!("\"{exe_s}\",0"),
+    )?;
+    reg_add(
+        &format!(r"HKCU\Software\Classes\{PROG_ID}\shell\open\command"),
+        &format!("\"{exe_s}\" \"%1\""),
+    )?;
+    // 「打开方式」列表里的名字
+    reg_add(
+        &format!(r"HKCU\Software\Classes\{PROG_ID}\Application"),
+        "MarkDocs",
+    )?;
+    reg_add(r"HKCU\Software\Classes\.md", PROG_ID)?;
+    Ok(format!("已把 .md 关联到 {exe_s}（双击即用，卸载找 --unregister）"))
+}
+
+fn unregister_extension() -> Result<String, String> {
+    // 还原 .md 原来的指向；原来没有就删掉这个键，让系统回到「未关联」
+    match assoc_backup_file().and_then(|f| std::fs::read_to_string(f).ok()) {
+        Some(prev)
+            if !prev.trim().is_empty() && prev.trim() != PROG_ID =>
+        {
+            reg_add(r"HKCU\Software\Classes\.md", prev.trim())?;
+        }
+        _ => reg_delete_tree(r"HKCU\Software\Classes\.md"),
+    }
+    reg_delete_tree(&format!(r"HKCU\Software\Classes\{PROG_ID}"));
+    if let Some(f) = assoc_backup_file() {
+        let _ = std::fs::remove_file(f);
+    }
+    Ok("已取消 .md 关联".to_string())
+}
+
+/// 会话文件：上次退出时开着哪些标签。
+fn session_file() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("MARKDOCS_SESSION_FILE") {
+        return Some(std::path::PathBuf::from(p));
+    }
+    let base = std::env::var_os("APPDATA").map(std::path::PathBuf::from)?;
+    Some(base.join("MarkDocs").join("session.txt"))
+}
+
+/// 读出上次的标签列表与活动格；不存在的文件在这里就丢掉。
+fn session_load() -> (Vec<std::path::PathBuf>, usize) {
+    let Some(p) = session_file() else {
+        return (Vec::new(), 0);
+    };
+    let Ok(text) = std::fs::read_to_string(p) else {
+        return (Vec::new(), 0);
+    };
+    let mut active = 0usize;
+    let mut files = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(v) = line.strip_prefix("active=") {
+            active = v.parse().unwrap_or(0);
+        } else {
+            let p = std::path::PathBuf::from(line);
+            if p.is_file() {
+                files.push(p);
+            }
+        }
+    }
+    (files, active)
+}
+
+fn session_save(files: &[std::path::PathBuf], active: usize) {
+    let Some(p) = session_file() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut body = format!("active={active}\n");
+    for f in files {
+        body.push_str(&format!("{}\n", f.display()));
+    }
+    let _ = std::fs::write(p, body);
+}
+
 fn main() {
+    // 两个只动注册表的开关：做完就退，不用起窗口
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.iter().any(|a| a == "--register" || a == "--unregister") {
+        let result = if argv.iter().any(|a| a == "--register") {
+            register_extension()
+        } else {
+            unregister_extension()
+        };
+        match result {
+            Ok(msg) => println!("{msg}"),
+            Err(e) => {
+                eprintln!("失败：{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    // 已经有一个实例在跑：把文件递过去自己退出（双击第二个 md 不该再开一个窗口）
+    let files: Vec<String> = argv
+        .iter()
+        .filter(|a| !a.starts_with("--"))
+        .cloned()
+        .collect();
+    if forward_to_running_instance(&files) {
+        return;
+    }
+    // 闭包跑在 'static 上，不能借 `files`；这里只用到「有没有带文件」这一个 bool
+    let _ = files;
     // 主题与字号：命令行环境变量优先（截图取证用），否则读上次的选择
     let (saved_dark, saved_font) = ui_load();
     match std::env::var("MARKDOCS_DARK") {
@@ -4323,6 +4603,23 @@ fn main() {
 
         let arg = std::env::args().nth(1);
         let arg_path = arg.as_ref().map(std::path::PathBuf::from);
+        // 会话恢复：没有命令行文件、也没在造调试标签时，把上次开着的标签找回来。
+        // （`MARKDOCS_NO_RESTORE=1` 关掉它，截图取证时才不会带上别人的历史）
+        let had_files = std::env::args().skip(1).any(|a| !a.starts_with("--"));
+        let restore: Option<(Vec<std::path::PathBuf>, usize)> = if !had_files
+            && std::env::var("MARKDOCS_TABS").is_err()
+            && std::env::var("MARKDOCS_NO_RESTORE").is_err()
+        {
+            let (f, a) = session_load();
+            if f.is_empty() {
+                None
+            } else {
+                Some((f, a))
+            }
+        } else {
+            None
+        };
+
         // 启动参数走与「打开文件」同一套逻辑：Word/PDF/HTML 先转 Markdown，
         // 落盘目标换成同名 .md（以前这里直接 read_to_string，二进制文件读不出就
         // 退回示例文档，Ctrl+S 会把示例文档写回原文件——踩过这个坑）
@@ -4473,6 +4770,9 @@ fn main() {
                     tabs: vec![None],
                     active_tab: 0,
                 });
+                // 启动即写一次会话：只开一个文件时也要留痕，
+                // 否则「开一个文件 → 关掉 → 再双击 exe」这条最常见的路径恢复不出来
+                view.update(cx, |v, _| v.save_session());
                 // 调试入口：MARKDOCS_GOTO="块号" 直接跳到某块并把它滚到视口顶。
                 // 大文档「首屏 + 后台补齐」的跳转定位（`ensure_laid_out`）靠它取证。
                 if let Ok(spec) = std::env::var("MARKDOCS_GOTO") {
@@ -4499,6 +4799,16 @@ fn main() {
                         view.update(cx, |v, cx| v.open_path(&p, window, cx));
                     }
                 }
+                // 恢复上次会话：先打开第一个（会替换掉刚建的空白文档），其余开成标签
+                if let Some((files, active)) = restore {
+                    for f in &files {
+                        view.update(cx, |v, cx| v.open_path(f, window, cx));
+                    }
+                    view.update(cx, |v, cx| {
+                        v.switch_tab(active.min(v.tabs.len().saturating_sub(1)));
+                        cx.notify();
+                    });
+                }
                 // 调试入口：MARKDOCS_ACTIVE=0 启动后切到第 N 个标签
                 // （点标签栏需要真实鼠标，合成事件在本机打不到 GPUI 窗口）
                 if let Ok(spec) = std::env::var("MARKDOCS_ACTIVE") {
@@ -4512,6 +4822,26 @@ fn main() {
                 // 调试入口：MARKDOCS_CLOSE=1 启动后关掉当前标签（对应 Ctrl+W）
                 if std::env::var("MARKDOCS_CLOSE").map(|v| v == "1").unwrap_or(false) {
                     view.update(cx, |v, cx| v.close_tab(window, cx));
+                }
+                // 单实例：起一个后台监听线程，收别的实例递过来的文件路径。
+                // 收到的路径先落进全局队列，由 `render` 每帧取走——只有那里
+                // 同时拿得到 `Window` 和 `Context`，`open_path` 才建得出编辑器。
+                serve_instance_queue(incoming_queue());
+                // 队列里有东西就叫醒窗口：窗口最小化或屏幕锁着时 GPUI 不会重绘，
+                // 只靠 render 消费会让「双击第二个文件」看起来像没反应。
+                {
+                    let wake_view = view.clone();
+                    cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                        loop {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(200))
+                                .await;
+                            if has_incoming() {
+                                let _ = wake_view.update(cx, |_v, cx| cx.notify());
+                            }
+                        }
+                    })
+                    .detach();
                 }
                 // 调试入口：MARKDOCS_SAVE=1 启动后立刻保存一次（对应 Ctrl+S）。
                 // Ctrl+S 的物理按键路径在本机抢不到前台，验证「导入后落成同名 .md」只能走这里。
