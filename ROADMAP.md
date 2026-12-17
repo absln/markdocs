@@ -19,6 +19,7 @@
 | 引用式链接 / 裸地址、大纲侧栏、脚注、缩进代码块 | `core/*`、`app/main.rs` | 88 项单测 + `markdocs-links-ref.png`、`markdocs-outline.png`、`markdocs-footnotes.png`、`markdocs-code-indent.png` |
 | 明暗主题、最近打开 + 拖拽打开 | `app/main.rs` | 4 项 app 单测 + `markdocs-dark.png`、`markdocs-recent.png` |
 | 多标签 | `app/main.rs` | `markdocs-tabs.png` + `MARKDOCS_TABS/ACTIVE/CLOSE` 钩子逐条验 |
+| 导出 HTML | `core/export.rs` | 12 项单测 + `markdocs-export.html`、`markdocs-export-browser.png` |
 
 ## 优先级队列
 
@@ -59,7 +60,8 @@
     未做：列表项右键删除、置顶、按项目分组；拖进来多选只取第一个。
 14. ~~**多标签**~~ ✅ `tabs: Vec<Option<Doc>>` + 活动格存 `None`：切换标签用 `mem::replace` 把活动状态搬回旧格子、把目标格子搬出来，**零 clone**，`Editor` 与全部编辑代码一行未改。`Ctrl+N` / `Ctrl+W` / `Ctrl+Tab` / `Ctrl+Shift+Tab`；标签栏两个以上才出现，活动标签顶部压强调色；关窗确认改成 `any_dirty()`，「保存并关闭」会把所有有路径的脏标签一起写回。
     未做：标签上的关闭按钮、拖拽重排、拆分窗口、把标签状态持久化到下次启动。
-15. **导出 HTML / PDF（2 天）**：HTML 直接由 `serialize_document` 走一遍简单模板；PDF 建议走系统打印（`PrintWindow` 不行，需要 WebView 或 `pdfium`，先做 HTML）。
+15. ~~**导出 HTML**~~ ✅ `crates/core/src/export.rs`：`to_html` / `body_html` 直接由模型翻译成 HTML（不转回 Markdown 再二次解析），行内样式、链接、图片、脚注引用、表格对齐、任务勾选、列表合并全部覆盖，正文 `<script>` 一律转义；自带一套含 `prefers-color-scheme: dark` 的单文件样式，`Ctrl+Shift+E` 导出。表格单元格在导出时就地跑一遍行内解析，否则会留原始标记。顺手修掉 `Editor::from_markdown` 漏拷 `footnotes` 的 bug。
+    未做：PDF（走系统打印或引 pdfium）、图片内联成 base64、导出时把相对图片路径改写成绝对路径。
 
 ### P3 · 高级排版（按需）
 

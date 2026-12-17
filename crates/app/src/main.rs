@@ -196,6 +196,7 @@ actions!(
         ToggleOutline,
         ToggleTheme,
         ToggleRecent,
+        ExportHtml,
         NewTab,
         CloseTab,
         NextTab,
@@ -773,6 +774,51 @@ impl MarkDocs {
         self.search_hits.clear();
         self.search_query.clear();
         self.last_caret = None;
+    }
+
+    /// Ctrl+Shift+E：导出一份独立 HTML。先弹保存框再问，避免用户挑完路径才被告知没内容；
+/// 生成逻辑在 core（`markdocs_core::export::to_html`），这里只负责路径和状态提示。
+    fn export_html(&mut self, _: &ExportHtml, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self
+            .base_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        // 建议文件名跟着当前文档走：README.md → README.html
+        let stem = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "未命名".to_string());
+        let suggested = format!("{stem}.html");
+        // 导出的是「当前这一刻」的文档，所以先把内容定下来再等用户挑路径
+        let html = markdocs_core::export::to_html(&self.editor.doc, &stem);
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = match rx.await {
+                Ok(Ok(p)) => p,
+                Ok(Err(e)) => {
+                    this.update_in(cx, |v, _, cx| {
+                        v.status = Some(format!("导出失败：{e}"));
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+                Err(_) => return,
+            };
+            let Some(path) = picked else { return };
+            this.update_in(cx, |v, _, cx| {
+                v.status = Some(match std::fs::write(&path, &html) {
+                    Ok(_) => format!("已导出 HTML → {}", path.display()),
+                    Err(e) => format!("导出失败：{e}"),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Ctrl+N：新开一个空白标签
@@ -2577,6 +2623,7 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::toggle_outline))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::toggle_recent))
+            .on_action(cx.listener(Self::export_html))
             .on_action(cx.listener(Self::new_tab_action))
             .on_action(cx.listener(Self::close_tab_action))
             .on_action(cx.listener(Self::next_tab))
@@ -3131,6 +3178,7 @@ fn main() {
             KeyBinding::new("ctrl-shift-o", ToggleOutline, None),
             KeyBinding::new("ctrl-t", ToggleTheme, None),
             KeyBinding::new("ctrl-shift-r", ToggleRecent, None),
+        KeyBinding::new("ctrl-shift-e", ExportHtml, None),
         KeyBinding::new("ctrl-n", NewTab, None),
         KeyBinding::new("ctrl-w", CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
@@ -3224,6 +3272,25 @@ fn main() {
                 // 调试入口：MARKDOCS_CLOSE=1 启动后关掉当前标签（对应 Ctrl+W）
                 if std::env::var("MARKDOCS_CLOSE").map(|v| v == "1").unwrap_or(false) {
                     view.update(cx, |v, cx| v.close_tab(window, cx));
+                }
+                // 调试入口：MARKDOCS_EXPORT="out.html" 启动就按 Ctrl+Shift+E 那条路导出
+                // （另存为对话框没法自动确认，所以绕开 prompt 直接写盘）
+                if let Ok(target) = std::env::var("MARKDOCS_EXPORT") {
+                    view.update(cx, |v, cx| {
+                        let stem = v
+                            .path
+                            .as_ref()
+                            .and_then(|p| p.file_stem())
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "未命名".to_string());
+                        let html = markdocs_core::export::to_html(&v.editor.doc, &stem);
+                        v.status =
+                            Some(match std::fs::write(&target, html) {
+                                Ok(_) => format!("已导出 HTML → {target}"),
+                                Err(e) => format!("导出失败：{e}"),
+                            });
+                        cx.notify();
+                    });
                 }
                 // 带文件启动也算「打开过」，记进最近列表
                 view.update(cx, |v, _| {

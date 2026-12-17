@@ -11,6 +11,7 @@
 //!    改一个段落 = 一次段落重排 + O(log n) 高度更新，而不是整页重排。
 
 pub mod editor;
+pub mod export;
 pub mod highlight;
 pub mod inline;
 pub mod layout;

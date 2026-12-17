@@ -83,6 +83,9 @@ impl Editor {
             b.runs = inl.runs;
             b.images = inl.images;
             b.links = inl.links;
+            // 脚注表也必须在：漏了它，正文里的上标就成了没有来源的孤立字符，
+            // 导出的 HTML 也就没有 `#fn-x` 可指（视图层自己另拷了一份，所以界面看不出来）
+            b.footnotes = inl.footnotes;
             b.table = inl.table;
             b.source = Some(raw);
             doc.blocks.push(b);
