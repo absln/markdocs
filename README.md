@@ -46,6 +46,8 @@ shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知
 | `Ctrl+点击链接` | 用系统浏览器打开 |
 | `Ctrl+点击脚注上标` | 跳到文末对应的脚注定义 |
 | `Ctrl+T` | 明暗主题切换 |
+| `Ctrl+Shift+R` | 最近打开列表（点一行直接打开） |
+| 拖文件进窗口 | 打开那个 .md |
 
 ## 运行
 
@@ -62,6 +64,7 @@ cargo run -p markdocs-app -- .\demo-links-ref.md  # 引用式链接、裸地址�
 cargo run -p markdocs-app -- .\demo-footnotes.md  # 脚注：上标、文末定义区、Ctrl+点击跳转
 cargo run -p markdocs-app -- .\demo-code-indent.md # 四空格缩进代码块
 $env:MARKDOCS_OUTLINE=1; cargo run -p markdocs-app -- .\README.md  # 左侧大纲侧栏
+cargo run -p markdocs-app                        # 不带文件：有历史记录就弹「最近打开」
 cargo test -p markdocs-core
 cargo run --release --example bench -p markdocs-core
 
@@ -82,6 +85,8 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 `MARKDOCS_FIND="加粗"` 让查找面板一启动就是打开状态并停在第 1 个命中，用来截图取证（合成按键抢不到前台，触发不了 `Ctrl+F`）。
 
 `MARKDOCS_TOGGLE="2,4"` 启动即翻转这几块任务项的勾选状态，用来给勾选框渲染截图；它顺手把 `saved_rev` 对齐，所以截图里不会出现脏标记。
+
+`MARKDOCS_RECENT=0` 关掉"不带文件启动就弹最近打开"，截图不受历史记录干扰；`MARKDOCS_RECENT_FILE=<路径>` 把最近列表指到别处（单测就是靠它不碰用户真实的那份）。
 
 截图（`shot.ps1` 用 `SetProcessDPIAware` + `PrintWindow` 抓窗口，绕开高 DPI 下 `GetWindowRect` 返回虚拟化尺寸的问题）：
 
@@ -137,7 +142,12 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
   链接位置同样要跟着编辑维护：插在链接前整体平移、插在内部撑长区间、整段删掉就丢弃、被编辑切到就收缩，回车切块时把链接切成两段。单测覆盖 `typing_inside_link_grows_it` / `typing_before_link_shifts_it` / `deleting_link_text_drops_the_span` / `enter_splits_link_into_two` / `broken_link_syntax_falls_back_to_plain_text` / `link_ghost_markers_show_brackets`。
 - 状态栏是正文下方独立的一行（不是浮层）：正文区 `flex_1` 占满剩余高度，状态栏通栏不透明，读长链接提示时不会和正文糊在一起。
 - **文件管理**：`Ctrl+O` / `Ctrl+Shift+S` 走 GPUI 内置的 `cx.prompt_for_paths` 与 `cx.prompt_for_new_path`（Windows 侧就是 `IFileOpenDialog` / `IFileSaveDialog`，不用自己写 COM）。对话框是异步的：`cx.spawn_in(window, …)` 等 `oneshot` 回来，再 `update_in` 回到视图线程改状态，等待期间界面照常绘制。打开新文件会重新测字宽、重建文档并清掉图片缓存；另存为成功后当前文档改指新路径，`base_dir` 跟着换，相对路径图片才不会指向旧目录。
+- **最近打开与拖拽打开**：打开过的文件记在 `%APPDATA%\MarkDocs\recent.txt`（一行一个绝对路径，最多 8 条，新的在前，同一文件再打开只是挪到最前）。存成纯文本行而不是 JSON：这里没有 serde，路径里的反斜杠/引号/中文手写转义一错就把整张表读坏，行格式不会错。
+  不带文件启动、且表非空时直接弹「最近打开」浮层（点一行打开，`Ctrl+Shift+R` 或点空白处收起）；从资源管理器把 `.md` 拖进窗口走 `on_drop::<ExternalPaths>`，同样落到 `open_path`。
+  三条入口（`Ctrl+O` / 最近列表 / 拖拽）共用同一个 `open_path`：脏文档一律先拦下，读盘、重建编辑器、清图片缓存、记 title_cache、更新最近列表都在这一处。
+  列表读入时会丢掉已经不存在的文件，避免点一行报"读取失败"占着位置。
 - **关窗未保存确认**：`window.on_window_should_close` 返回 `false` 就能拦住关闭，然后由视图层自己画确认层（`pending_close`）——不用系统 `MessageBox`，因为弹层在自绘坐标系里，截图和自动化都验得到，也不会让平台线程阻塞在我们的回调里。三个出口：保存并关闭（写盘成功才关）、不保存、取消。
+  遮罩色（`th().mask`）必须用 `rgba()` 而不是 `rgb()` 画：`rgb()` 丢掉 alpha 位、按不透明色处理，`0x00000033` 会变成一堵 `#000033` 的深蓝色墙，两个弹层都中过这个招。
 - **标题**：整块按粗体排（`build_runs` 的 `heading` 参数），字号按级别缩放；标题折行不做悬挂缩进——缩进只对正文段落生效，标题续行和首行左对齐，和 Typora 的观感一致。
 - **图片按屏幕缩放因子折算尺寸**：窗口 scale=2.0 时，一张 420px 宽的图按 210 逻辑像素摆放，正好一像素对应一个设备像素，不再被放大到 840 设备像素糊成一片。折算发生在 `image_size()`，核心库仍然只认"逻辑像素"这一个数字，换 100% 屏或改缩放比例都不用动排版代码。
 - **上下方向键按列穿行**：`Editor.goal_x` 记住首次按上下键时的行内 x，之后逐行用 `ParaLayout::byte_at_x` 找回同一列，跨块时也按列还原到上一块的最后一行；横向移动、输入、撤销这些操作会清掉 `goal_x`，所以只有连续上下才会"沿一条竖线走"。
@@ -172,7 +182,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - `Ctrl+O` 遇到脏文档只提示、不弹三选一确认层，需要先保存或先关窗放弃。
 - 查找只有"下一个"，没有反向、没有区分大小写开关、不跨块显示周边上下文；关闭面板不会清空上次的查询串，但命中高亮只在面板打开时显示。
 - 大纲侧栏不跟着正文滚动（标题多了要往下翻就看不到后面的小节），也不支持折叠/搜索标题；只有一级到三级的字号区分，更深的小节按三级算。
-- 没有「最近打开」、没有拖拽打开文件、没有多标签。Ctrl+T 的主题不持久化（下次启动回浅色），字号固定 17px 不可调。
+- 没有多标签（一个窗口一份文档）。Ctrl+T 的主题不持久化（下次启动回浅色），字号固定 17px 不可调。
 - 表格：单元格内不做行内解析（`**粗体**`、`` `代码` `` 会照原样显示），不折行（超宽压缩后截断加 `…`），跨单元格选区只能整块选（选区高亮按单块区间画，跨行的部分会连成一整条）。
 - 只支持 `**` `*` `` ` `` `~~` 四种行内样式；链接支持行内式、引用式与裸地址，但**不支持**「同一段落里的多行标题式定义」（`[a]: url "标题"` 的标题部分被忽略）、也不支持把裸地址识别成 mailto / www 开头。
 - 任务列表的点击只在本机验证到「几何命中 + 状态翻转 + 渲染」这三段：合成鼠标事件在这台机器上打不到 GPUI 窗口（`SetCursorPos` 与 `GetWindowRect` 的坐标虚拟化不一致），所以鼠标那段靠 `MARKDOCS_TOGGLE` 钩子截图、命中逻辑靠 `task_box_at` 单测覆盖。

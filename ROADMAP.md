@@ -17,6 +17,7 @@
 | 任务列表 `- [ ]` / `- [x]` | `core/model.rs`、`core/inline.rs`、`core/editor.rs`、`app/main.rs` | 单测 + `markdocs-tasks.png` |
 | 表格（可编辑） | `core/model.rs`、`core/inline.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 8 项单测 + `markdocs-table.png`、`markdocs-table-edit.png` |
 | 引用式链接 / 裸地址、大纲侧栏、脚注、缩进代码块 | `core/*`、`app/main.rs` | 88 项单测 + `markdocs-links-ref.png`、`markdocs-outline.png`、`markdocs-footnotes.png`、`markdocs-code-indent.png` |
+| 明暗主题、最近打开 + 拖拽打开 | `app/main.rs` | 4 项 app 单测 + `markdocs-dark.png`、`markdocs-recent.png` |
 
 ## 优先级队列
 
@@ -53,7 +54,8 @@
 11. ~~**大纲侧栏**~~ ✅ 左侧 220px 抽屉（`Ctrl+Shift+O` 开关），只列标题、按级别缩进与字号；点一行跳到那块并把块顶滚到视口顶。全在 app 层：侧栏开着时正文可用宽度减 220 并重新居中，排版缓存靠 `set_max_width` 自动失效；命中用固定行高直接算（`outline_row_index` 有单测），不存状态。
     未做：侧栏自己滚动、折叠子树、按关键词过滤、拖拽重排章节。
 12. ~~**主题**~~ ✅ 配色收进 `Theme`（26 个字段，`LIGHT` / `DARK` 两张常量表），渲染统一走 `th()` 取色，`Ctrl+T` 翻转全局 `AtomicBool` 即刻换肤，`MARKDOCS_DARK=1` 深色启动。字号未做：`FONT_SIZE` 是常量、散落在绘制路径里，改成可变要先把字号串进每个绘制函数并重测字宽，单开一项。
-13. **最近打开 + 拖拽打开（2 天）**：`%APPDATA%\MarkDocs\recent.json`；`on_drop` 收 `ExternalPaths`。
+13. ~~**最近打开 + 拖拽打开**~~ ✅ 列表存 `%APPDATA%\MarkDocs\recent.txt`（一行一个绝对路径、最多 8 条、去重挪到最前、读入时丢掉已删文件）；不带文件启动且表非空就弹浮层（`Ctrl+Shift+R` 开关，点一行打开、点空白收起）；`on_drop::<ExternalPaths>` 收资源管理器拖进来的文件。三条入口共用 `open_path`，脏文档统一先拦。写盘用纯文本行而不是 JSON：没有 serde，手写转义一旦出错整张表就废。
+    未做：列表项右键删除、置顶、按项目分组；拖进来多选只取第一个。
 14. **多标签（3 天）**：`Document` 实例化多个 `MarkDocs`，需要一个 `TabBar`；关窗确认逻辑要提升到「有任一脏标签」。
 15. **导出 HTML / PDF（2 天）**：HTML 直接由 `serialize_document` 走一遍简单模板；PDF 建议走系统打印（`PrintWindow` 不行，需要 WebView 或 `pdfium`，先做 HTML）。
 

@@ -19,7 +19,7 @@ use gpui::{
     Pixels, Point, PathPromptOptions, RenderImage, ShapedLine, SharedString, Style as GpuiStyle,
     TextAlign, TextRun, UTF16Selection,
     StrikethroughStyle, UnderlineStyle, Window, WindowBounds, WindowOptions, actions, div, fill, font, point, px,
-    quad, BorderStyle, relative, rgb, size,
+    quad, BorderStyle, relative, rgba, rgb, size,
 };
 use gpui_platform::application;
 
@@ -195,6 +195,7 @@ actions!(
         LineEnd,
         ToggleOutline,
         ToggleTheme,
+        ToggleRecent,
     ]
 );
 
@@ -229,6 +230,10 @@ struct MarkDocs {
     task_boxes: Vec<(usize, Bounds<Pixels>)>,
     /// 大纲侧栏是否打开（`Ctrl+Shift+O` 切换）
     outline: bool,
+    /// 最近打开过的文件（新的在前，最多 `RECENT_MAX` 条）
+    recent: Vec<std::path::PathBuf>,
+    /// 「最近打开」浮层是否显示（`Ctrl+Shift+R` 切换）
+    show_recent: bool,
 }
 
 impl Focusable for MarkDocs {
@@ -336,6 +341,13 @@ impl MarkDocs {
     fn toggle_outline(&mut self, _: &ToggleOutline, _: &mut Window, cx: &mut Context<Self>) {
         self.outline = !self.outline;
         // 宽度变了没关系：下一帧 prepaint 会 set_max_width，按新宽度整体重排
+        cx.notify();
+    }
+
+    /// 最近打开浮层（`Ctrl+Shift+R`）
+    fn toggle_recent(&mut self, _: &ToggleRecent, _: &mut Window, cx: &mut Context<Self>) {
+        self.recent = recent_load();
+        self.show_recent = !self.show_recent;
         cx.notify();
     }
 
@@ -463,6 +475,7 @@ impl MarkDocs {
                 self.base_dir = path.parent().map(|d| d.to_path_buf());
                 self.images.clear();
                 self.status = Some(format!("已保存 → {}", path.display()));
+                recent_touch(&mut self.recent, &path);
                 self.path = Some(path);
                 true
             }
@@ -537,31 +550,42 @@ impl MarkDocs {
                 }
                 Err(_) => return,
             };
-            let source = match std::fs::read_to_string(&picked) {
-                Ok(s) => s,
-                Err(e) => {
-                    this.update_in(cx, |v, _, cx| {
-                        v.status = Some(format!("读取失败：{e}"));
-                        cx.notify();
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            this.update_in(cx, |v, window, cx| {
-                let base_dir = picked.parent().map(|d| d.to_path_buf());
-                v.editor = build_editor(window, &source, base_dir.as_deref());
-                v.path = Some(picked);
-                v.base_dir = base_dir;
-                v.saved_rev = v.editor.revision;
-                v.images.clear();
-                v.status = None;
-                v.title_cache.clear();
-                cx.notify();
-            })
-            .ok();
+            this.update_in(cx, |v, window, cx| v.open_path(&picked, window, cx))
+                .ok();
         })
         .detach();
+    }
+
+    /// 真正把某个路径读进编辑器。打开文件、最近列表、拖拽三条入口共用这一段。
+    fn open_path(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_dirty() {
+            self.status = Some("有未保存改动：先 Ctrl+S 或关窗时选择放弃再打开".to_string());
+            self.show_recent = false;
+            cx.notify();
+            return;
+        }
+        let source = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                self.status = Some(format!("读取失败：{e}"));
+                cx.notify();
+                return;
+            }
+        };
+        let picked = path.to_path_buf();
+        let base_dir = picked.parent().map(|d| d.to_path_buf());
+        self.editor = build_editor(window, &source, base_dir.as_deref());
+        self.path = Some(picked.clone());
+        self.base_dir = base_dir;
+        self.saved_rev = self.editor.revision;
+        self.images.clear();
+        self.title_cache.clear();
+        self.status = None;
+        self.show_recent = false;
+        if recent_touch(&mut self.recent, &picked) {
+            // 列表变了，浮层下次打开按新顺序排
+        }
+        cx.notify();
     }
 
     /// 由平台在关窗时回调：返回 false 表示先别关。
@@ -2271,12 +2295,20 @@ impl Render for MarkDocs {
         } else {
             rgb(th().muted)
         };
+        let this_entity = cx.entity();
         div()
             .track_focus(&self.focus_handle(cx))
             .key_context("MarkDocs")
             .cursor(CursorStyle::IBeam)
             .size_full()
             .bg(rgb(th().page))
+            // 从资源管理器把 .md 拖进窗口就打开它。拖拽回调只给 `&mut App`，
+            // 所以先攒一个 Entity 句柄，靠 `update` 回到视图里改状态。
+            .on_drop::<gpui::ExternalPaths>(move |paths, window, cx| {
+                if let Some(p) = paths.paths().first().cloned() {
+                    let _ = this_entity.update(cx, |v, cx| v.open_path(&p, window, cx));
+                }
+            })
             .text_size(px(FONT_SIZE))
             .line_height(px(FONT_SIZE * LINE_RATIO))
             .font_family("Microsoft YaHei")
@@ -2304,6 +2336,7 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::line_end))
             .on_action(cx.listener(Self::toggle_outline))
             .on_action(cx.listener(Self::toggle_theme))
+            .on_action(cx.listener(Self::toggle_recent))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -2358,7 +2391,7 @@ impl Render for MarkDocs {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(rgb(th().mask))
+                    .bg(rgba(th().mask))
                     .child(
                         div()
                             .w(px(380.0))
@@ -2429,6 +2462,96 @@ impl Render for MarkDocs {
                                     ),
                             ),
                     )
+            } else {
+                div()
+            })
+            // 最近打开浮层：盖一层遮罩，点空白处关掉，点一行就打开那个文件
+            .child(if self.show_recent && !self.pending_close {
+                let mut panel = div()
+                    .w(px(540.0))
+                    .p_4()
+                    .rounded(px(10.0))
+                    .bg(rgb(th().on_accent))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(th().text))
+                            .child("最近打开"),
+                    )
+                    .child(
+                        div()
+                            .pb_2()
+                            .text_sm()
+                            .text_color(rgb(th().muted))
+                            .child("点一行打开；Ctrl+Shift+R 或点空白处收起"),
+                    );
+                for (i, p) in self.recent.iter().take(RECENT_MAX).enumerate() {
+                    let target = p.clone();
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| p.display().to_string());
+                    let dir = p
+                        .parent()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_default();
+                    panel = panel.child(
+                        div()
+                            .id(format!("md-recent-{i}"))
+                            .flex()
+                            .flex_col()
+                            .px_2()
+                            .py_1()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(th().code_bg)))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .text_color(rgb(th().text))
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(th().muted))
+                                    .child(dir),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _: &gpui::ClickEvent, window, cx| {
+                                    this.open_path(&target, window, cx);
+                                },
+                            )),
+                    );
+                }
+                if self.recent.is_empty() {
+                    panel = panel.child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(th().muted))
+                            .child("还没有打开过文件"),
+                    );
+                }
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgba(th().mask))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            this.show_recent = false;
+                            cx.notify();
+                        }),
+                    )
+                    .child(panel)
             } else {
                 div()
             })
@@ -2583,6 +2706,75 @@ fn sample_document() -> String {
     .to_string()
 }
 
+/// 最近打开的条数上限
+const RECENT_MAX: usize = 8;
+
+/// 「最近打开」的存放位置：`%APPDATA%\MarkDocs\recent.txt`。
+///
+/// 用「一行一个绝对路径」而不是 JSON：这里没有 serde 依赖，路径里出现反斜杠、
+/// 引号、中文时手写 JSON 要自己转义，一旦转义错就把整张列表读坏了；行格式不会错。
+fn recent_file() -> Option<std::path::PathBuf> {
+    // 单测/调试用：把列表指到别处，免得污染真实的那份
+    if let Some(p) = std::env::var_os("MARKDOCS_RECENT_FILE") {
+        return Some(std::path::PathBuf::from(p));
+    }
+    let base = std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))?;
+    Some(base.join("MarkDocs").join("recent.txt"))
+}
+
+fn recent_load() -> Vec<std::path::PathBuf> {
+    let Some(p) = recent_file() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(p) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(std::path::PathBuf::from)
+        // 文件被删/改名后就不该继续占着位置
+        .filter(|p| p.is_file())
+        .take(RECENT_MAX)
+        .collect()
+}
+
+fn recent_save(list: &[std::path::PathBuf]) {
+    let Some(p) = recent_file() else {
+        return;
+    };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let body: String = list
+        .iter()
+        .map(|p| format!("{}\n", p.display()))
+        .collect();
+    let _ = std::fs::write(p, body);
+}
+
+/// 把刚打开/保存过的文件挪到列表最前面（去重、截断），并落盘。
+fn recent_touch(list: &mut Vec<std::path::PathBuf>, path: &std::path::Path) -> bool {
+    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Windows 的 canonicalize 会返回 `\\?\D:\…` 这种扩展前缀，界面上很难看，剥掉
+    let abs = match abs.to_string_lossy().strip_prefix(r"\\?\") {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => abs,
+    };
+    let before = list.clone();
+    list.retain(|p| p != &abs);
+    list.insert(0, abs);
+    list.truncate(RECENT_MAX);
+    if list != &before {
+        recent_save(list);
+        true
+    } else {
+        false
+    }
+}
+
 fn main() {
     // 截图/演示用：MARKDOCS_DARK=1 直接以深色主题启动
     if std::env::var("MARKDOCS_DARK").map(|v| v != "0").unwrap_or(false) {
@@ -2630,6 +2822,7 @@ fn main() {
             KeyBinding::new("end", LineEnd, None),
             KeyBinding::new("ctrl-shift-o", ToggleOutline, None),
             KeyBinding::new("ctrl-t", ToggleTheme, None),
+            KeyBinding::new("ctrl-shift-r", ToggleRecent, None),
         ]);
 
         let bounds = Bounds::centered(None, size(px(700.0), px(462.0)), cx);
@@ -2686,6 +2879,17 @@ fn main() {
                     search_cur: 0,
                     task_boxes: Vec::new(),
                     outline: std::env::var("MARKDOCS_OUTLINE").map(|v| v != "0").unwrap_or(false),
+                    recent: recent_load(),
+                    // 没带文件启动、又存过最近列表：直接把「最近打开」摆出来
+                    show_recent: path.is_none()
+                        && std::env::var("MARKDOCS_RECENT").map(|v| v != "0").unwrap_or(true)
+                        && !recent_load().is_empty(),
+                });
+                // 带文件启动也算「打开过」，记进最近列表
+                view.update(cx, |v, _| {
+                    if let Some(p) = v.path.clone() {
+                        recent_touch(&mut v.recent, &p);
+                    }
                 });
                 // 关窗拦截：脏文档先弹确认层，不走系统对话框——弹层归视图层画，
                 // 截图和自动化都能验，也不会让平台线程阻塞在我们的回调里。
@@ -2734,6 +2938,46 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 最近列表：同一文件再打开要挪到最前（而不是出现两条），且条数有上限。
+    #[test]
+    fn recent_touch_dedupes_and_moves_to_front() {
+        let dir = std::env::temp_dir().join(format!("markdocs-recent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.md");
+        let b = dir.join("b.md");
+        std::fs::write(&a, "# a").unwrap();
+        std::fs::write(&b, "# b").unwrap();
+        // 列表写盘也要指到临时目录，别动用户真实的那份
+        let store = dir.join("recent.txt");
+        std::env::set_var("MARKDOCS_RECENT_FILE", &store);
+
+        let mut list = Vec::new();
+        recent_touch(&mut list, &a);
+        recent_touch(&mut list, &b);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].file_name().unwrap(), "b.md");
+
+        // 再打开 a：挪到最前、总数还是 2
+        recent_touch(&mut list, &a);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].file_name().unwrap(), "a.md");
+        assert_eq!(list[1].file_name().unwrap(), "b.md");
+
+        // 超出上限时砍掉尾部
+        for i in 0..RECENT_MAX + 3 {
+            let p = dir.join(format!("n{i}.md"));
+            std::fs::write(&p, "x").unwrap();
+            recent_touch(&mut list, &p);
+        }
+        assert_eq!(list.len(), RECENT_MAX);
+        assert_eq!(
+            list[0].file_name().unwrap().to_string_lossy(),
+            format!("n{}.md", RECENT_MAX + 2)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn task_box_hit_test_picks_the_right_block() {
