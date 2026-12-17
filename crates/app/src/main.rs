@@ -35,6 +35,7 @@ mod drafts;
 mod fonts;
 mod image;
 mod outline;
+mod palette;
 mod persist;
 mod single;
 mod theme;
@@ -96,6 +97,7 @@ actions!(
         CloseTab,
         NextTab,
         PrevTab,
+        TogglePalette,
     ]
 );
 
@@ -205,6 +207,8 @@ struct MarkDocs {
     recent: Vec<std::path::PathBuf>,
     /// 「最近打开」浮层是否显示（`Ctrl+Shift+R` 切换）
     show_recent: bool,
+    /// Ctrl+P 快速打开：项目全库索引 + 过滤串
+    palette: palette::Palette,
     /// 标签栏：每格对应一个标签，**当前活动那一格是 `None`**（它的状态在下面的活动字段里）。
     /// 用「活动态外置 + 其它格存整份 Doc」而不是 `Vec<Doc> + 索引`，是为了让所有既有
     /// 编辑代码继续直接读 `self.editor`，一行都不用改。
@@ -283,6 +287,12 @@ impl MarkDocs {
             cx.notify();
             return;
         }
+        // 快速打开面板开着时，退格删的是过滤串
+        if self.palette.open {
+            self.palette.pop();
+            cx.notify();
+            return;
+        }
         // 查找面板开着时，退格删的是查询串
         if self.search_open {
             self.search_query.pop();
@@ -340,6 +350,12 @@ impl MarkDocs {
             cx.notify();
             return;
         }
+        // 快速打开面板：Esc 只收面板
+        if self.palette.open {
+            self.palette.close();
+            cx.notify();
+            return;
+        }
         self.search_open = false;
         self.search_hits.clear();
         self.search_cur = 0;
@@ -382,6 +398,26 @@ impl MarkDocs {
         self.outline_filter_on = true;
         self.outline_scroll_rows = 0.0;
         cx.notify();
+    }
+
+    /// 快速打开（`Ctrl+P`）：全项目 Markdown 索引，输入即筛，回车打开
+    fn toggle_palette(&mut self, _: &TogglePalette, _: &mut Window, cx: &mut Context<Self>) {
+        // 第一次打开时先把索引建起来（换项目后才重建）
+        if !self.palette.open {
+            if let Some(p) = self.path.clone() {
+                self.palette.sync_doc(&p);
+            }
+        }
+        self.palette.toggle();
+        if self.palette.open && self.palette_hint_needed() {
+            self.status = Some("当前文档还没保存：索引覆盖它的目录".to_string());
+        }
+        cx.notify();
+    }
+
+    /// 面板里没有索引数据时（无路径文档）给个提示
+    fn palette_hint_needed(&self) -> bool {
+        self.path.is_none()
     }
 
     /// 最近打开浮层（`Ctrl+Shift+R`）
@@ -435,7 +471,18 @@ impl MarkDocs {
         cx.notify();
     }
 
-    fn newline(&mut self, _: &InsertNewline, _: &mut Window, cx: &mut Context<Self>) {
+    fn newline(&mut self, _: &InsertNewline, window: &mut Window, cx: &mut Context<Self>) {
+        // 快速打开面板开着时，回车 = 打开选中项
+        if self.palette.open {
+            if let Some(p) = self.palette.cur_path() {
+                self.palette.close();
+                self.open_path(&p, window, cx);
+            } else {
+                self.palette.close();
+                cx.notify();
+            }
+            return;
+        }
         // 查找面板开着时，回车 = 下一个命中
         if self.search_open {
             self.find_next();
@@ -463,10 +510,20 @@ impl MarkDocs {
         cx.notify();
     }
     fn up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.open {
+            self.palette.prev();
+            cx.notify();
+            return;
+        }
         self.editor.move_vertical(-1, false);
         cx.notify();
     }
     fn down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.open {
+            self.palette.next();
+            cx.notify();
+            return;
+        }
         self.editor.move_vertical(1, false);
         cx.notify();
     }
@@ -709,6 +766,11 @@ impl MarkDocs {
             Some(format!("{note}{asset_note}：按 Ctrl+S 保存为 {name}"))
         };
         self.show_recent = false;
+        self.palette.close();
+        // 换到别的项目根才重扫，同一目录内开新文件不动索引
+        self.palette.sync_doc(&picked);
+        // 图片按相对路径找不到时，用项目根兜底（assets/ 之类的子目录）
+        image::set_doc_root(markdocs_core::project::project_root_for(&picked));
         self.search_open = false;
         self.search_hits.clear();
         self.search_query.clear();
@@ -3183,6 +3245,15 @@ impl EntityInputHandler for MarkDocs {
             }
             return;
         }
+        // 快速打开面板开着：所有文本输入进过滤串
+        if self.palette.open {
+            let t: String = new_text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            if !t.is_empty() {
+                self.palette.push(&t);
+            }
+            cx.notify();
+            return;
+        }
         // 查找面板开着：所有文本输入都进查询串，不碰文档
         if self.search_open {
             if !new_text.contains('\n') {
@@ -3301,7 +3372,13 @@ impl Render for MarkDocs {
             self.word_cache = (self.editor.revision, n);
             n
         };
-        let status_text = if self.search_open {
+        let status_text = if self.palette.open {
+            if self.path.is_none() {
+                "快速打开：先保存当前文档才能按项目建索引 · Esc 关闭".to_string()
+            } else {
+                self.palette.status()
+            }
+        } else if self.search_open {
             let n = self.search_hits.len();
             if n == 0 {
                 format!("查找 “{}” · 无命中 · Esc 关闭", self.search_query)
@@ -3379,6 +3456,7 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::close_tab_action))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
+            .on_action(cx.listener(Self::toggle_palette))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -3640,6 +3718,129 @@ impl Render for MarkDocs {
                                     ),
                             ),
                     )
+            } else {
+                div()
+            })
+            // 快速打开（Ctrl+P）：输入过滤，↑↓ 选，Enter 或点行打开
+            .child(if self.palette.open && !self.show_recent && !self.pending_close {
+                let mut panel = div()
+                    .w(px(620.0))
+                    .p_3()
+                    .rounded(px(10.0))
+                    .bg(rgb(th().on_accent))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(th().muted))
+                                    .child("快速打开"),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .text_color(if self.palette.query.is_empty() {
+                                        rgb(th().muted)
+                                    } else {
+                                        rgb(th().text)
+                                    })
+                                    .child(if self.palette.query.is_empty() {
+                                        "输入文件名 / 标题 / 正文".to_string()
+                                    } else {
+                                        format!("{}▏", self.palette.query)
+                                    }),
+                            ),
+                    );
+                let rows = self.palette.rows();
+                if rows.is_empty() {
+                    panel = panel.child(
+                        div()
+                            .py_2()
+                            .text_sm()
+                            .text_color(rgb(th().muted))
+                            .child(if self.path.is_none() {
+                                "当前文档还没保存，先 Ctrl+S 再按 Ctrl+P"
+                            } else {
+                                "没有匹配的文件"
+                            }),
+                    );
+                }
+                for (i, (name, dir, snip, sel)) in rows.into_iter().enumerate() {
+                    let target = self.palette.path_at(i);
+                    let mut row = div()
+                        .id(format!("md-palette-{i}"))
+                        .flex()
+                        .flex_col()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(th().code_bg)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .text_color(rgb(th().text))
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(th().muted))
+                                        .child(dir),
+                                ),
+                        );
+                    if !snip.is_empty() {
+                        row = row.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(th().muted))
+                                .child(snip),
+                        );
+                    }
+                    if sel {
+                        row = row.bg(rgb(th().code_bg));
+                    }
+                    if let Some(t) = target {
+                        row = row.on_click(cx.listener(
+                            move |this, _: &gpui::ClickEvent, window, cx| {
+                                this.palette.cur = i;
+                                if let Some(p) = this.palette.cur_path() {
+                                    this.palette.close();
+                                    this.open_path(&p, window, cx);
+                                }
+                            },
+                        ));
+                    }
+                    panel = panel.child(row);
+                }
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgba(th().mask))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            this.palette.close();
+                            cx.notify();
+                        }),
+                    )
+                    .child(panel)
             } else {
                 div()
             })
@@ -4091,6 +4292,7 @@ fn main() {
         KeyBinding::new("ctrl-w", CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+        KeyBinding::new("ctrl-p", TogglePalette, None),
         ]);
 
         let bounds = Bounds::centered(None, size(px(700.0), px(462.0)), cx);
@@ -4151,6 +4353,7 @@ fn main() {
                     pending_close: false,
                     force_close: false,
                     search_open: false,
+                    palette: palette::Palette::default(),
                     search_query: String::new(),
                     search_hits: Vec::new(),
                     search_cur: 0,
@@ -4406,6 +4609,20 @@ fn main() {
                 }
                 // 调试入口：MARKDOCS_TOGGLE="2,4" 启动即翻转这些任务块的勾选状态，
                 // 用来给「勾选框渲染态」截图（合成鼠标事件在这台机器上打不到窗口）
+                // 调试入口：MARKDOCS_PALETTE="词" 启动即打开快速打开面板（空串=只打开）
+                // 用于给 Ctrl+P 面板截图（物理按键注入在这台机器上抢不到前台）
+                if let Ok(q) = std::env::var("MARKDOCS_PALETTE") {
+                    view.update(cx, |v, cx| {
+                        if let Some(p) = v.path.clone() {
+                            v.palette.sync_doc(&p);
+                        }
+                        v.palette.toggle();
+                        if !q.is_empty() {
+                            v.palette.push(&q);
+                        }
+                        cx.notify();
+                    });
+                }
                 if let Ok(spec) = std::env::var("MARKDOCS_TOGGLE") {
                     let idxs: Vec<usize> = spec
                         .split(',')

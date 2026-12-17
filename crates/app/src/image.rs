@@ -1,8 +1,23 @@
 //! 图片：路径解析、文件头尺寸、解码。
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gpui::RenderImage;
+
+/// 当前文档所属的项目根（`project.md` 所在目录）。打开文件时由 `open_path` 写入，
+/// 图片按相对路径找不到时用它兜底递归搜同名文件 —— 项目里图片常放在
+/// `assets/`、`images/` 这类子目录，源文件只写 `![](logo.png)`。
+static DOC_ROOT: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+pub(crate) fn set_doc_root(root: Option<std::path::PathBuf>) {
+    if let Ok(mut g) = DOC_ROOT.lock() {
+        *g = root;
+    }
+}
+
+fn doc_root() -> Option<std::path::PathBuf> {
+    DOC_ROOT.lock().ok().and_then(|g| g.clone())
+}
 
 pub(crate) fn resolve_image_path(url: &str, base_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("data:") {
@@ -15,6 +30,10 @@ pub(crate) fn resolve_image_path(url: &str, base_dir: Option<&std::path::Path>) 
     let base = base_dir
         .map(|d| d.to_path_buf())
         .or_else(|| std::env::current_dir().ok())?;
+    // 先按文档所在目录解析；没命中再按项目根递归找同名文件
+    if let Some(hit) = markdocs_core::project::resolve_image(&base, doc_root().as_deref(), url) {
+        return Some(hit);
+    }
     Some(base.join(p))
 }
 
