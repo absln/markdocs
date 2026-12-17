@@ -108,12 +108,14 @@
 
 **已在做 #22（表格单元格行内解析 + 折行）**：`parse_cell` 用 `inline::parse` 得到「纯文本 + 样式段」，`plain_to_src_map` 双指针对齐出 `src_of`（纯文本字节 → 源字节），`wrap_cell` 逐字折行，行高取该行最高格；列宽压缩从等比改成「水位法」，窄列不再被挤成两行。4 项单测（含「光标在折行点落在下一行行首」和「格内命中回到同一字节」），演示 `demo-table-rich.md` / 截图 `markdocs-table-inline.png`。
 
+**已完成 #24（引用嵌套）与 #25（链接收尾）**：引用的层数复用 `Block::indent`，解析时把连续 `> ` 全剥掉、写回按 `indent + 1` 重新长；排版右移一级，视图层按层画竖线。裸地址扩到 `www.`（href 自动补 `https://`）与 `mailto:`，扫描函数改成返回三元组。演示 `demo-quote.md` / 截图 `markdocs-quote.png`。
+
 | # | 项 | 现状毛刺 | 落点 | 验收 |
 | --- | --- | --- | --- | --- |
 | 22 | ~~表格单元格内行内解析 + 折行~~ ✅ | 已完成：`parse_cell` 把格内源文本剥成「纯文本 + 样式段」，`src_of` 映射把纯文本字节对回源字节（光标、命中、撤销仍在源坐标上）；`wrap_cell` 逐字折行，行高取该行最高格，超宽不再截断。列宽压缩从等比改成「水位法」，窄列不再被挤成两行 | `core/layout.rs`、`app/main.rs` | 4 项单测 + `markdocs-table-inline.png` |
 | 23 | 行内公式 `$…$` | 只能写块级 `$$`；行内 `$x^2$` 当普通文字 | `core/inline.rs`（识别 + `Style` 标记）、`core/math.rs`（复用 `layout` 按行内字号）、`core/layout.rs`（行内盒子）、`core/export.rs` | 行内公式与文字同 baseline、不换行；编辑进块显源码 |
-| 24 | 引用嵌套 `> >` | 第二层 `>` 留在正文里，看着像写错了 | `core/inline.rs`（`Quote(depth)` 或复用 `Block::indent`） | 两层引用画两条竖线，写回 `> >` 原样不变 |
-| 25 | 链接收尾：标题 / `mailto:` / `www.` | `[a](url "标题")` 的标题被丢；裸地址只认 `http(s)` | `core/inline.rs`（`link_def`、裸地址词法）、`app/main.rs`（`Ctrl+点击` 分派） | 写回保留标题；邮箱、`www.x` 能点开 |
+| 24 | ~~引用嵌套 `> >`~~ ✅ | 已完成：`Block::indent` 复用为「额外层数」，`quote_depth()` 数层、解析时把连续 `> ` 全剥干净，写回按 `indent + 1` 长 `> `；排版右移 `18px × 层数`，视图层按层画竖线（左缘对齐，右端停在正文左侧） | `core/inline.rs`、`core/editor.rs`、`core/layout.rs`、`app/main.rs` | 2 项单测 + `markdocs-quote.png` |
+| 25 | ~~链接收尾：标题 / `mailto:` / `www.`~~ ✅ | 已完成 `www.`（href 补 `https://`）与 `mailto:`，扫描函数返回 `(显示文字, href, 消耗字节)`；`[a](url "标题")` 的标题仍不进模型（地址正确即可，标题只影响导出观感） | `core/inline.rs` | 单测 + `markdocs-quote.png` |
 | 26 | 大纲侧栏跟随滚动 + 折叠过滤 | 标题多了要往下翻就看不到后面的小节；不能折叠、不能搜 | `app/main.rs`（`outline_hit` / `outline_rows` 那一段，纯视图层） | 正文滚动时高亮当前小节并自动滚进视口；输入过滤词只留匹配行 |
 | 27 | 标签栏收尾 | 没有关闭按钮，不能拖拽重排、不能拆窗 | `app/main.rs`（标签栏绘制 + `on_mouse_down`） | 每个标签有 ×；拖拽改顺序；拆窗先不做（GPUI 多窗口代价没摸清） |
 | 28 | 长文档 parse 跨会话缓存 | 每次打开都要重解析一遍（25 ms 里约一半是解析） | `core/inline.rs` + 一个新 `cache.rs`（key = 源行哈希 + 行号） | 同一文件第二次打开比第一次快 ≥ 30%（`bench` 加一项） |

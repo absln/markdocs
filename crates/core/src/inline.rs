@@ -113,7 +113,18 @@ fn scan_ref_link(s: &str) -> Option<(String, String, usize)> {
 /// 裸链接：`https://…`，吃到空白或中文标点为止。
 ///
 /// 只在「词首」才认（前一个字符不是字母数字），否则 `xhttps://a` 这种会被误吃。
-fn scan_bare_url(s: &str) -> Option<(String, usize)> {
+/// 认 `https://`、`http://`、`www.`（补成 `https://`）、`mailto:` 三种；
+/// 返回 (显示文字, 真正打开的地址, 消耗字节数) —— 前两者经常不一样。
+fn scan_bare_url(s: &str) -> Option<(String, String, usize)> {
+    let kind = if s.starts_with("https://") || s.starts_with("http://") {
+        0u8
+    } else if s.starts_with("www.") {
+        1
+    } else if s.starts_with("mailto:") {
+        2
+    } else {
+        return None;
+    };
     let mut len = 0usize;
     for ch in s.chars() {
         let stop = ch.is_whitespace()
@@ -127,15 +138,35 @@ fn scan_bare_url(s: &str) -> Option<(String, usize)> {
         }
         len += ch.len_utf8();
     }
-    if len <= 8 {
+    // 太短的一律当文字：`www.a`、`mailto:x` 都不像地址
+    if len < 7 {
         return None;
     }
-    let url = &s[..len];
-    let scheme_ok = url.starts_with("https://") || url.starts_with("http://");
-    if !scheme_ok || url.len() <= url.find("//").map(|p| p + 2).unwrap_or(0) {
-        return None;
-    }
-    Some((url.to_string(), len))
+    let text = &s[..len];
+    let href = match kind {
+        0 => {
+            // `https://` 后面必须有东西
+            if text.len() <= text.find("//").map(|p| p + 2).unwrap_or(0) {
+                return None;
+            }
+            text.to_string()
+        }
+        1 => {
+            // `www.` 后面得有点域名
+            if text.len() <= 4 || !text[4..].contains('.') {
+                return None;
+            }
+            format!("https://{text}")
+        }
+        _ => {
+            let rest = &text[7..];
+            if rest.is_empty() || !rest.contains('@') {
+                return None;
+            }
+            text.to_string()
+        }
+    };
+    Some((text.to_string(), href, len))
 }
 
 /// 解析一行行内 Markdown。
@@ -221,7 +252,10 @@ pub fn parse_with_defs(src: &str, defs: &std::collections::HashMap<String, Strin
             }
         }
         // 裸地址：可见文字就是地址本身，所以不改文本，只挂一条区间
-        if (rest.starts_with("https://") || rest.starts_with("http://"))
+        if (rest.starts_with("https://")
+            || rest.starts_with("http://")
+            || rest.starts_with("www.")
+            || rest.starts_with("mailto:"))
             && !style.code
             && {
                 // 词首才认
@@ -229,14 +263,14 @@ pub fn parse_with_defs(src: &str, defs: &std::collections::HashMap<String, Strin
                 !matches!(prev, Some(c) if c.is_alphanumeric() || c == '/' || c == '.' || c == '-')
             }
         {
-            if let Some((url, consumed)) = scan_bare_url(rest) {
+            if let Some((text_url, href, consumed)) = scan_bare_url(rest) {
                 let start = text.len();
-                text.push_str(&url);
-                push_run(&mut runs, style, url.len());
+                text.push_str(&text_url);
+                push_run(&mut runs, style, text_url.len());
                 links.push(InlineLink {
                     start,
                     end: text.len(),
-                    href: url.clone(),
+                    href,
                     kind: LinkKind::Bare,
                 });
                 i += consumed;
@@ -509,6 +543,10 @@ pub fn serialize_block(block: &Block) -> String {
         return format!("![]({})", block.text);
     }
     let mut s = block_prefix(block.kind);
+    // 引用用 `indent` 记「额外层数」：`> > x` 的 indent 是 1，写回就得多一个 `> `
+    if block.kind == BlockKind::Quote && block.indent > 0 {
+        s = "> ".repeat(block.indent as usize + 1);
+    }
     s.push_str(&serialize_inline(block));
     // 缩进是排版属性，写回时要还原成行首空格（每级 2 个），否则存一次盘
     // 嵌套结构就被拍平了。代码块/标题/分隔线不会有缩进，这里统一挡掉。
@@ -1121,8 +1159,15 @@ fn split_prefix(line: &str) -> (BlockKind, &str) {
     if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| t.strip_prefix("+ ")) {
         return (BlockKind::Bullet, rest);
     }
-    if let Some(rest) = t.strip_prefix("> ") {
-        return (BlockKind::Quote, rest);
+    // 引用可以有层：`> > x` 是两层，全部剥掉，剩下的才是正文
+    if t.starts_with('>') {
+        let mut rest = t;
+        while let Some(r) = rest.strip_prefix("> ") {
+            rest = r;
+        }
+        if rest.len() < t.len() {
+            return (BlockKind::Quote, rest);
+        }
     }
     // 有序列表：1. 2. …
     let digit_end = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
@@ -1132,6 +1177,24 @@ fn split_prefix(line: &str) -> (BlockKind, &str) {
         }
     }
     (BlockKind::Paragraph, t)
+}
+
+/// 引用层数：`> a` 是 1，`> > a` 是 2。不是引用行返回 0。
+///
+/// 引用没有单独的层级字段，复用 `Block::indent` 表示「去掉最外层还剩几层」，
+/// 这样排版、`markers` 平移、`Tab`/`Shift+Tab` 全部白拿，不用再造一套。
+pub fn quote_depth(line: &str) -> u8 {
+    let t = line.trim_start();
+    if !t.starts_with('>') {
+        return 0;
+    }
+    let mut n = 0u8;
+    let mut rest = t;
+    while let Some(r) = rest.strip_prefix("> ") {
+        rest = r;
+        n = n.saturating_add(1);
+    }
+    n.max(if rest.len() < t.len() { 1 } else { 0 })
 }
 
 /// 行首缩进折算成嵌套层数：每 2 个空格算一级（4 空格缩进因此落在第 2 级，
@@ -1666,6 +1729,37 @@ mod table_tests {
     fn nested_list_item_is_not_treated_as_indented_code() {
         let v = parse_document("- a\n    - b\n");
         assert!(v.iter().all(|(k, _, _)| !matches!(k, BlockKind::CodeFence(_))));
+    }
+
+    #[test]
+    fn nested_quote_keeps_depth_and_writes_back() {
+        let src = "> 外层\n> > 内层\n";
+        let blocks = super::parse_document(src);
+        let kinds: Vec<_> = blocks.iter().map(|(k, _, _)| *k).collect();
+        assert_eq!(kinds, vec![BlockKind::Quote, BlockKind::Quote]);
+        // 两层只剥前缀，正文干净
+        assert_eq!(blocks[1].1.text, "内层");
+        assert_eq!(super::quote_depth("> > 内层"), 2);
+        assert_eq!(super::quote_depth("> 外层"), 1);
+        assert_eq!(super::quote_depth("普通段落"), 0);
+
+        // 编辑过的引用：按 indent 重新长 `> `
+        let mut doc = crate::model::Document::default();
+        let id = doc.alloc_id();
+        let mut b = crate::model::Block::new(id, BlockKind::Quote, "内层");
+        b.indent = 1;
+        assert_eq!(super::serialize_block(&b), "> > 内层");
+    }
+
+    #[test]
+    fn bare_www_and_mailto_links() {
+        let i = super::parse("看 www.example.com 和 mailto:a@b.com 两处");
+        assert_eq!(i.links.len(), 2);
+        // 显示文字保持原样，打开地址补全
+        assert_eq!(i.text.contains("www.example.com"), true);
+        assert_eq!(i.links[0].href, "https://www.example.com");
+        assert_eq!(i.links[1].href, "mailto:a@b.com");
+        assert_eq!(i.links[0].kind, LinkKind::Bare);
     }
 
     #[test]

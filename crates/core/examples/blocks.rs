@@ -9,6 +9,6 @@ fn main() {
     let e = Editor::from_markdown(&src);
     for (i, b) in e.doc.blocks.iter().enumerate() {
         let head: String = b.text.chars().take(18).collect();
-        println!("{i:>3} {:?} len={} {head}", b.kind, b.text.len());
+        println!("{i:>3} {:?} len={} indent={} {head}", b.kind, b.text.len(), b.indent);
     }
 }

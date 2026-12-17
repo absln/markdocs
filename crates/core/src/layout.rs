@@ -860,6 +860,9 @@ pub fn layout_block_ex(
         BlockKind::Bullet | BlockKind::Ordered(_) | BlockKind::Task(_) | BlockKind::Paragraph
     ) {
         block.indent as f32 * NEST_STEP
+    } else if block.kind == BlockKind::Quote {
+        // 引用也按层右移：`> > x` 比 `> x` 再缩进一级，和竖线条数对得上
+        block.indent as f32 * NEST_STEP
     } else {
         0.0
     };
@@ -1805,6 +1808,33 @@ mod tests {
         assert_eq!(c.plain_of(2), 0);
         assert_eq!(c.plain_of(3), 1);
         assert_eq!(c.plain_of(6), 2);
+    }
+
+    #[test]
+    fn nested_quote_steps_right_per_level() {
+        // 引用层数也走 nest：`> > x` 比 `> x` 右移一级
+        let m = Metrics {
+            max_width: 200.0,
+            ..Metrics::default()
+        };
+        let sx = |l: &ParaLayout| -> f32 {
+            l.lines
+                .first()
+                .and_then(|ln| ln.pieces.first())
+                .map(|p| p.x())
+                .unwrap_or(0.0)
+        };
+        let mut b = Block::new(1, BlockKind::Quote, "引用正文");
+        let one = layout_block(&b, &m, &[]);
+        b.indent = 2;
+        let three = layout_block(&b, &m, &[]);
+        assert!(sx(&one).abs() < 0.001);
+        assert!(
+            (sx(&three) - NEST_STEP * 2.0).abs() < 0.01,
+            "两层引用应右移 {}，实际 {}",
+            NEST_STEP * 2.0,
+            sx(&three)
+        );
     }
 
     #[test]

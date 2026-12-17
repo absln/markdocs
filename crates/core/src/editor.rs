@@ -113,7 +113,12 @@ impl Editor {
                 None
             };
             b.source = Some(raw.clone());
-            b.indent = inline::indent_level(&raw);
+            // 引用的层级来自 `> > `，其他块的层级来自行首空格
+            b.indent = if b.kind == BlockKind::Quote {
+                inline::quote_depth(&raw).saturating_sub(1)
+            } else {
+                inline::indent_level(&raw)
+            };
             doc.blocks.push(b);
         }
         if doc.blocks.is_empty() {

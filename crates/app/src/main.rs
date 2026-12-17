@@ -1514,11 +1514,12 @@ struct PrepaintState {
 }
 
 /// 列表符号 / 引用竖线：块首行左侧的装饰，不参与文本偏移
-fn marker_text(kind: BlockKind) -> Option<String> {
+fn marker_text(kind: BlockKind, indent: u8) -> Option<String> {
     match kind {
         BlockKind::Bullet => Some("•".to_string()),
         BlockKind::Ordered(n) => Some(format!("{n}.")),
-        BlockKind::Quote => Some("▌".to_string()),
+        // 引用层数就是竖线条数：`> > x` 画两道（中间加细空格，否则糊成一条粗线）
+        BlockKind::Quote => Some(format!("{}▌", "▌  ".repeat(indent as usize))),
         // 任务列表的方框是画出来的（点击区域要能精确命中），不用文字代替
         _ => None,
     }
@@ -2405,7 +2406,7 @@ impl Element for DocElement {
                 if li == 0 && !is_code {
                     // 整块相对版心再右移「嵌套层数 × NEST_STEP」，和正文同一个位移
                     let nest = br.indent as f32 * markdocs_core::layout::NEST_STEP;
-                    if let Some(m) = marker_text(br.kind) {
+                    if let Some(m) = marker_text(br.kind, br.indent) {
                         let run = TextRun {
                             len: m.len(),
                             font: base_font.clone(),
@@ -2417,7 +2418,14 @@ impl Element for DocElement {
                         let sm = window
                             .text_system()
                             .shape_line(SharedString::from(m), font_px, &[run], None);
-                        markers.push((line_top, sm, nest));
+                        // 多层引用的竖线比一个符号宽，得往左退，否则会压到正文
+                        // 多层竖线：左缘固定，每层往右长一条，右端正好停在正文起点左侧
+                        let shift = if br.kind == BlockKind::Quote {
+                            nest - br.indent as f32 * fs() * 1.03
+                        } else {
+                            nest
+                        };
+                        markers.push((line_top, sm, shift));
                     }
                     // 任务列表：勾选框画在列表符号那一列，方形 + 已完成时打勾
                     if let BlockKind::Task(done) = br.kind {
@@ -3686,7 +3694,11 @@ fn build_editor(
         };
         b.source = Some(raw.clone());
         // 嵌套层数：和 core 的 `from_markdown` 保持一致，漏了它界面就平级
-        b.indent = inline::indent_level(&raw);
+        b.indent = if kind == BlockKind::Quote {
+            inline::quote_depth(&raw).saturating_sub(1)
+        } else {
+            inline::indent_level(&raw)
+        };
         // 行内图片：读文件头拿尺寸，排版才能留出正确的高度
         if !inl.images.is_empty() {
             b.images = inl
