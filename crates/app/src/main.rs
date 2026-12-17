@@ -1317,7 +1317,7 @@ impl MarkDocs {
         }
     }
 
-    fn on_mouse_down(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // 确认层在前时，正文不接受点击（否则点确认按钮会顺带把光标挪走）
         if self.pending_close {
             return;
@@ -1330,8 +1330,12 @@ impl MarkDocs {
                 cx.notify();
                 return;
             }
-            if let Some(href) = self.link_at(point(e.position.x, e.position.y)) {
-                self.open_link(&href);
+            if let Some(link) = self.link_at(point(e.position.x, e.position.y)) {
+                if matches!(link.kind, markdocs_core::model::LinkKind::Wiki) {
+                    self.open_wiki(link.href.clone(), window, cx);
+                } else {
+                    self.open_link(&link.href);
+                }
                 cx.notify();
                 return;
             }
@@ -1403,13 +1407,27 @@ impl MarkDocs {
     }
 
     /// 命中的链接（点在链接文字上才算）
-    fn link_at(&self, p: Point<Pixels>) -> Option<String> {
+    fn link_at(&self, p: Point<Pixels>) -> Option<markdocs_core::model::InlineLink> {
         let (block, byte) = self.hit_test(p.x, p.y)?;
         let b = self.editor.doc.blocks.get(block)?;
         b.links
             .iter()
             .find(|l| byte >= l.start && byte < l.end)
-            .map(|l| l.href.clone())
+            .cloned()
+    }
+
+    /// Ctrl+点击 `[[名字]]`：按项目索引找同名文件并切过去；找不到/重名就用状态栏说清楚。
+    fn open_wiki(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        match self.palette.wiki_target(&name) {
+            Ok(path) => {
+                self.open_path(&path, window, cx);
+                self.status = Some(format!("双链 → {}", path.display()));
+            }
+            Err(msg) => {
+                self.status = Some(format!("[[{name}]] {msg}"));
+                cx.notify();
+            }
+        }
     }
 
     /// 命中的脚注引用（点上标数字才算）
@@ -1931,6 +1949,20 @@ impl Element for DocElement {
         });
 
         let content_x = bounds.left() + plan_content_left(bounds, outline_open);
+        // 文里出现 `[[双链]]` 而项目索引还没建：就地建一次。双链要判断「指得到吗」
+        // 才能决定紫/红，不建就只能一律按普通双链画（断链看不出来）。
+        {
+            let has_wiki = plan.blocks.iter().any(|b| {
+                b.links
+                    .iter()
+                    .any(|l| matches!(l.kind, markdocs_core::model::LinkKind::Wiki))
+            });
+            if has_wiki && !view.read(cx).palette.ready() {
+                if let Some(p) = view.read(cx).path.clone() {
+                    view.update(cx, |v, _| v.palette.sync_doc(&p));
+                }
+            }
+        }
         // 图片解码在 prepaint 里做：这里能改 view，缓存也挂在 view 上。
         // 每帧只解 IMAGE_DECODE_PER_FRAME 张，剩下的排到后续帧：
         // 一屏十几张大图时先保证版面出来，再逐帧把图补上。
@@ -2486,20 +2518,35 @@ impl Element for DocElement {
             let disp = build_display(br);
             // 链接区间换算到显示坐标：两端都取 before（不含插在该位置的幽灵标记），
             // 这样 `[` 和 `](url)` 在光标块里显示成灰标记，不会被染成蓝色下划线
-            let link_spans: Vec<(usize, usize)> = br
+            let link_spans: Vec<(usize, usize, u8)> = br
                 .links
                 .iter()
                 .map(|l| {
                     let last = disp.before.len().saturating_sub(1);
+                    // 0 普通链接 / 1 双链（指得到）/ 2 双链断链（找不到或重名）
+                    let tag = if matches!(l.kind, markdocs_core::model::LinkKind::Wiki) {
+                        match view.read(cx).palette.wiki_state(&l.href) {
+                            crate::palette::WikiState::Missing
+                            | crate::palette::WikiState::Ambiguous => 2,
+                            _ => 1,
+                        }
+                    } else {
+                        0
+                    };
                     (
                         disp.before[l.start.min(last)],
                         disp.before[l.end.min(last)],
+                        tag,
                     )
                 })
                 .chain(br.footnotes.iter().map(|(s, e, _)| {
                     // 脚注也一样用链接蓝：它是「可以点过去的引用」
                     let last = disp.before.len().saturating_sub(1);
-                    (disp.before[(*s).min(last)], disp.before[(*e).min(last)])
+                    (
+                        disp.before[(*s).min(last)],
+                        disp.before[(*e).min(last)],
+                        0,
+                    )
                 }))
                 .collect();
             // 代码块只做一次词法扫描，逐行切出着色区间
@@ -2970,8 +3017,8 @@ fn build_runs(
     base_font: &gpui::Font,
     color: gpui::Hsla,
     font_px: Pixels,
-    // 链接的显示区间（已由源区间换算过），落在里面的文字改蓝色 + 下划线
-    links: &[(usize, usize)],
+    // 链接的显示区间（已由源区间换算过）；第三项 0 普通链接 / 1 双链 / 2 双链断链
+    links: &[(usize, usize, u8)],
     // 标题块：整块按粗体排，行内 `**` 只是让它还是粗体
     heading: bool,
 ) -> Vec<TextRun> {
@@ -3008,26 +3055,28 @@ fn build_runs(
             let link = if seg.ghost {
                 None
             } else {
-                links.iter().find(|(a, b)| p >= *a && p < *b).copied()
+                links.iter().find(|(a, b, _)| p >= *a && p < *b).copied()
             };
             // 没有落在链接里时，也要在「下一个链接起点」处切一刀：
             // 否则整段普通文字会被一次性吃掉，段里的链接永远轮不到被染色
             let next_start = links
                 .iter()
-                .filter(|(a, _)| *a > p)
-                .map(|(a, _)| *a)
+                .filter(|(a, _, _)| *a > p)
+                .map(|(a, _, _)| *a)
                 .min()
                 .unwrap_or(e)
                 .min(e);
             let end = link
-                .map(|(_, b)| b.min(e))
+                .map(|(_, b, _)| b.min(e))
                 .unwrap_or(next_start)
                 .max(p + 1)
                 .min(e);
-            let lc: gpui::Hsla = if link.is_some() {
-                rgb(th().accent).into()
-            } else {
-                c
+            let lc: gpui::Hsla = match link.map(|(_, _, t)| t) {
+                // 双链用强调紫，和外部 URL 的蓝区分开；断链标红，一眼看出要修
+                Some(1) => rgb(th().wiki_link).into(),
+                Some(2) => rgb(th().danger).into(),
+                Some(_) => rgb(th().accent).into(),
+                None => c,
             };
             runs.push(TextRun {
                 len: end - p,
@@ -3462,6 +3511,9 @@ impl Render for MarkDocs {
                     .iter()
                     .find(|l| self.editor.caret.byte >= l.start && self.editor.caret.byte <= l.end)
                     .map(|l| {
+                    if matches!(l.kind, markdocs_core::model::LinkKind::Wiki) {
+                        return format!("双链 → {}（Ctrl+点击跳转）", l.href);
+                    }
                     // 长地址截一下，状态栏不该被一条 URL 撑满
                     let mut h: String = l.href.chars().take(52).collect();
                     if h.len() < l.href.len() {
@@ -4967,12 +5019,12 @@ mod tests {
             table: None,
         };
         let disp = build_display(&br);
-        let spans: Vec<(usize, usize)> = br
+        let spans: Vec<(usize, usize, u8)> = br
             .links
             .iter()
             .map(|l| {
                 let last = disp.before.len().saturating_sub(1);
-                (disp.before[l.start.min(last)], disp.before[l.end.min(last)])
+                (disp.before[l.start.min(last)], disp.before[l.end.min(last)], 0)
             })
             .collect();
         let font = font("Microsoft YaHei");
