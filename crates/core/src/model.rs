@@ -108,6 +108,9 @@ pub enum BlockKind {
     Paragraph,
     Heading(u8),
     Bullet,
+    /// 任务列表 `- [ ]` / `- [x]`：`bool` 是勾选状态。
+    /// 勾选框是视图层的装饰，不进 `text`，也不参与偏移量。
+    Task(bool),
     Ordered(u64),
     Quote,
     CodeFence(Option<Lang>),

@@ -319,7 +319,7 @@ impl Editor {
         // 列表 / 引用的空条目上回车 = 退出这一层，和 Typora 一致
         let escaped = matches!(
             kind,
-            BlockKind::Bullet | BlockKind::Ordered(_) | BlockKind::Quote
+            BlockKind::Bullet | BlockKind::Task(_) | BlockKind::Ordered(_) | BlockKind::Quote
         ) && at == 0
             && head.trim().is_empty();
         // 标题后面回车应该接着写正文，不是又开一个标题
@@ -329,6 +329,8 @@ impl Editor {
             match kind {
                 BlockKind::Heading(_) => BlockKind::Paragraph,
                 BlockKind::Ordered(n) => BlockKind::Ordered(n + 1),
+                // 任务列表续上一个未勾选的新条目，不继承勾选状态
+                BlockKind::Task(_) => BlockKind::Task(false),
                 other => other,
             }
         };
@@ -518,6 +520,33 @@ impl Editor {
     /// Tab：在光标处插 4 个空格。空格进的是文本，所以撤销、序列化都天然一致。
     pub fn indent(&mut self) {
         self.insert_text("    ");
+    }
+
+    /// 勾选 / 取消勾选任务列表项。
+    ///
+    /// 只翻 `BlockKind::Task` 的布尔位，`text` 一个字节都不动，
+    /// 所以偏移量、行内样式、图片链接全都不用维护；撤销走 `Undo::Structure`
+    /// （它本来就是「整块替换」的语义，正好装得下类型变化）。
+    pub fn toggle_task(&mut self, idx: usize) {
+        let Some(b) = self.doc.blocks.get(idx) else {
+            return;
+        };
+        let BlockKind::Task(done) = b.kind else {
+            return;
+        };
+        let caret_before = self.caret;
+        let before = vec![b.clone()];
+        let block = &mut self.doc.blocks[idx];
+        block.kind = BlockKind::Task(!done);
+        block.touch();
+        self.last_edit = None;
+        self.layout.sync_len(self.doc.blocks.len());
+        self.push_undo(Undo::Structure {
+            start: idx,
+            before,
+            caret: caret_before,
+        });
+        self.touch(idx);
     }
 
     /// Shift+Tab：块首最多吃掉 4 个前导空格。
@@ -897,6 +926,29 @@ mod tests {
         let hits = e.find_all("加粗");
         assert_eq!(hits.len(), 3);
         assert_eq!(hits[1].1, "加粗 ".len());
+    }
+
+    #[test]
+    fn toggle_task_flips_state_and_undoes() {
+        let mut e = Editor::from_markdown("- [ ] 待办\n");
+        assert_eq!(e.doc.blocks[0].kind, BlockKind::Task(false));
+        e.toggle_task(0);
+        assert_eq!(e.doc.blocks[0].kind, BlockKind::Task(true));
+        assert_eq!(e.doc.blocks[0].text, "待办", "勾选不该动文本");
+        // 勾选后序列化成 [x]
+        assert!(crate::inline::serialize_block(&e.doc.blocks[0]).starts_with("- [x] "));
+        e.undo();
+        assert_eq!(e.doc.blocks[0].kind, BlockKind::Task(false), "撤销回未勾选");
+    }
+
+    #[test]
+    fn enter_in_task_continues_unchecked_then_escapes() {
+        let mut e = Editor::from_markdown("- [x] 已办\n");
+        e.set_caret(0, e.doc.blocks[0].text.len());
+        e.enter();
+        assert_eq!(e.doc.blocks[1].kind, BlockKind::Task(false), "新条目不带勾");
+        e.enter(); // 空条目再回车退出
+        assert_eq!(e.doc.blocks[2].kind, BlockKind::Paragraph);
     }
 
     #[test]

@@ -18,7 +18,7 @@ use gpui::{
     Pixels, Point, PathPromptOptions, RenderImage, ShapedLine, SharedString, Style as GpuiStyle,
     TextAlign, TextRun, UTF16Selection,
     StrikethroughStyle, UnderlineStyle, Window, WindowBounds, WindowOptions, actions, div, fill, font, point, px,
-    relative, rgb, size,
+    quad, BorderStyle, relative, rgb, size,
 };
 use gpui_platform::application;
 
@@ -90,6 +90,8 @@ struct MarkDocs {
     search_hits: Vec<(usize, usize, usize)>,
     /// 当前停在命中列表的第几个
     search_cur: usize,
+    /// 任务列表勾选框的命中区域（窗口坐标 → 块序号），每帧 prepaint 时刷新
+    task_boxes: Vec<(usize, Bounds<Pixels>)>,
 }
 
 impl Focusable for MarkDocs {
@@ -469,6 +471,12 @@ impl MarkDocs {
                 return;
             }
         }
+        // 任务列表勾选框：点方框只切状态，不挪光标
+        if let Some(idx) = task_box_at(&self.task_boxes, e.position) {
+            self.editor.toggle_task(idx);
+            cx.notify();
+            return;
+        }
         self.selecting = true;
         if let Some((block, byte)) = self.hit_test(e.position.x, e.position.y) {
             self.editor.set_caret(block, byte);
@@ -726,6 +734,10 @@ struct PrepaintState {
     selection: Vec<PaintQuad>,
     /// 查找命中高亮（黄色；当前命中橙色）
     hits: Vec<PaintQuad>,
+    /// 任务列表的勾选框（窗口坐标）
+    checks: Vec<PaintQuad>,
+    /// 勾选框内对勾的位置与字形
+    check_marks: Vec<(Point<Pixels>, ShapedLine)>,
     caret_bounds: Option<Bounds<Pixels>>,
     /// (版心内左偏移, 块顶 y, 显示宽, 显示高, 位图；None 表示加载失败)
     images: Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>)>,
@@ -737,8 +749,19 @@ fn marker_text(kind: BlockKind) -> Option<String> {
         BlockKind::Bullet => Some("•".to_string()),
         BlockKind::Ordered(n) => Some(format!("{n}.")),
         BlockKind::Quote => Some("▌".to_string()),
+        // 任务列表的方框是画出来的（点击区域要能精确命中），不用文字代替
         _ => None,
     }
+}
+
+const CHECK_SIZE: f32 = 13.0;
+
+/// 勾选框点中了哪一块：`task_boxes` 是每帧 prepaint 记下的窗口坐标矩形。
+fn task_box_at(boxes: &[(usize, Bounds<Pixels>)], p: Point<Pixels>) -> Option<usize> {
+    boxes
+        .iter()
+        .find(|(_, rect)| rect.contains(&p))
+        .map(|(idx, _)| *idx)
 }
 
 impl Element for DocElement {
@@ -913,6 +936,9 @@ impl Element for DocElement {
         let mut caret_bounds = None;
         let mut selection_quads = Vec::new();
         let mut hit_quads: Vec<PaintQuad> = Vec::new();
+        let mut check_quads: Vec<PaintQuad> = Vec::new();
+        let mut check_marks: Vec<(Point<Pixels>, ShapedLine)> = Vec::new();
+        let mut task_boxes: Vec<(usize, Bounds<Pixels>)> = Vec::new();
 
         let base_font = font("Microsoft YaHei");
         let code_font = font("Consolas");
@@ -991,7 +1017,12 @@ impl Element for DocElement {
                                     &disp,
                                     d0..d1,
                                     body_font,
-                                    text_style.color,
+                                    // 已完成的任务项整行灰掉，和勾选框一起表达「做完了」
+                                    if matches!(br.kind, BlockKind::Task(true)) {
+                                        rgb(0x9aa0a6).into()
+                                    } else {
+                                        text_style.color
+                                    },
                                     font_px,
                                     &link_spans,
                                     // 标题整体加粗，和 Typora 的观感一致
@@ -1125,9 +1156,57 @@ impl Element for DocElement {
                             .shape_line(SharedString::from(m), font_px, &[run], None);
                         markers.push((line_top, sm));
                     }
+                    // 任务列表：勾选框画在列表符号那一列，方形 + 已完成时打勾
+                    if let BlockKind::Task(done) = br.kind {
+                        let size_px = px(CHECK_SIZE);
+                        let left = content_x - px(FONT_SIZE * 1.6);
+                        let top = bounds.top() + px(line_top) + px((br.lh - CHECK_SIZE) * 0.5);
+                        let rect = Bounds::new(point(left, top), size(size_px, size_px));
+                        check_quads.push(if done {
+                            quad(
+                                rect,
+                                px(3.0),
+                                rgb(0x1a73e8),
+                                px(1.0),
+                                rgb(0x1a73e8),
+                                BorderStyle::Solid,
+                            )
+                        } else {
+                            quad(
+                                rect,
+                                px(3.0),
+                                rgb(0xffffff),
+                                px(1.5),
+                                rgb(0xb9bec5),
+                                BorderStyle::Solid,
+                            )
+                        });
+                        task_boxes.push((br.idx, rect));
+                        if done {
+                            let run = TextRun {
+                                len: "✓".len(),
+                                font: base_font.clone(),
+                                color: rgb(0xffffff).into(),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            let sm = window.text_system().shape_line(
+                                SharedString::from("✓"),
+                                px(CHECK_SIZE - 1.0),
+                                &[run],
+                                None,
+                            );
+                            check_marks.push((point(left + px(1.5), top + px(0.5)), sm));
+                        }
+                    }
                 }
             }
         }
+
+        // 勾选框的命中区域交给视图层：鼠标按下时按窗口坐标直接比对，
+        // 不用再从坐标反推「这是第几块的方框」
+        view.update(cx, |v, _| v.task_boxes = task_boxes);
 
         PrepaintState {
             lines,
@@ -1136,6 +1215,8 @@ impl Element for DocElement {
             caret: caret_quad,
             selection: selection_quads,
             hits: hit_quads,
+            checks: check_quads,
+            check_marks,
             caret_bounds,
             images,
         }
@@ -1160,6 +1241,21 @@ impl Element for DocElement {
 
         for q in prepaint.bgs.drain(..) {
             window.paint_quad(q);
+        }
+
+        for q in prepaint.checks.drain(..) {
+            window.paint_quad(q);
+        }
+        let check_marks = std::mem::take(&mut prepaint.check_marks);
+        for (at, line) in check_marks {
+            let _ = line.paint(
+                at,
+                px(CHECK_SIZE - 1.0),
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
         }
 
         for q in prepaint.hits.drain(..) {
@@ -2091,6 +2187,7 @@ fn main() {
                     search_query: String::new(),
                     search_hits: Vec::new(),
                     search_cur: 0,
+                    task_boxes: Vec::new(),
                 });
                 // 关窗拦截：脏文档先弹确认层，不走系统对话框——弹层归视图层画，
                 // 截图和自动化都能验，也不会让平台线程阻塞在我们的回调里。
@@ -2112,6 +2209,22 @@ fn main() {
                         cx.notify();
                     });
                 }
+                // 调试入口：MARKDOCS_TOGGLE="2,4" 启动即翻转这些任务块的勾选状态，
+                // 用来给「勾选框渲染态」截图（合成鼠标事件在这台机器上打不到窗口）
+                if let Ok(spec) = std::env::var("MARKDOCS_TOGGLE") {
+                    let idxs: Vec<usize> = spec
+                        .split(',')
+                        .filter_map(|s| s.trim().parse::<usize>().ok())
+                        .collect();
+                    view.update(cx, |v, cx| {
+                        for i in idxs {
+                            v.editor.toggle_task(i);
+                        }
+                        // 截图用的调试改动不该留下脏标记
+                        v.saved_rev = v.editor.revision;
+                        cx.notify();
+                    });
+                }
                 view
             },
         )
@@ -2119,4 +2232,29 @@ fn main() {
 
         cx.activate(true);
     });
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_box_hit_test_picks_the_right_block() {
+        let boxes = vec![
+            (
+                3,
+                Bounds::new(point(px(40.0), px(100.0)), size(px(13.0), px(13.0))),
+            ),
+            (
+                7,
+                Bounds::new(point(px(40.0), px(140.0)), size(px(13.0), px(13.0))),
+            ),
+        ];
+        assert_eq!(task_box_at(&boxes, point(px(45.0), px(105.0))), Some(3));
+        assert_eq!(task_box_at(&boxes, point(px(45.0), px(145.0))), Some(7));
+        assert_eq!(
+            task_box_at(&boxes, point(px(60.0), px(105.0))),
+            None,
+            "方框右边不算点中"
+        );
+    }
 }

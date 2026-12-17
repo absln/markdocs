@@ -52,6 +52,7 @@ cargo run -p markdocs-app -- .\demo.md        # 图片与加粗的演示
 cargo run -p markdocs-app -- .\demo-inline.md # 段落内的行内图片对象
 cargo run -p markdocs-app -- .\demo-links.md  # 行内链接、幽灵方括号、Ctrl+点击
 cargo run -p markdocs-app -- .\demo-heading.md # 标题折行不缩进 vs 正文续行缩进
+cargo run -p markdocs-app -- .\demo-tasks.md  # 任务列表：勾选框、已完成灰字、点击切换
 cargo test -p markdocs-core
 cargo run --release --example bench -p markdocs-core
 
@@ -70,6 +71,8 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 另一个调试入口 `MARKDOCS_DIRTY=1` 让文档一启动就带脏标记，用来验证关窗确认层（正常路径要真敲键盘才会变脏）。
 
 `MARKDOCS_FIND="加粗"` 让查找面板一启动就是打开状态并停在第 1 个命中，用来截图取证（合成按键抢不到前台，触发不了 `Ctrl+F`）。
+
+`MARKDOCS_TOGGLE="2,4"` 启动即翻转这几块任务项的勾选状态，用来给勾选框渲染截图；它顺手把 `saved_rev` 对齐，所以截图里不会出现脏标记。
 
 截图（`shot.ps1` 用 `SetProcessDPIAware` + `PrintWindow` 抓窗口，绕开高 DPI 下 `GetWindowRect` 返回虚拟化尺寸的问题）：
 
@@ -129,6 +132,9 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - **列表语义**：回车在列表里延续当前级别（`Ordered(n)` 自动变 `n+1`），空条目再回车降级成普通段落（退出列表）；标题回车后新块是段落；代码块里回车只插一个换行、不再把围栏拆成两半。
 - **缩进与智能 Home/End**：`Tab` 在光标处插 4 个空格、`Shift+Tab` 吃掉块首最多 4 个空格，两者都走文本编辑路径（撤销、序列化天然一致）；`Home`/`End` 先到当前折行的两端，再按一次才到段首/段尾。
 - **撤销按"一次连续输入"合并**：`last_edit` 记住上一次落点与时间，同块、位置相接、间隔小于 600ms 的连续输入共用一份 `before` 快照，所以连打一个词、连按一串退格都只算一步；插入按落点、退格按起点对齐（退格后光标停在起点，用终点会对不上）。
+- **任务列表 `- [ ]` / `- [x]`**：解析成 `BlockKind::Task(bool)`，`text` 里只有正文、没有勾选框——所以偏移量、行内样式、光标、选区全都不用动，这是选 `bool` 而不是往文本里塞 `☐` 的理由。
+  勾选框是绘图层画的 13px 圆角方框（未勾选白底灰边、勾选蓝底白勾），它不参与排版，但需要能被点中：每帧 prepaint 把方框的**窗口坐标矩形**记进 `task_boxes`，鼠标按下时先按坐标比一遍（`task_box_at`），命中就翻转状态并 `return`——点方框不挪光标，这是和点正文最重要的区别。
+  翻转只改 `kind` 的一位，撤销走现成的 `Undo::Structure`（它本来就是「整块替换」语义，正好装得下类型变化），所以 `Ctrl+Z` 能退回去。已完成的行整行灰掉（`0x9aa0a6`），靠颜色和方框一起表达「做完了」。
 
 ## 已知缺口
 
@@ -137,6 +143,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 查找只有"下一个"，没有反向、没有区分大小写开关、不跨块显示周边上下文；关闭面板不会清空上次的查询串，但命中高亮只在面板打开时显示。
 - 没有「最近打开」、没有拖拽打开文件、没有多标签。
 - 只支持 `**` `*` `` ` `` `~~` 四种行内样式加 `[文字](地址)` 链接，无表格、无引用式链接（`[a]: url`）、无自动识别裸 URL。
+- 任务列表的点击只在本机验证到「几何命中 + 状态翻转 + 渲染」这三段：合成鼠标事件在这台机器上打不到 GPUI 窗口（`SetCursorPos` 与 `GetWindowRect` 的坐标虚拟化不一致），所以鼠标那段靠 `MARKDOCS_TOGGLE` 钩子截图、命中逻辑靠 `task_box_at` 单测覆盖。
 - 图片只支持本地文件（相对路径按文档所在目录解析），网络图、GIF 动画、SVG 都不处理；不能拖拽缩放，alt 不会保存（编辑后再序列化会变成 `![](url)`）。行内图片的行高规则是固定阈值（1.6 倍行高），不做 baseline 的精确对齐——图片底边贴行底，而不是严格的字母基线。
 - 代码块着色是词法级：多行字符串、宏、泛型嵌套这类上下文相关的东西不保证正确。
 - `Ctrl+S` 的物理按键路径没在本机做过自动化验证（Windows 前台锁定，脚本抢不到焦点），但按键映射与"序列化 → 写盘"这条链路已由 `examples/roundtrip` 覆盖。

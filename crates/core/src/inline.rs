@@ -223,6 +223,8 @@ pub fn block_prefix(kind: BlockKind) -> String {
         BlockKind::Paragraph => String::new(),
         BlockKind::Heading(level) => format!("{} ", "#".repeat(level.clamp(1, 6) as usize)),
         BlockKind::Bullet => "- ".to_string(),
+        BlockKind::Task(true) => "- [x] ".to_string(),
+        BlockKind::Task(false) => "- [ ] ".to_string(),
         BlockKind::Ordered(n) => format!("{n}. "),
         BlockKind::Quote => "> ".to_string(),
         BlockKind::CodeFence(lang) => match lang {
@@ -448,6 +450,12 @@ fn split_prefix(line: &str) -> (BlockKind, &str) {
             return (BlockKind::Heading(level), rest);
         }
     }
+    // 任务列表必须排在普通列表之前：「- [ ] x」也以 "- " 开头
+    for (marker, done) in [("- [ ] ", false), ("- [x] ", true), ("- [X] ", true)] {
+        if let Some(rest) = t.strip_prefix(marker) {
+            return (BlockKind::Task(done), rest);
+        }
+    }
     if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| t.strip_prefix("+ ")) {
         return (BlockKind::Bullet, rest);
     }
@@ -658,5 +666,31 @@ mod tests {
         assert_eq!(v[4].0, BlockKind::Quote);
         assert!(matches!(v[5].0, BlockKind::CodeFence(Some(Lang::Rust))));
         assert!(v[5].1.text.contains("fn main"));
+    }
+
+    #[test]
+    fn task_list_parses_both_states() {
+        let v = parse_document("- [ ] 待办\n- [x] 已办\n- [X] 大写\n- 普通项");
+        assert_eq!(v[0].0, BlockKind::Task(false));
+        assert_eq!(v[0].1.text, "待办", "勾选框不进 text");
+        assert_eq!(v[1].0, BlockKind::Task(true));
+        assert_eq!(v[2].0, BlockKind::Task(true));
+        assert_eq!(v[3].0, BlockKind::Bullet, "普通列表不受影响");
+    }
+
+    #[test]
+    fn task_list_roundtrips_exactly() {
+        let src = "- [ ] 待办\n\n- [x] 已办\n";
+        let mut doc = crate::model::Document::default();
+        for (kind, inl, raw) in parse_document(src) {
+            let id = doc.alloc_id();
+            let mut b = crate::model::Block::new(id, kind, inl.text);
+            b.runs = inl.runs;
+            b.images = inl.images;
+            b.links = inl.links;
+            b.source = Some(raw);
+            doc.blocks.push(b);
+        }
+        assert_eq!(serialize_document(&doc), src, "未编辑时必须一字节不差");
     }
 }
