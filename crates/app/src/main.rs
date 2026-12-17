@@ -31,13 +31,18 @@ use markdocs_core::offsets;
 
 
 mod assoc;
+mod book_export;
 mod drafts;
 mod fonts;
 mod image;
+mod menu;
+mod nav;
 mod outline;
 mod palette;
 mod persist;
 mod single;
+mod status;
+mod tab;
 mod theme;
 mod util;
 
@@ -47,6 +52,7 @@ use image::*;
 use outline::*;
 use persist::*;
 use single::*;
+use tab::{Doc, TabDrag, TabGhost};
 use theme::*;
 use util::*;
 const LINE_RATIO: f32 = 1.75;
@@ -100,60 +106,59 @@ actions!(
         NextTab,
         PrevTab,
         TogglePalette,
+        ToggleNav,
+        ToggleExportPanel,
     ]
 );
 
-/// 一个标签页背后的完整文档状态。
-///
-/// 为什么要单独拎出来：多标签不需要把 `MarkDocs` 拆成一堆 `Entity`，
-/// 只需要「把非活动文档整体搬走、把目标整体搬回来」——`Editor` 里本来就装着
-/// 光标、滚动位置、撤销栈，开关标签页天然保持原样。搬运用 move 而不是 clone，
-/// 所以标签里的文档再大也没有拷贝开销。
-/// 拖拽标签时带的值：源下标 + 名字（预览要用）
-#[derive(Clone)]
-struct TabDrag {
-    from: usize,
-    name: String,
+/// 菜单「导出」/ 导出面板里的目标类型
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExportJob {
+    Html,
+    Pdf,
+    Docx,
+    Epub,
+    Site,
+    Publish,
 }
 
-/// 拖拽时跟着鼠标的那块小预览
-struct TabGhost {
-    name: String,
-}
-
-impl Render for TabGhost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_1()
-            .bg(rgb(th().page))
-            .border_1()
-            .border_color(rgb(th().accent))
-            .text_sm()
-            .text_color(rgb(th().text))
-            .child(self.name.clone())
-    }
-}
-
-struct Doc {
-    editor: Editor,
-    path: Option<std::path::PathBuf>,
-    saved_rev: u64,
-    base_dir: Option<std::path::PathBuf>,
-}
-
-impl Doc {
-    fn is_dirty(&self) -> bool {
-        self.editor.revision != self.saved_rev
+impl ExportJob {
+    fn target(self) -> markdocs_core::export::Target {
+        use markdocs_core::export::Target;
+        match self {
+            ExportJob::Html | ExportJob::Pdf => Target::Html,
+            ExportJob::Docx => Target::Docx,
+            ExportJob::Epub => Target::Epub,
+            ExportJob::Site | ExportJob::Publish => Target::Site,
+        }
     }
 
-    /// 标签栏上显示的名字
-    fn name(&self) -> String {
-        self.path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "未命名".to_string())
+    fn suggested(self, book: &markdocs_core::export::Book) -> String {
+        let stem = book_export::safe_name_of(&book.effective_title());
+        match self {
+            ExportJob::Html => format!("{stem}.html"),
+            ExportJob::Pdf => format!("{stem}-打印页.html"),
+            ExportJob::Docx => format!("{stem}.docx"),
+            ExportJob::Epub => format!("{stem}.epub"),
+            ExportJob::Site | ExportJob::Publish => String::new(),
+        }
+    }
+
+    fn is_dir(self) -> bool {
+        matches!(self, ExportJob::Site | ExportJob::Publish)
+    }
+
+    fn ok_verb(self) -> &'static str {
+        match self {
+            ExportJob::Html => "已导出 HTML",
+            ExportJob::Pdf => "已生成打印页（浏览器打印可另存为 PDF）",
+            ExportJob::Docx => "已导出 Word",
+            ExportJob::Epub => "已导出 EPUB",
+            ExportJob::Site => "已生成静态网站",
+            ExportJob::Publish => {
+                "已生成站点（发布到公网需配置托管服务，当前未配置；文件可直接部署）"
+            }
+        }
     }
 }
 
@@ -234,6 +239,23 @@ struct MarkDocs {
     /// 字数缓存：(revision, 字数)。只在 revision 变化时重算——
     /// 100 万字文档每帧全量数一遍会把输入延迟拉起来。
     word_cache: (u64, usize),
+    /// 顶部菜单当前展开的那一组；`None` = 全部收起
+    open_menu: Option<menu::MenuId>,
+    /// 导出面板（Ctrl+Shift+B）是否打开
+    export_panel_open: bool,
+    /// 关于对话框是否打开
+    about_open: bool,
+    /// 项目导航栏是否展开（默认展开；有项目根时才显示）
+    nav_open: bool,
+    /// 当前文档所属项目根（最近的 `project.md` 所在目录）
+    project_root: Option<std::path::PathBuf>,
+    /// 项目书名（`project.md` title，没有就用目录名）
+    project_title: String,
+    /// 导航树缓存：打开/保存/切标签时刷新，渲染路径不扫盘
+    nav_nodes: Vec<nav::NavEntry>,
+    /// 项目总字数缓存 + 上次计算时间（最多每 3 秒重算一次）
+    project_words: usize,
+    project_words_at: Option<std::time::Instant>,
 }
 
 /// 文件的修改时间（毫秒）。读不到就是 `None`。
@@ -282,6 +304,42 @@ const LANGUAGES: &[(&str, &str)] = &[
 
 /// 侧栏点击命中：给相对窗口顶部的 y，算出第几行（固定行高，不做折行）
 impl MarkDocs {
+    /// 按当前活动文档重新探测项目根、标题与导航树。
+    /// 打开/保存/切标签/关标签后调用；渲染路径不碰磁盘。
+    fn sync_project(&mut self) {
+        self.project_root = self
+            .path
+            .as_ref()
+            .and_then(|p| markdocs_core::project::project_root_for(p));
+        self.project_title = self
+            .project_root
+            .as_ref()
+            .map(|r| nav::project_title(r))
+            .unwrap_or_default();
+        image::set_doc_root(self.project_root.clone());
+        self.nav_nodes = match &self.project_root {
+            Some(r) => nav::scan(r),
+            None => Vec::new(),
+        };
+        self.project_words_at = None;
+    }
+
+    fn nav_visible(&self) -> bool {
+        self.project_root.is_some() && self.nav_open && !self.pending_close
+    }
+
+    fn export_title(&self) -> String {
+        if !self.project_title.is_empty() {
+            return self.project_title.clone();
+        }
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "未命名书籍".to_string())
+    }
+
     fn scroll_by(&mut self, dy: f64, cx: &mut Context<Self>) {
         self.editor.scroll_by(dy);
         cx.notify();
@@ -517,6 +575,200 @@ impl MarkDocs {
         cx.notify();
     }
 
+    /// 视图菜单 / 状态栏开关：展开或收起项目文件树（没有项目时只给提示）
+    fn toggle_nav(&mut self, _: &ToggleNav, _: &mut Window, cx: &mut Context<Self>) {
+        if self.project_root.is_none() {
+            self.status = Some("当前文件不在项目里（目录及上级没有 project.md）".to_string());
+            cx.notify();
+            return;
+        }
+        self.nav_open = !self.nav_open;
+        if self.nav_open {
+            self.nav_nodes = self
+                .project_root
+                .as_ref()
+                .map(|r| nav::scan(r))
+                .unwrap_or_default();
+        }
+        cx.notify();
+    }
+
+    /// Ctrl+Shift+B：导出面板（把四种成书出口和发布入口摆在明面上）
+    fn toggle_export_panel(
+        &mut self,
+        _: &ToggleExportPanel,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.export_panel_open = !self.export_panel_open;
+        if self.export_panel_open {
+            self.open_menu = None;
+        }
+        cx.notify();
+    }
+
+    /// 顶部菜单项的统一分派：调用既有的动作方法，不复制编辑逻辑
+    fn run_menu(&mut self, action: menu::MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        match action {
+            menu::MenuAction::NewTab => self.new_tab(window, cx),
+            menu::MenuAction::OpenFile | menu::MenuAction::Import => {
+                self.open_file(&OpenFile, window, cx)
+            }
+            menu::MenuAction::OpenRecent => self.toggle_recent(&ToggleRecent, window, cx),
+            menu::MenuAction::Save => self.save(&Save, window, cx),
+            menu::MenuAction::SaveAs => self.save_as(&SaveAs, window, cx),
+            menu::MenuAction::CloseTab => self.close_tab(window, cx),
+            menu::MenuAction::Exit => {
+                if self.should_close(window, cx) {
+                    window.remove_window();
+                }
+            }
+            menu::MenuAction::Undo => self.undo(&Undo, window, cx),
+            menu::MenuAction::Redo => self.redo(&Redo, window, cx),
+            menu::MenuAction::Find => self.find(&Find, window, cx),
+            menu::MenuAction::Replace => self.replace(&Replace, window, cx),
+            menu::MenuAction::SelectAll => self.select_all(&SelectAll, window, cx),
+            menu::MenuAction::Bold => self.toggle_bold(&ToggleBold, window, cx),
+            menu::MenuAction::ToggleNav => self.toggle_nav(&ToggleNav, window, cx),
+            menu::MenuAction::ToggleOutline => self.toggle_outline(&ToggleOutline, window, cx),
+            menu::MenuAction::ToggleTheme => self.toggle_theme(&ToggleTheme, window, cx),
+            menu::MenuAction::ZoomIn => self.zoom_in(&ZoomIn, window, cx),
+            menu::MenuAction::ZoomOut => self.zoom_out(&ZoomOut, window, cx),
+            menu::MenuAction::ZoomReset => self.zoom_reset(&ZoomReset, window, cx),
+            menu::MenuAction::About => self.about_open = true,
+            menu::MenuAction::ExportPanel => {
+                self.export_panel_open = true;
+            }
+            menu::MenuAction::ExportHtml => self.export_target(ExportJob::Html, window, cx),
+            menu::MenuAction::ExportDocx => self.export_target(ExportJob::Docx, window, cx),
+            menu::MenuAction::ExportPdf => self.export_target(ExportJob::Pdf, window, cx),
+            menu::MenuAction::ExportEpub => self.export_target(ExportJob::Epub, window, cx),
+            menu::MenuAction::ExportSite => self.export_target(ExportJob::Site, window, cx),
+            menu::MenuAction::PublishSite => self.export_target(ExportJob::Publish, window, cx),
+        }
+        cx.notify();
+    }
+
+    /// 成书导出入口：组装当前项目（无项目时为当前文档）→ 让用户选项位置 → 写盘。
+    ///
+    /// 组装与打包都在 core 纯函数里完成；这里只负责选路径和把结果写进状态栏。
+    /// 导出产物绝不写回源 `.md`。
+    fn export_target(&mut self, job: ExportJob, window: &mut Window, cx: &mut Context<Self>) {
+        let (book, mut notes) = match book_export::build_book(
+            self.project_root.as_deref(),
+            &self.editor.doc,
+            self.path.as_deref(),
+            &self.export_title(),
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                self.status = Some(format!("导出失败：{e}"));
+                cx.notify();
+                return;
+            }
+        };
+        let bundle = markdocs_core::export::build_bundle(job.target(), &book);
+        for w in &bundle.warnings {
+            if !notes.contains(w) {
+                notes.push(w.clone());
+            }
+        }
+        let dir = self
+            .project_root
+            .clone()
+            .or_else(|| self.base_dir.clone())
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let suggested = job.suggested(&book);
+        self.status = Some("选择导出位置…".to_string());
+        cx.notify();
+
+        if job.is_dir() {
+            let prompt = if job == ExportJob::Publish {
+                "选择站点输出文件夹（生成后可直接部署）"
+            } else {
+                "选择静态网站输出文件夹"
+            };
+            let rx = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(prompt.into()),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let picked = match rx.await {
+                    Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
+                    Ok(Ok(_)) => return,
+                    Ok(Err(e)) => {
+                        this.update_in(cx, |v, _, cx| {
+                            v.status = Some(format!("导出失败：{e}"));
+                            cx.notify();
+                        })
+                        .ok();
+                        return;
+                    }
+                    Err(_) => return,
+                };
+                let result = book_export::write_bundle_to_dir(&picked, &bundle);
+                this.update_in(cx, |v, _, cx| {
+                    v.status = Some(match result {
+                        Ok(n) => {
+                            let mut s = format!("{} → {}（{n} 个文件）", job.ok_verb(), picked.display());
+                            if let Some(w) = notes.first() {
+                                s.push_str(&format!("（{} 处提醒：{w}）", notes.len()));
+                            }
+                            s
+                        }
+                        Err(e) => format!("导出失败：{e}"),
+                    });
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        } else {
+            let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+            cx.spawn_in(window, async move |this, cx| {
+                let picked = match rx.await {
+                    Ok(Ok(p)) => p,
+                    Ok(Err(e)) => {
+                        this.update_in(cx, |v, _, cx| {
+                            v.status = Some(format!("导出失败：{e}"));
+                            cx.notify();
+                        })
+                        .ok();
+                        return;
+                    }
+                    Err(_) => return,
+                };
+                let Some(path) = picked else { return };
+                let result = bundle
+                    .files
+                    .first()
+                    .ok_or_else(|| "导出没有生成任何文件".to_string())
+                    .and_then(|(_, data)| {
+                        std::fs::write(&path, data).map_err(|e| format!("写入失败：{e}"))
+                    });
+                this.update_in(cx, |v, _, cx| {
+                    v.status = Some(match result {
+                        Ok(_) => {
+                            let mut s = format!("{} → {}", job.ok_verb(), path.display());
+                            if let Some(w) = notes.first() {
+                                s.push_str(&format!("（{} 处提醒：{w}）", notes.len()));
+                            }
+                            s
+                        }
+                        Err(e) => format!("导出失败：{e}"),
+                    });
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
     /// 大纲行：所有标题块的 (块序号, 级别, 文本)。有过滤词时只留匹配的行
     fn outline_rows(&self) -> Vec<(usize, u8, String)> {
         let needle = self.outline_filter.trim().to_lowercase();
@@ -685,6 +937,7 @@ impl MarkDocs {
                 self.status = Some(format!("已保存 → {}", path.display()));
                 recent_touch(&mut self.recent, &path);
                 self.path = Some(path);
+                self.sync_project();
                 true
             }
             Err(e) => {
@@ -855,8 +1108,8 @@ impl MarkDocs {
         self.palette.close();
         // 换到别的项目根才重扫，同一目录内开新文件不动索引
         self.palette.sync_doc(&picked);
-        // 图片按相对路径找不到时，用项目根兜底（assets/ 之类的子目录）
-        image::set_doc_root(markdocs_core::project::project_root_for(&picked));
+        // 项目根 / 导航树 / 图片兜底根全部跟着当前文档走
+        self.sync_project();
         self.search_open = false;
         self.search_hits.clear();
         self.search_query.clear();
@@ -1005,13 +1258,14 @@ impl MarkDocs {
         self.replace_with.clear();
         self.replace_focus = 0;
         self.last_caret = None;
+        self.sync_project();
         self.save_session();
     }
 
-    /// 把「现在开着哪些标签」写进 `session.txt`，下次启动照着恢复。
+    /// 把「现在开着哪些标签」写进会话文件，下次启动照着恢复。
     ///
-    /// 没有路径的标签（未命名空白文档）不记：恢复出一张空的「未命名」没有意义，
-    /// 而且用户很可能在关窗前把它当成草稿纸。
+    /// 全局 `session.txt` 之外，探测到项目根时再写一份**按项目**的现场：
+    /// 双击某本书的一章打开，能把这本书上次开着的标签一起找回来。
     fn save_session(&self) {
         let mut files = Vec::with_capacity(self.tabs.len());
         let mut active = 0usize;
@@ -1029,6 +1283,9 @@ impl MarkDocs {
             }
         }
         session_save(&files, active);
+        if let Some(root) = &self.project_root {
+            project_session_save(root, &files, active);
+        }
     }
 
     /// 字号改了之后要把所有标签页的排版都按新字号重排一遍。
@@ -1139,6 +1396,7 @@ impl MarkDocs {
         self.replace_focus = 0;
         self.status = None;
         self.last_caret = None;
+        self.sync_project();
         self.save_session();
         cx.notify();
     }
@@ -1161,6 +1419,7 @@ impl MarkDocs {
         self.image_pending.clear();
             self.status = None;
             self.search_open = false;
+            self.sync_project();
             self.save_session();
             cx.notify();
             return;
@@ -1185,6 +1444,7 @@ impl MarkDocs {
         self.replace_focus = 0;
         self.status = None;
         self.last_caret = None;
+        self.sync_project();
         self.save_session();
         cx.notify();
     }
@@ -1211,6 +1471,7 @@ impl MarkDocs {
             .iter()
             .position(|t| t.is_none())
             .unwrap_or(0);
+        self.sync_project();
         self.save_session();
         cx.notify();
     }
@@ -1317,10 +1578,35 @@ impl MarkDocs {
         }
     }
 
-    fn on_mouse_down(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // 确认层在前时，正文不接受点击（否则点确认按钮会顺带把光标挪走）
         if self.pending_close {
             return;
+        }
+        // 浮层（导出面板 / 关于 / 快速打开 / 最近 / 语言菜单）盖着时正文不接点击
+        if self.export_panel_open
+            || self.about_open
+            || self.palette.open
+            || self.show_recent
+            || self.lang_menu.is_some()
+        {
+            return;
+        }
+        // 菜单展开时点正文任意处：只收起菜单，不挪光标
+        if self.open_menu.is_some() {
+            self.open_menu = None;
+            cx.notify();
+            return;
+        }
+        // 点在正文区域外（顶部菜单栏、标签栏、左侧项目导航、状态栏）：不碰光标
+        if let Some(bounds) = self.last_bounds {
+            if e.position.x < bounds.left()
+                || e.position.x > bounds.right()
+                || e.position.y < bounds.top()
+                || e.position.y > bounds.bottom()
+            {
+                return;
+            }
         }
         // Ctrl+点击链接：交系统浏览器打开（和 Typora 一致，普通点击还是放光标）
         if e.modifiers.control && !e.modifiers.alt {
@@ -1330,8 +1616,12 @@ impl MarkDocs {
                 cx.notify();
                 return;
             }
-            if let Some(href) = self.link_at(point(e.position.x, e.position.y)) {
-                self.open_link(&href);
+            if let Some(link) = self.link_at(point(e.position.x, e.position.y)) {
+                if matches!(link.kind, markdocs_core::model::LinkKind::Wiki) {
+                    self.open_wiki(link.href.clone(), window, cx);
+                } else {
+                    self.open_link(&link.href);
+                }
                 cx.notify();
                 return;
             }
@@ -1403,13 +1693,27 @@ impl MarkDocs {
     }
 
     /// 命中的链接（点在链接文字上才算）
-    fn link_at(&self, p: Point<Pixels>) -> Option<String> {
+    fn link_at(&self, p: Point<Pixels>) -> Option<markdocs_core::model::InlineLink> {
         let (block, byte) = self.hit_test(p.x, p.y)?;
         let b = self.editor.doc.blocks.get(block)?;
         b.links
             .iter()
             .find(|l| byte >= l.start && byte < l.end)
-            .map(|l| l.href.clone())
+            .cloned()
+    }
+
+    /// Ctrl+点击 `[[名字]]`：按项目索引找同名文件并切过去；找不到/重名就用状态栏说清楚。
+    fn open_wiki(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        match self.palette.wiki_target(&name) {
+            Ok(path) => {
+                self.open_path(&path, window, cx);
+                self.status = Some(format!("双链 → {}", path.display()));
+            }
+            Err(msg) => {
+                self.status = Some(format!("[[{name}]] {msg}"));
+                cx.notify();
+            }
+        }
     }
 
     /// 命中的脚注引用（点上标数字才算）
@@ -2486,7 +2790,7 @@ impl Element for DocElement {
             let disp = build_display(br);
             // 链接区间换算到显示坐标：两端都取 before（不含插在该位置的幽灵标记），
             // 这样 `[` 和 `](url)` 在光标块里显示成灰标记，不会被染成蓝色下划线
-            let link_spans: Vec<(usize, usize)> = br
+            let link_spans: Vec<(usize, usize, bool)> = br
                 .links
                 .iter()
                 .map(|l| {
@@ -2494,12 +2798,17 @@ impl Element for DocElement {
                     (
                         disp.before[l.start.min(last)],
                         disp.before[l.end.min(last)],
+                        matches!(l.kind, markdocs_core::model::LinkKind::Wiki),
                     )
                 })
                 .chain(br.footnotes.iter().map(|(s, e, _)| {
                     // 脚注也一样用链接蓝：它是「可以点过去的引用」
                     let last = disp.before.len().saturating_sub(1);
-                    (disp.before[(*s).min(last)], disp.before[(*e).min(last)])
+                    (
+                        disp.before[(*s).min(last)],
+                        disp.before[(*e).min(last)],
+                        false,
+                    )
                 }))
                 .collect();
             // 代码块只做一次词法扫描，逐行切出着色区间
@@ -2970,8 +3279,8 @@ fn build_runs(
     base_font: &gpui::Font,
     color: gpui::Hsla,
     font_px: Pixels,
-    // 链接的显示区间（已由源区间换算过），落在里面的文字改蓝色 + 下划线
-    links: &[(usize, usize)],
+    // 链接的显示区间（已由源区间换算过）；第三项为 true 表示是 `[[双链]]`
+    links: &[(usize, usize, bool)],
     // 标题块：整块按粗体排，行内 `**` 只是让它还是粗体
     heading: bool,
 ) -> Vec<TextRun> {
@@ -3008,26 +3317,27 @@ fn build_runs(
             let link = if seg.ghost {
                 None
             } else {
-                links.iter().find(|(a, b)| p >= *a && p < *b).copied()
+                links.iter().find(|(a, b, _)| p >= *a && p < *b).copied()
             };
             // 没有落在链接里时，也要在「下一个链接起点」处切一刀：
             // 否则整段普通文字会被一次性吃掉，段里的链接永远轮不到被染色
             let next_start = links
                 .iter()
-                .filter(|(a, _)| *a > p)
-                .map(|(a, _)| *a)
+                .filter(|(a, _, _)| *a > p)
+                .map(|(a, _, _)| *a)
                 .min()
                 .unwrap_or(e)
                 .min(e);
             let end = link
-                .map(|(_, b)| b.min(e))
+                .map(|(_, b, _)| b.min(e))
                 .unwrap_or(next_start)
                 .max(p + 1)
                 .min(e);
-            let lc: gpui::Hsla = if link.is_some() {
-                rgb(th().accent).into()
-            } else {
-                c
+            let lc: gpui::Hsla = match link {
+                // 双链用强调紫，和外部 URL 的蓝色区分开：点下去不是开浏览器，是切文件
+                Some((_, _, true)) => rgb(th().wiki_link).into(),
+                Some(_) => rgb(th().accent).into(),
+                None => c,
             };
             runs.push(TextRun {
                 len: end - p,
@@ -3462,6 +3772,9 @@ impl Render for MarkDocs {
                     .iter()
                     .find(|l| self.editor.caret.byte >= l.start && self.editor.caret.byte <= l.end)
                     .map(|l| {
+                    if matches!(l.kind, markdocs_core::model::LinkKind::Wiki) {
+                        return format!("双链 → {}（Ctrl+点击跳转）", l.href);
+                    }
                     // 长地址截一下，状态栏不该被一条 URL 撑满
                     let mut h: String = l.href.chars().take(52).collect();
                     if h.len() < l.href.len() {
@@ -3526,8 +3839,7 @@ impl Render for MarkDocs {
         } else if let Some(h) = link_hint {
             h
         } else {
-            let base = self.status.clone().unwrap_or_else(|| "Ctrl+S 保存".to_string());
-            format!("{base} · {words} 字")
+            self.status.clone().unwrap_or_else(|| "Ctrl+S 保存".to_string())
         };
         let status_color = if self.search_open || self.replace_open {
             rgb(th().accent)
@@ -3536,12 +3848,31 @@ impl Render for MarkDocs {
         } else {
             rgb(th().muted)
         };
+        // 项目总字数：最多每 3 秒重算一次，不拖输入路径
+        let project_words = if let Some(root) = self.project_root.clone() {
+            let stale = self
+                .project_words_at
+                .map(|t| t.elapsed().as_secs() >= 3)
+                .unwrap_or(true);
+            if stale {
+                self.project_words = status::project_word_count(&root);
+                self.project_words_at = Some(std::time::Instant::now());
+            }
+            Some(self.project_words)
+        } else {
+            self.project_words_at = None;
+            None
+        };
+        let words_summary = status::word_summary(words, project_words, self.is_dirty());
+        let hint_shown = status::clip_hint(&status_text, 160);
         let this_entity = cx.entity();
         div()
             .track_focus(&self.focus_handle(cx))
             .key_context("MarkDocs")
             .cursor(CursorStyle::IBeam)
             .size_full()
+            .flex()
+            .flex_col()
             .bg(rgb(th().page))
             // 从资源管理器把 .md 拖进窗口就打开它。拖拽回调只给 `&mut App`，
             // 所以先攒一个 Entity 句柄，靠 `update` 回到视图里改状态。
@@ -3590,6 +3921,8 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::toggle_palette))
+            .on_action(cx.listener(Self::toggle_nav))
+            .on_action(cx.listener(Self::toggle_export_panel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -3597,8 +3930,215 @@ impl Render for MarkDocs {
                 let dy = f32::from(e.delta.pixel_delta(px(20.0)).y) as f64;
                 this.scroll_by(-dy, cx);
             }))
-            // 标签栏：只在真的开了两个以上才占地方（单文档时不留一条空条）
-            .child(if self.tabs.len() > 1 {
+            // 顶部菜单栏：常驻，四组下拉（文件 / 编辑 / 视图 / 导出）+ 项目书名
+            .child(
+                div()
+                    .w_full()
+                    .h(px(30.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .bg(rgb(th().outline_bg))
+                    .border_b_1()
+                    .border_color(rgb(th().status_sep))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .w(px(menu::TITLE_W))
+                            .pl_3()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(th().accent))
+                                    .child("MarkDocs"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(th().muted))
+                                    .child(env!("CARGO_PKG_VERSION")),
+                            ),
+                    )
+                    .children(menu::MENUS.iter().enumerate().map(|(i, (mid, label))| {
+                        let mid = *mid;
+                        let label = *label;
+                        let active = self.open_menu == Some(mid);
+                        div()
+                            .id(format!("md-menu-{i}"))
+                            .w(px(menu::BUTTON_W))
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_sm()
+                            .bg(rgb(if active {
+                                th().code_bg
+                            } else {
+                                th().outline_bg
+                            }))
+                            .text_color(rgb(if active { th().accent } else { th().text }))
+                            .hover(|s| s.bg(rgb(th().code_bg)))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                                this.open_menu = if this.open_menu == Some(mid) {
+                                    None
+                                } else {
+                                    Some(mid)
+                                };
+                                cx.notify();
+                            }))
+                    }))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("md-project-chip")
+                            .px_2()
+                            .py_1()
+                            .mr_2()
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(rgb(th().muted))
+                            .hover(|s| s.bg(rgb(th().code_bg)))
+                            .child(if !self.project_title.is_empty() {
+                                format!("项目 · {}", self.project_title)
+                            } else {
+                                String::new()
+                            })
+                            .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
+                                this.toggle_nav(&ToggleNav, window, cx);
+                            })),
+                    )
+            )
+            // 主体是左右分栏：左项目导航（有 project.md 才出现，可折叠）+ 右编辑区
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(if self.nav_visible() {
+                        let cur = self.path.clone();
+                        let mut col = div()
+                            .w(px(nav::NAV_W))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .bg(rgb(th().outline_bg))
+                            .border_r_1()
+                            .border_color(rgb(th().status_sep))
+                            .overflow_hidden()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .border_b_1()
+                                    .border_color(rgb(th().status_sep))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(th().text))
+                                            .child("项目"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("md-nav-collapse")
+                                            .px_1()
+                                            .rounded(px(4.0))
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .text_color(rgb(th().muted))
+                                            .hover(|s| s.bg(rgb(th().code_bg)))
+                                            .child("收起")
+                                            .on_click(cx.listener(
+                                                |this, _: &gpui::ClickEvent, _, cx| {
+                                                    this.nav_open = false;
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ),
+                            );
+                        for (i, e) in self.nav_nodes.iter().enumerate() {
+                            let active =
+                                !e.is_dir && cur.as_deref() == Some(e.path.as_path());
+                            let row = div()
+                                .id(format!("md-nav-{i}"))
+                                .pl(px(12.0 + e.depth as f32 * 12.0))
+                                .pr_2()
+                                .py_1()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .text_sm()
+                                .text_color(rgb(if active {
+                                    th().accent
+                                } else if e.is_dir {
+                                    th().muted
+                                } else {
+                                    th().outline_text
+                                }))
+                                .bg(rgb(if active {
+                                    th().code_bg
+                                } else {
+                                    th().outline_bg
+                                }))
+                                .child(if e.is_dir {
+                                    format!("▸ {}", e.name)
+                                } else {
+                                    e.name.clone()
+                                });
+                            if e.is_dir {
+                                col = col.child(row);
+                            } else {
+                                let p = e.path.clone();
+                                col = col.child(row.cursor_pointer().hover(|s| {
+                                    s.bg(rgb(th().code_bg))
+                                }).on_click(cx.listener(
+                                    move |this, _: &gpui::ClickEvent, window, cx| {
+                                        this.open_path(&p, window, cx);
+                                    },
+                                )));
+                            }
+                        }
+                        if self.nav_nodes.is_empty() {
+                            col = col.child(
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .text_xs()
+                                    .text_color(rgb(th().muted))
+                                    .child("项目里还没有 Markdown 文件"),
+                            );
+                        }
+                        col
+                    } else {
+                        div()
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            // 标签栏：只在真的开了两个以上才占地方（单文档时不留一条空条）
+                            .child(if self.tabs.len() > 1 {
                 let entries = self.tab_entries();
                 let mut bar = div()
                     .w_full()
@@ -3691,7 +4231,7 @@ impl Render for MarkDocs {
                     // 标签栏占了顶部一条，正文这栏要自己撑满剩下高度
                     .flex_1()
                     .min_h_0()
-                    .size_full()
+                    .w_full()
                     .child(
                         div()
                             .flex_1()
@@ -3704,7 +4244,10 @@ impl Render for MarkDocs {
                         div()
                             .w_full()
                             .flex()
-                            .justify_end()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
                             .px_3()
                             .py_1()
                             // 通栏不透明：正文末尾超出可视区的那截由这条状态栏盖住
@@ -3712,51 +4255,366 @@ impl Render for MarkDocs {
                             .border_t_1()
                             .border_color(rgb(th().status_sep))
                             .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(status_color)
-                                        .child(status_text),
-                                )
-                                // 「反馈」：状态栏右侧的常驻入口，点了拉起默认邮件客户端。
-                                // 这里没有内嵌反馈表单，也不上报任何数据——发不发、说什么由人决定。
-                                .child(
-                                    div()
-                                        .id("md-feedback")
-                                        .text_sm()
-                                        .ml_4()
-                                        .text_color(rgb(th().muted))
-                                        .cursor_pointer()
-                                        .hover(|s| s.text_color(rgb(th().accent)))
-                                        .child("反馈")
-                                        .on_click(cx.listener(
-                                            |this, _: &gpui::ClickEvent, _, cx| {
-                                                let subject = format!(
-                                                    "MarkDocs 反馈（v{}）",
-                                                    env!("CARGO_PKG_VERSION")
-                                                );
-                                                let url = format!(
-                                                    "mailto:hi@markdocs.dev?subject={}",
-                                                    urlencode(&subject)
-                                                );
-                                                match std::process::Command::new("cmd")
-                                                    .args(["/C", "start", "", &url])
-                                                    .spawn()
-                                                {
-                                                    Ok(_) => {
-                                                        this.status =
-                                                            Some("已打开邮件客户端".into())
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(status_color)
+                                    .child(hint_shown),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_3()
+                                    // 字数与保存状态：本篇 / 项目 / 存没存
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(if self.is_dirty() {
+                                                th().dirty
+                                            } else {
+                                                th().muted
+                                            }))
+                                            .child(words_summary),
+                                    )
+                                    // 「反馈」：状态栏右侧的常驻入口，点了拉起默认邮件客户端。
+                                    // 这里没有内嵌反馈表单，也不上报任何数据——发不发、说什么由人决定。
+                                    .child(
+                                        div()
+                                            .id("md-feedback")
+                                            .text_sm()
+                                            .text_color(rgb(th().muted))
+                                            .cursor_pointer()
+                                            .hover(|s| s.text_color(rgb(th().accent)))
+                                            .child("反馈")
+                                            .on_click(cx.listener(
+                                                |this, _: &gpui::ClickEvent, _, cx| {
+                                                    let subject = format!(
+                                                        "MarkDocs 反馈（v{}）",
+                                                        env!("CARGO_PKG_VERSION")
+                                                    );
+                                                    let url = format!(
+                                                        "mailto:hi@markdocs.dev?subject={}",
+                                                        urlencode(&subject)
+                                                    );
+                                                    match std::process::Command::new("cmd")
+                                                        .args(["/C", "start", "", &url])
+                                                        .spawn()
+                                                    {
+                                                        Ok(_) => {
+                                                            this.status =
+                                                                Some("已打开邮件客户端".into())
+                                                        }
+                                                        Err(e) => {
+                                                            this.status = Some(format!(
+                                                                "打不开邮件客户端：{e}"
+                                                            ))
+                                                        }
                                                     }
-                                                    Err(e) => {
-                                                        this.status =
-                                                            Some(format!("打不开邮件客户端：{e}"))
-                                                    }
-                                                }
-                                                cx.notify();
-                                            },
-                                        )),
-                                ),
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    ),
+                            ),
                     ),
             )
+        )
+        )
+            // 顶部菜单下拉：对齐对应菜单按钮，点条目执行，点正文收起
+            .child(if let Some(id) = self.open_menu {
+                let idx = menu::MENUS.iter().position(|(m, _)| *m == id).unwrap_or(0);
+                let items = menu::items(id);
+                let mut panel = div()
+                    .id("md-menu-panel")
+                    .w(px(248.0))
+                    .py_1()
+                    .rounded(px(8.0))
+                    .bg(rgb(th().on_accent))
+                    .border_1()
+                    .border_color(rgb(th().status_sep))
+                    .shadow_lg()
+                    // 浮层不继承正文 1.75 倍行高，否则条目又高又稀，小窗口会溢出
+                    .line_height(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                for (i, it) in items.iter().enumerate() {
+                    if it.sep_before {
+                        panel = panel.child(div().h(px(1.0)).my_1().bg(rgb(th().status_sep)));
+                    }
+                    let act = it.action;
+                    let label = it.label;
+                    let shortcut = it.shortcut;
+                    let mut row = div()
+                        .id(format!("md-menu-item-{i}"))
+                        .px_3()
+                        .py_1()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(rgb(th().text))
+                        .hover(|s| s.bg(rgb(th().code_bg)))
+                        .child(label.to_string());
+                    if !shortcut.is_empty() {
+                        row = row.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(th().muted))
+                                .child(shortcut.to_string()),
+                        );
+                    }
+                    panel = panel.child(row.on_click(cx.listener(
+                        move |this, _: &gpui::ClickEvent, window, cx| {
+                            this.run_menu(act, window, cx);
+                        },
+                    )));
+                }
+                div()
+                    .absolute()
+                    .top(px(30.0))
+                    .left(px(menu::dropdown_left(idx)))
+                    .child(panel)
+            } else {
+                div()
+            })
+            // 导出面板（Ctrl+Shift+B）：列清各出口与说明，点一行即选路径导出
+            .child(if self.export_panel_open && !self.pending_close {
+                let rows: [(ExportJob, &str, &str); 6] = [
+                    (
+                        ExportJob::Html,
+                        "HTML（整书）",
+                        "单文件、图片内嵌，可直接打开或打印",
+                    ),
+                    (
+                        ExportJob::Pdf,
+                        "PDF（打印页）",
+                        "生成打印页后在浏览器打印 / 另存为 PDF",
+                    ),
+                    (
+                        ExportJob::Docx,
+                        "Word（.docx）",
+                        "标题 / 段落 / 列表 / 表格 / 图片 / 链接",
+                    ),
+                    (
+                        ExportJob::Epub,
+                        "EPUB 电子书",
+                        "章节顺序、图片打包、包内互链",
+                    ),
+                    (
+                        ExportJob::Site,
+                        "静态网站",
+                        "index.html + chapters/ + assets/",
+                    ),
+                    (
+                        ExportJob::Publish,
+                        "发布成网站…",
+                        "生成站点并给出发布入口",
+                    ),
+                ];
+                let scope = if self.project_root.is_some() {
+                    format!(
+                        "按项目《{}》整书导出；导出物不改写源 .md",
+                        self.project_title
+                    )
+                } else {
+                    "当前文档单独导出；导出物不改写源 .md".to_string()
+                };
+                let mut panel = div()
+                    .w(px(560.0))
+                    .p_4()
+                    .rounded(px(10.0))
+                    .bg(rgb(th().on_accent))
+                    .shadow_lg()
+                    // 面板内文字压回紧凑行高：窗口逻辑高度可能只有 ~500，六行说明要放得下
+                    .line_height(px(22.0))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .text_lg()
+                            .line_height(px(26.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(th().text))
+                            .child("导出"),
+                    )
+                    .child(
+                        div()
+                            .pb_2()
+                            .text_sm()
+                            .text_color(rgb(th().muted))
+                            .child(scope),
+                    );
+                for (i, (job, title, desc)) in rows.into_iter().enumerate() {
+                    panel = panel.child(
+                        div()
+                            .id(format!("md-export-{i}"))
+                            .px_2()
+                            .py_1()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .flex()
+                            .flex_col()
+                            .hover(|s| s.bg(rgb(th().code_bg)))
+                            .child(div().text_sm().text_color(rgb(th().text)).child(title))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(th().muted))
+                                    .child(desc),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _: &gpui::ClickEvent, window, cx| {
+                                    this.export_panel_open = false;
+                                    this.export_target(job, window, cx);
+                                },
+                            )),
+                    );
+                }
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgba(th().mask))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            this.export_panel_open = false;
+                            cx.notify();
+                        }),
+                    )
+                    .child(panel)
+            } else {
+                div()
+            })
+            // 关于：版本号 + 常用快捷键一览，点空白或「关闭」收起
+            .child(if self.about_open && !self.pending_close {
+                let shortcuts: [(&str, &str); 14] = [
+                    ("保存", "Ctrl+S"),
+                    ("另存为", "Ctrl+Shift+S"),
+                    ("查找", "Ctrl+F"),
+                    ("查找替换", "Ctrl+H"),
+                    ("快速打开", "Ctrl+P"),
+                    ("切换标签", "Ctrl+Tab"),
+                    ("新建 / 关闭标签", "Ctrl+N / Ctrl+W"),
+                    ("项目导航", "Ctrl+Shift+N"),
+                    ("篇内大纲", "Ctrl+Shift+O"),
+                    ("导出面板", "Ctrl+Shift+B"),
+                    ("导出 HTML", "Ctrl+Shift+E"),
+                    ("切换主题", "Ctrl+T"),
+                    ("撤销 / 重做", "Ctrl+Z / Ctrl+Shift+Z"),
+                    ("字号", "Ctrl+= / Ctrl+- / Ctrl+0"),
+                ];
+                let mut panel = div()
+                    .w(px(560.0))
+                    .p_4()
+                    .rounded(px(10.0))
+                    .bg(rgb(th().on_accent))
+                    .shadow_lg()
+                    // 与导出面板同理：紧凑行高，小窗口里 12 条快捷键铺成两列才放得下
+                    .line_height(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .text_lg()
+                            .line_height(px(26.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(th().text))
+                            .child(format!("MarkDocs {}", env!("CARGO_PKG_VERSION"))),
+                    )
+                    .child(
+                        div()
+                            .pb_2()
+                            .text_sm()
+                            .text_color(rgb(th().muted))
+                            .child("本地 Markdown 写作与成书导出 · 磁盘 .md 是权威源"),
+                    );
+                // 两列各 7 条：单列 14 行在 ~500 逻辑高的窗口里会顶出上下边
+                let mut grid = div().flex().flex_row().gap_6().pb_1();
+                for col in [&shortcuts[..7], &shortcuts[7..]] {
+                    let mut c = div().flex().flex_col().flex_1().gap_1();
+                    for (label, key) in col {
+                        c = c.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(th().text))
+                                        .child(*label),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(th().muted))
+                                        .child(*key),
+                                ),
+                        );
+                    }
+                    grid = grid.child(c);
+                }
+                panel = panel.child(grid);
+                panel = panel.child(
+                    div()
+                        .pt_2()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .child(
+                            div()
+                                .id("md-about-close")
+                                .px_3()
+                                .py_1()
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .text_sm()
+                                .text_color(rgb(th().on_accent))
+                                .bg(rgb(th().accent))
+                                .hover(|s| s.bg(rgb(th().accent_hover)))
+                                .child("关闭")
+                                .on_click(cx.listener(
+                                    |this, _: &gpui::ClickEvent, _, cx| {
+                                        this.about_open = false;
+                                        cx.notify();
+                                    },
+                                )),
+                        ),
+                );
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgba(th().mask))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            this.about_open = false;
+                            cx.notify();
+                        }),
+                    )
+                    .child(panel)
+            } else {
+                div()
+            })
             // 关窗确认层：盖在正文之上，三选一
             .child(if self.pending_close {
                 let file_name = self
@@ -4356,6 +5214,26 @@ fn main() {
         } else {
             None
         };
+        // 按项目恢复现场：带文件启动（双击某一章）时，把这本书上次开着的其它标签补回来。
+        // 不带文件启动仍走全局 session；`MARKDOCS_NO_RESTORE=1` 统一关掉。
+        let proj_restore: Option<(Vec<std::path::PathBuf>, usize)> = if restore.is_none()
+            && std::env::var("MARKDOCS_TABS").is_err()
+            && std::env::var("MARKDOCS_NO_RESTORE").is_err()
+        {
+            arg_path
+                .as_ref()
+                .and_then(|p| markdocs_core::project::project_root_for(p))
+                .and_then(|root| {
+                    let (f, a) = project_session_load(&root);
+                    if f.is_empty() {
+                        None
+                    } else {
+                        Some((f, a))
+                    }
+                })
+        } else {
+            None
+        };
 
         // 启动参数走与「打开文件」同一套逻辑：Word/PDF/HTML 先转 Markdown，
         // 落盘目标换成同名 .md（以前这里直接 read_to_string，二进制文件读不出就
@@ -4428,6 +5306,8 @@ fn main() {
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
         KeyBinding::new("ctrl-p", TogglePalette, None),
+        KeyBinding::new("ctrl-shift-b", ToggleExportPanel, None),
+        KeyBinding::new("ctrl-shift-n", ToggleNav, None),
         ]);
 
         let bounds = Bounds::centered(None, size(px(700.0), px(462.0)), cx);
@@ -4517,10 +5397,26 @@ fn main() {
                     confirm_overwrite: false,
                     draft_last: None,
                     word_cache: (u64::MAX, 0),
+                    open_menu: None,
+                    export_panel_open: std::env::var("MARKDOCS_EXPORT_PANEL")
+                        .map(|v| v == "1")
+                        .unwrap_or(false),
+                    about_open: std::env::var("MARKDOCS_ABOUT")
+                        .map(|v| v == "1")
+                        .unwrap_or(false),
+                    nav_open: std::env::var("MARKDOCS_NAV").map(|v| v != "0").unwrap_or(true),
+                    project_root: None,
+                    project_title: String::new(),
+                    nav_nodes: Vec::new(),
+                    project_words: 0,
+                    project_words_at: None,
                 });
-                // 启动即写一次会话：只开一个文件时也要留痕，
+                // 启动即探测项目根并写一次会话：只开一个文件时也要留痕，
                 // 否则「开一个文件 → 关掉 → 再双击 exe」这条最常见的路径恢复不出来
-                view.update(cx, |v, _| v.save_session());
+                view.update(cx, |v, _| {
+                    v.sync_project();
+                    v.save_session();
+                });
                 // 崩溃恢复：上次异常退出留下的脏内容，作为标签恢复。
                 // 不弹窗问「要不要恢复」——内容直接摆在那儿，用户看一眼就知道该怎么办；
                 // 保存成功后 `save_to` 会自己删掉草稿。
@@ -4587,6 +5483,14 @@ fn main() {
                         v.switch_tab(active.min(v.tabs.len().saturating_sub(1)));
                         cx.notify();
                     });
+                }
+                // 按项目恢复现场：补开这本书上次开着、但不在本次启动参数里的标签
+                if let Some((files, _active)) = proj_restore {
+                    let current = view.read(cx).path.clone();
+                    let plan = tab::project_restore_plan(&files, current.as_deref());
+                    for f in &plan {
+                        view.update(cx, |v, cx| v.open_path(f, window, cx));
+                    }
                 }
                 // 调试入口：MARKDOCS_ACTIVE=0 启动后切到第 N 个标签
                 // （点标签栏需要真实鼠标，合成事件在本机打不到 GPUI 窗口）
@@ -4772,6 +5676,44 @@ fn main() {
                         if !q.is_empty() {
                             v.palette.push(&q);
                         }
+                        cx.notify();
+                    });
+                }
+                // 调试入口：MARKDOCS_MENU="file|edit|view|export" 启动即展开对应菜单
+                // （菜单截图用；合成点击在 CI 里打不到真实窗口）
+                if let Ok(spec) = std::env::var("MARKDOCS_MENU") {
+                    view.update(cx, |v, cx| {
+                        v.open_menu = match spec.trim().to_ascii_lowercase().as_str() {
+                            "file" | "文件" => Some(menu::MenuId::File),
+                            "edit" | "编辑" => Some(menu::MenuId::Edit),
+                            "view" | "视图" => Some(menu::MenuId::View),
+                            "export" | "导出" => Some(menu::MenuId::Export),
+                            _ => None,
+                        };
+                        cx.notify();
+                    });
+                }
+                // 调试入口：MARKDOCS_EXPORT_BOOK="输出目录" 启动即按项目整书导出
+                // HTML / DOCX / EPUB / 静态站点四态到 out/{html,docx,epub,site}
+                if let Ok(dir) = std::env::var("MARKDOCS_EXPORT_BOOK") {
+                    let out = std::path::PathBuf::from(dir);
+                    view.update(cx, |v, cx| {
+                        let title = v.export_title();
+                        v.status = Some(match book_export::export_all(
+                            v.project_root.as_deref(),
+                            &v.editor.doc,
+                            v.path.as_deref(),
+                            &title,
+                            &out,
+                        ) {
+                            Ok(s) => format!(
+                                "已导出 {} 个文件 → {}（{} 处提醒）",
+                                s.files,
+                                s.dir.display(),
+                                s.warnings.len()
+                            ),
+                            Err(e) => format!("导出失败：{e}"),
+                        });
                         cx.notify();
                     });
                 }
@@ -4967,12 +5909,16 @@ mod tests {
             table: None,
         };
         let disp = build_display(&br);
-        let spans: Vec<(usize, usize)> = br
+        let spans: Vec<(usize, usize, bool)> = br
             .links
             .iter()
             .map(|l| {
                 let last = disp.before.len().saturating_sub(1);
-                (disp.before[l.start.min(last)], disp.before[l.end.min(last)])
+                (
+                    disp.before[l.start.min(last)],
+                    disp.before[l.end.min(last)],
+                    false,
+                )
             })
             .collect();
         let font = font("Microsoft YaHei");

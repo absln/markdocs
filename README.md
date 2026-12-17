@@ -24,6 +24,11 @@ crates/core/          编辑器内核库（可单测、可基准）
   import.rs           Word(.docx) / PDF / HTML → Markdown
   export.rs           导出 HTML（直接翻模型，不重新解析 md）
 crates/app/           GPUI 视图层（Element + EntityInputHandler）
+  menu.rs             顶部菜单四组（文件/编辑/视图/导出）的条目、快捷键与动作表
+  status.rs           状态栏文案：本篇字数 · 项目字数 · 已保存/未保存
+  nav.rs              项目文件树扫描（project.md 根下 .md，目录优先，跳过隐藏/target/node_modules）
+  tab.rs              Doc 状态、标签名、按项目恢复标签的规划、标签拖拽
+  book_export.rs      成书组装（Book）与导出写盘（HTML/Word/EPUB/静态站/整书）
 vendor/               gpui 0.3.0 / gpui-macros 0.3.0 的本地补丁
 demo.md               功能演示：块级图片与加粗对照
 demo-inline.md        功能演示：段落内与文字同 baseline 的行内图片
@@ -60,6 +65,7 @@ shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知
 | `Ctrl+A` | 全选 |
 | `Tab` / `Shift+Tab` | 插入 / 退掉 4 个空格缩进（在表格里 `Tab` 是跳到下一格） |
 | `Ctrl+Shift+O` | 开关左侧大纲（点标题跳到那一节，高亮跟随正文滚动） |
+| `Ctrl+Shift+N` | 开关左侧项目导航（`project.md` 所在目录的文件树，点文件名即打开；顶栏右侧「项目 · 书名」同效） |
 | `Ctrl+Shift+L` | 大纲过滤输入态（打字只筛标题，`Esc` 退出） |
 | `Home` / `End` | 智能行首 / 行尾：先到当前折行的两端，再按一次到段落两端 |
 | `Ctrl+点击链接` | 用系统浏览器打开 |
@@ -73,6 +79,8 @@ shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知
 | `Ctrl+P` | 快速打开：整个项目的 `.md` 建索引，输入文件名/标题/正文即时筛，`↑↓` 选、`Enter` 打开 |
 | 点右下角「反馈」 | 用默认邮件客户端写一封反馈信（不上报任何数据） |
 | `Ctrl+Shift+E` | 导出 HTML（存到当前文档同名 .html） |
+| `Ctrl+Shift+B` | 导出面板：HTML 整书 / PDF 打印页 / Word(.docx) / EPUB / 静态网站 / 发布成网站（按项目整书导出，不改写源 .md） |
+| 顶部菜单栏 | 文件 / 编辑 / 视图 / 导出 四组下拉；右侧显示当前项目的书名，点击开关项目导航 |
 | `Ctrl+N` / `Ctrl+W` | 新建标签 / 关掉当前标签（脏标签会被拦下） |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 循环切换标签 |
 | 拖文件进窗口 | 打开那个 .md |
@@ -135,12 +143,16 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 
 `MARKDOCS_OUTLINE_FILTER="第 3"` 启动即带着过滤词把大纲摆出来（`Ctrl+Shift+L` 的打字路径同样抢不到前台），配上 `MARKDOCS_SCROLL` 就能一张图里同时看到「跟随滚动」和「过滤」。标签的 `×` 与拖拽重排只有点击/拖动入口，所以靠 `MARKDOCS_TABS` 造出多标签后看渲染，逻辑由 `outline_filter_follow_and_scroll` 那类纯函数单测兜住。
 `MARKDOCS_EXPORT=<路径>` 启动就按 `Ctrl+Shift+E` 那条路导出一份 HTML（另存为对话框没法自动确认，所以绕开 prompt 直接写盘）。
+`MARKDOCS_EXPORT_BOOK=<目录>` 启动即按项目整书导出全部四种形态到 `目录/{html,docx,epub,site}`，结果写进状态栏（导出面板的选择路径对话框同样没法自动确认，所以用钩子绕开）。
+`MARKDOCS_EXPORT_PANEL=1` 启动即把导出面板摆出来（截图用）；`MARKDOCS_ABOUT=1` 摆出「关于」面板（版本 + 快捷键一览）；`MARKDOCS_MENU="file|edit|view|export"` 启动即展开对应菜单下拉；`MARKDOCS_NAV=0` 启动即收起左侧项目导航（默认展开）。
+`MARKDOCS_INSTANCE_PORT=<端口>` 改单实例回环端口（默认 47823）：同一个 worktree 里另跑实例截图、或两个 worktree 同时调试时不会互相转发文件而退出。
 
 `MARKDOCS_FONT=21` 指定启动字号、`MARKDOCS_ZOOM="+4"` 启动后走一遍缩放动作（`Ctrl+=` 在本机抢不到前台）、`MARKDOCS_UI_FILE=<路径>` 把主题/字号那份状态指到别处（单测就靠它不碰用户真实的那份）。
 
 `MARKDOCS_IME="zhong"` 启动即进入输入法组合态（拼音还没上屏），`MARKDOCS_ESC=1` 启动后按一次 Esc。本机既敲不进真拼音、也调不动系统输入法，这两个钩子是组合态唯一的取证手段。
 
 `MARKDOCS_NO_RESTORE=1` 关掉「启动恢复上次标签」，`MARKDOCS_SESSION_FILE=<路径>` 把会话文件指到别处——截图取证时不带别人的历史、单测不碰真实那份。
+项目会话单独一份（按 `project.md` 所在目录的 FNV-1a 哈希存到 `%APPDATA%\MarkDocs\projects\<hash>.txt`）：在项目里打开文件后，下次启动会把这个项目上次开着的标签一并恢复；`MARKDOCS_SESSION_DIR=<目录>` 把项目会话目录指到别处（单测用）。
 
 `MARKDOCS_GOTO="12000"` 启动就跳到第 N 块并滚到视口顶，用来验大文档（首屏 + 后台补齐）的跳转定位。
 `MARKDOCS_SCROLL="980"` 启动后直接滚一段（滚轮、拖动滚动条都抢不到前台，要截第二屏、第三屏只能这样取证）。
@@ -149,7 +161,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 
 代码块那两个「只能点」的入口同理：`MARKDOCS_FOLD="4,6"` 启动即折叠这些块、`MARKDOCS_LANG="4=sql,6=rust"` 启动即换语言（`4=-` 表示去掉语言）、`MARKDOCS_LANG_MENU=4` 把语言面板摆出来。
 
-截图（`shot.ps1` 用 `SetProcessDPIAware` + `PrintWindow` 抓窗口，绕开高 DPI 下 `GetWindowRect` 返回虚拟化尺寸的问题）：
+截图（`shot.ps1` 用 `SetProcessDPIAware` + `PrintWindow` 抓窗口，绕开高 DPI 下 `GetWindowRect` 返回虚拟化尺寸的问题；多个 worktree 同时开着 app 时优先挑本脚本所在目录那份可执行文件的进程）：
 
 ```powershell
 & pwsh -NoProfile -File .\shot.ps1            # 只截图，输出 shot-saved.png

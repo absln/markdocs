@@ -2,7 +2,7 @@
 
 use std::io::BufRead;
 use std::sync::atomic::Ordering;
-use crate::persist::INSTANCE_PORT;
+use crate::persist::instance_port;
 use crate::theme::fs;
 
 /// 把路径转给已在运行的实例。成功（对端收下了）返回 true。
@@ -11,7 +11,7 @@ pub(crate) fn forward_to_running_instance(files: &[String]) -> bool {
     if files.is_empty() {
         return false;
     }
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], INSTANCE_PORT));
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], instance_port()));
     let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250))
     else {
         return false;
@@ -26,7 +26,7 @@ pub(crate) fn forward_to_running_instance(files: &[String]) -> bool {
 /// 端口被占说明已经有实例在跑，本函数安静返回——那不是错误。
 pub(crate) fn serve_instance_queue(queue: std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::BufRead;
-    let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", INSTANCE_PORT)) else {
+    let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", instance_port())) else {
         return;
     };
     std::thread::spawn(move || {

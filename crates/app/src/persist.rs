@@ -134,6 +134,16 @@ pub(crate) fn ui_save() {
 /// `windows-sys` 不值得；回环连接在本机是微秒级，足够传一行一个路径。
 pub(crate) const INSTANCE_PORT: u16 = 47_823;
 
+/// 单实例回环端口。默认用 `INSTANCE_PORT`；`MARKDOCS_INSTANCE_PORT` 可以改，
+/// 方便同一个工作副本 / 另一个 worktree 同时跑实例互不转发（调试、截图用）。
+pub(crate) fn instance_port() -> u16 {
+    std::env::var("MARKDOCS_INSTANCE_PORT")
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|p| *p != 0)
+        .unwrap_or(INSTANCE_PORT)
+}
+
 /// 文件关联在注册表里的 ProgID。用独立 ProgID 而不是直接改 `.md` 的
 /// `shell\open\command`，卸载时才能干净地还原（用户原来可能关联给别的编辑器）。
 pub(crate) const PROG_ID: &str = "MarkDocs.md";
@@ -153,7 +163,17 @@ pub(crate) fn session_load() -> (Vec<std::path::PathBuf>, usize) {
     let Some(p) = session_file() else {
         return (Vec::new(), 0);
     };
-    let Ok(text) = std::fs::read_to_string(p) else {
+    session_read(&p)
+}
+
+pub(crate) fn session_save(files: &[std::path::PathBuf], active: usize) {
+    let Some(p) = session_file() else { return };
+    session_write(&p, files, active);
+}
+
+/// 读会话文件（供全局会话与按项目会话共用）
+pub(crate) fn session_read(path: &std::path::Path) -> (Vec<std::path::PathBuf>, usize) {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return (Vec::new(), 0);
     };
     let mut active = 0usize;
@@ -171,14 +191,94 @@ pub(crate) fn session_load() -> (Vec<std::path::PathBuf>, usize) {
     (files, active)
 }
 
-pub(crate) fn session_save(files: &[std::path::PathBuf], active: usize) {
-    let Some(p) = session_file() else { return };
-    if let Some(dir) = p.parent() {
+/// 写会话文件（供全局会话与按项目会话共用）
+pub(crate) fn session_write(path: &std::path::Path, files: &[std::path::PathBuf], active: usize) {
+    if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let mut body = format!("active={active}\n");
     for f in files {
         body.push_str(&format!("{}\n", f.display()));
     }
-    let _ = std::fs::write(p, body);
+    let _ = std::fs::write(path, body);
+}
+
+/// 按项目保存现场：`%APPDATA%\MarkDocs\projects\<哈希>.txt`。
+///
+/// 为什么按项目分开：同时写两本书的人，全局 session 只能记住最近那一本的标签；
+/// 按项目各存一份，下次双击某一章打开，整本书当时开着的标签就能一起回来。
+/// 存应用数据目录而不是笔记目录——笔记目录里只留用户自己的文件。
+pub(crate) fn project_session_file(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    let base = if let Some(p) = std::env::var_os("MARKDOCS_SESSION_DIR") {
+        std::path::PathBuf::from(p)
+    } else {
+        std::env::var_os("APPDATA")
+            .map(std::path::PathBuf::from)?
+            .join("MarkDocs")
+            .join("projects")
+    };
+    Some(base.join(format!("{:016x}.txt", path_hash(root))))
+}
+
+/// 路径哈希（FNV-1a 64）：只用来给会话文件起名，不做安全用途。
+pub(crate) fn path_hash(p: &std::path::Path) -> u64 {
+    let s = {
+        let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let s = abs.to_string_lossy().to_string();
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_lowercase()
+    };
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+pub(crate) fn project_session_load(root: &std::path::Path) -> (Vec<std::path::PathBuf>, usize) {
+    let Some(p) = project_session_file(root) else {
+        return (Vec::new(), 0);
+    };
+    session_read(&p)
+}
+
+pub(crate) fn project_session_save(
+    root: &std::path::Path,
+    files: &[std::path::PathBuf],
+    active: usize,
+) {
+    let Some(p) = project_session_file(root) else {
+        return;
+    };
+    session_write(&p, files, active);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_file_roundtrip_keeps_only_existing_files() {
+        let d = std::env::temp_dir().join(format!("markdocs-sess-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let a = d.join("a.md");
+        let b = d.join("b.md");
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let f = d.join("session.txt");
+        session_write(&f, &[a.clone(), b.clone(), d.join("missing.md")], 1);
+        let (files, active) = session_read(&f);
+        assert_eq!(files, vec![a.clone(), b]);
+        assert_eq!(active, 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn path_hash_is_stable_and_case_insensitive() {
+        let a = std::path::Path::new("D:/Books/Demo");
+        let b = std::path::Path::new("d:/books/demo");
+        assert_eq!(path_hash(a), path_hash(b));
+        assert_ne!(path_hash(a), path_hash(std::path::Path::new("D:/Books/Other")));
+    }
 }

@@ -43,6 +43,8 @@ pub(crate) struct Theme {
     pub(crate) ghost: u32,
     /// 强调色：链接、光标、勾选框、当前选中大纲行
     pub(crate) accent: u32,
+    /// `[[双链]]` 色：和外部 URL 的蓝区分开，表示「点进去是另一个笔记」
+    pub(crate) wiki_link: u32,
     /// 代码块底色
     pub(crate) code_bg: u32,
     /// 代码块头部条（语言标签 + 折叠按钮）
@@ -93,6 +95,7 @@ pub(crate) const LIGHT: Theme = Theme {
     text: 0x2b2b2b,
     ghost: 0xa8adb5,
     accent: 0x1a73e8,
+    wiki_link: 0x7b4fd1,
     code_bg: 0xf2f1ee,
     code_header: 0xe8e6e1,
     inline_code_bg: 0xf0efe9,
@@ -126,6 +129,7 @@ pub(crate) const DARK: Theme = Theme {
     text: 0xd8d8d6,
     ghost: 0x64696f,
     accent: 0x5aa9ff,
+    wiki_link: 0xb18cff,
     code_bg: 0x25272b,
     code_header: 0x1e2023,
     inline_code_bg: 0x2e3135,

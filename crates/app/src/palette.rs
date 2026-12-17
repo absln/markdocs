@@ -93,6 +93,24 @@ impl Palette {
     }
 
     /// 当前选中项对应的文件路径
+    /// 解析 `[[名字]]` 指向哪个文件：`Ok(路径)` 唯一命中，`Err(msg)` 给出人话原因
+    /// （还没索引 / 找不到 / 重名几处）。
+    pub fn wiki_target(&mut self, name: &str) -> Result<PathBuf, String> {
+        let idx = match &self.index {
+            Some(i) => i,
+            None => return Err("还没有建索引（Ctrl+P 扫一次即可）".to_string()),
+        };
+        match idx.resolve_wiki(name) {
+            Ok(i) => idx
+                .files
+                .get(i)
+                .map(|f| f.path.clone())
+                .ok_or_else(|| "索引里没有这条记录".to_string()),
+            Err(0) => Err(format!("项目里找不到「{name}」")),
+            Err(n) => Err(format!("「{name}」有 {n} 个同名文件，无法确定跳哪个")),
+        }
+    }
+
     pub fn cur_path(&self) -> Option<PathBuf> {
         let idx = self.index.as_ref()?;
         let hit = self.hits.get(self.cur)?;
