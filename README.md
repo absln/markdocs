@@ -23,6 +23,7 @@ demo-inline.md        功能演示：段落内与文字同 baseline 的行内图
 demo-links.md        功能演示：行内链接、幽灵方括号、Ctrl+点击
 demo-heading.md      功能演示：标题折行不缩进 vs 正文续行缩进
 demo-footnotes.md    功能演示：脚注上标 + 文末定义区
+demo-code-indent.md  功能演示：四空格缩进代码块
 demo-icon.png         72×24 的小图标，专为演示"和文字同一行"准备
 shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知）
 ```
@@ -58,6 +59,7 @@ cargo run -p markdocs-app -- .\demo-tasks.md  # 任务列表：勾选框、已�
 cargo run -p markdocs-app -- .\demo-table.md  # 表格：表头、网格线、三列对齐
 cargo run -p markdocs-app -- .\demo-links-ref.md  # 引用式链接、裸地址、隐藏的定义行
 cargo run -p markdocs-app -- .\demo-footnotes.md  # 脚注：上标、文末定义区、Ctrl+点击跳转
+cargo run -p markdocs-app -- .\demo-code-indent.md # 四空格缩进代码块
 $env:MARKDOCS_OUTLINE=1; cargo run -p markdocs-app -- .\README.md  # 左侧大纲侧栏
 cargo test -p markdocs-core
 cargo run --release --example bench -p markdocs-core
@@ -157,6 +159,8 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
   序列化时按区间把上标还原成 `[^1]`，所以没编辑过的段落仍然写回原文；改过正文的脚注定义用块里记着的标签重新长成 `[^标签]: 正文`。
   定义行 `[^1]: 说明` 是 `BlockKind::FootnoteDef` 块：正文存在 `text` 里（可编辑），`source` 存原始行（写回时原样吐）。它在界面上**是可见的**——和链接定义行不同，文末不留一块灰色空白更符合阅读习惯；每行开头由一个常驻 ghost 标出灰色上标标签（`¹  `），看起来就是 Typora 文末的脚注区。
   上标和链接共用同一套染色与命中：`Ctrl+点击` 上标 → 光标跳到对应定义块并把块顶滚到视口顶（不开浏览器，走 `jump_to_footnote`）。
+- **缩进代码块**：四空格开头的连续行合成一个 `CodeFence(None)` 块——正文剥掉 4 空格、`source` 留原始行，所以渲染是代码块、写回还是缩进写法，一个字节不变。只在「前一块是空行/文档开头」时成立，且首行长得像列表项（`- `、`1. `、`> `）时不当代码块，否则会把列表的嵌套续行吃掉。
+  顺带修掉一个老 bug：围栏代码块的 `source` 里少了收尾的三个反引号，存一次文件就等于把代码块「打开」，后面的内容会被当成代码——现在解析时就补记上，`fenced_code_block_keeps_its_closing_fence_on_write_back` 盯着。
 
 ## 已知缺口
 

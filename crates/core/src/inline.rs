@@ -488,6 +488,52 @@ fn is_list_like(b: &Block) -> bool {
     )
 }
 
+/// 缩进块的首行看起来像列表/引用（`- x`、`1. x`、`> x`）时不当代码块：
+/// 那更可能是上一级列表里的嵌套项。
+fn looks_like_nested_list(line: &str) -> bool {
+    let t = line.trim_start();
+    if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") || t.starts_with("> ") {
+        return true;
+    }
+    let mut chars = t.chars();
+    let mut digits = 0;
+    while let Some(c) = chars.clone().next() {
+        if c.is_ascii_digit() {
+            chars.next();
+            digits += 1;
+        } else {
+            break;
+        }
+    }
+    digits > 0 && (t[digits..].starts_with(". ") || t[digits..].starts_with(") "))
+}
+
+/// 连续的四空格行合成一个缩进代码块：返回（每行剥掉 4 空格后的正文, 原始行）
+fn consume_indented_code<'a, I: Iterator<Item = &'a str>>(
+    first: &'a str,
+    lines: &mut std::iter::Peekable<I>,
+) -> (String, String) {
+    let mut text = String::new();
+    let mut raw = String::new();
+    let mut cur = Some(first);
+    while let Some(l) = cur {
+        // 缩进里多出来的空格保留（Markdown 里 8 空格 = 代码里 4 空格）
+        text.push_str(l.get(4..).unwrap_or(""));
+        text.push('\n');
+        raw.push_str(l);
+        raw.push('\n');
+        cur = match lines.peek() {
+            Some(next) if next.starts_with("    ") && !next.trim().is_empty() => Some(lines.next().unwrap()),
+            _ => None,
+        };
+    }
+    // 原始行末尾不留换行：块间分隔由 serialize_document 负责
+    while raw.ends_with('\n') {
+        raw.pop();
+    }
+    (text, raw)
+}
+
 /// 文档序列化：块之间用空行分隔（与 Typora/ArcMD 一致）。
 ///
 /// 空块本身就是「一个空行」，所以它两侧不再额外补空行——否则读进来再写出去，
@@ -603,7 +649,10 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
 footnotes: Vec::new(),
                     table: None,
                 };
-                out.push((BlockKind::CodeFence(lang), inline, fence_raw.clone()));
+                // 写回时要带上收尾围栏，否则存一次文件就把代码块「打开」了
+                let mut raw = fence_raw.clone();
+                raw.push_str("```");
+                out.push((BlockKind::CodeFence(lang), inline, raw));
                 fence_buf.clear();
                 fence_raw.clear();
                 in_fence = None;
@@ -630,6 +679,36 @@ footnotes: Vec::new(),
 
         if line.trim().is_empty() {
             out.push((BlockKind::Paragraph, Inline { text: String::new(), runs: vec![], images: vec![] , links: Vec::new(), footnotes: Vec::new(), table: None }, String::new()));
+            continue;
+        }
+
+        // 四空格缩进代码块：只在「前面是空行/文档开头」时算，否则会吃掉列表的嵌套续行
+        let after_blank = out
+            .last()
+            .map(|(_, inl, _)| inl.text.is_empty())
+            .unwrap_or(true);
+        if after_blank && line.starts_with("    ") && !looks_like_nested_list(line) {
+            let (text, raw) = consume_indented_code(line, &mut lines);
+            let len = text.len();
+            out.push((
+                BlockKind::CodeFence(None),
+                Inline {
+                    text,
+                    runs: if len == 0 {
+                        vec![]
+                    } else {
+                        vec![Run {
+                            len,
+                            style: Style::PLAIN,
+                        }]
+                    },
+                    images: vec![],
+                    links: vec![],
+                    footnotes: Vec::new(),
+                    table: None,
+                },
+                raw,
+            ));
             continue;
         }
 
@@ -1371,6 +1450,51 @@ mod table_tests {
             doc.blocks.push(b);
         }
         assert_eq!(serialize_document(&doc), "正文[^a]\n\n[^a]: 说明文字\n");
+    }
+
+    #[test]
+    fn fenced_code_block_keeps_its_closing_fence_on_write_back() {
+        // 曾经写回时丢掉收尾的 ```，存一次文件代码块就把后面全吃了
+        let src = "```rust\nfn a() {}\n```\n\n尾巴\n";
+        let v = parse_document(src);
+        let mut doc = crate::model::Document::default();
+        for (kind, inl, raw) in v {
+            let id = doc.alloc_id();
+            let mut b = crate::model::Block::new(id, kind, inl.text);
+            b.runs = inl.runs;
+            b.source = Some(raw);
+            doc.blocks.push(b);
+        }
+        assert_eq!(serialize_document(&doc), src);
+    }
+
+    #[test]
+    fn indented_code_block_becomes_fence_and_roundtrips() {
+        let src = "举个例子：\n\n    fn main() {\n        println!(\"hi\");\n    }\n\n后面一段\n";
+        let v = parse_document(src);
+        let kinds: Vec<_> = v.iter().map(|(k, _, _)| *k).collect();
+        assert!(kinds.contains(&BlockKind::CodeFence(None)));
+        let code = v
+            .iter()
+            .find(|(k, _, _)| *k == BlockKind::CodeFence(None))
+            .unwrap();
+        assert_eq!(code.1.text, "fn main() {\n    println!(\"hi\");\n}\n");
+        // 一字节不差写回
+        let mut doc = crate::model::Document::default();
+        for (kind, inl, raw) in v {
+            let id = doc.alloc_id();
+            let mut b = crate::model::Block::new(id, kind, inl.text);
+            b.runs = inl.runs;
+            b.source = Some(raw);
+            doc.blocks.push(b);
+        }
+        assert_eq!(serialize_document(&doc), src);
+    }
+
+    #[test]
+    fn nested_list_item_is_not_treated_as_indented_code() {
+        let v = parse_document("- a\n    - b\n");
+        assert!(v.iter().all(|(k, _, _)| !matches!(k, BlockKind::CodeFence(_))));
     }
 
     #[test]
