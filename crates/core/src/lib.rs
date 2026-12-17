@@ -15,11 +15,13 @@ pub mod editor;
 pub mod export;
 pub mod highlight;
 pub mod import;
+pub mod index;
 pub mod inline;
 pub mod layout;
 pub mod math;
 pub mod mermaid;
 pub mod model;
+pub mod project;
 pub mod offsets;
 
 pub use editor::{Caret, Editor};

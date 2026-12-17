@@ -1,0 +1,473 @@
+//! 只读工作区索引：快速打开、按标题筛选、全文命中、`[[wiki]]` 解析。
+//!
+//! 四条硬约束（写进代码而不是文档里）：
+//!
+//! 1. **索引是派生物。** 磁盘 `.md` 是唯一权威源，索引可删可重建，没有 schema 迁移。
+//! 2. **索引只活在内存里。** 不落盘、不写用户笔记目录；下次启动重建。
+//! 3. **不阻塞关键路径。** 打开、输入、保存都不等索引；没建好时降级为文件名扫描。
+//! 4. **不改写源文件。** 这里所有函数都是只读的。
+//!
+//! 中文检索不引分词库：用「单字 + 2-gram」建倒排。中文可以在任意字间断，
+//! 这和排版哲学一致；拉丁词按非字母数字切。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::model::BlockKind;
+
+/// 一条索引项。纯数据，输入是 md 源文，不碰渲染。
+#[derive(Clone, Debug, Default)]
+pub struct FileEntry {
+    pub path: PathBuf,
+    /// 文件修改时间（毫秒）。新鲜度第一道闸。
+    pub mtime: Option<u64>,
+    /// 内容指纹。mtime 撞车（同一秒内改两次）时兜底。
+    pub hash: u64,
+    /// 第一个 H1；没有就用文件名。
+    pub title: String,
+    /// (块序号, 标题文本)。块序号用于「点大纲跳过去」。
+    pub headings: Vec<(usize, String)>,
+    /// 剥掉标记的纯文本，供全文检索与 hover 上下文。
+    pub text: String,
+    /// 扁平 frontmatter 字段（只认 `key: value`，嵌套/数组/多行一律跳过）。
+    pub fields: HashMap<String, String>,
+}
+
+/// 一条命中。`file` 是 `WorkspaceIndex::files` 的下标。
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub file: usize,
+    pub score: u32,
+    /// 命中行前后各 2 行的纯文本，供 hover 预览。
+    pub snippet: String,
+    /// 命中位置所在的行号（0 基）。
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WorkspaceIndex {
+    pub files: Vec<FileEntry>,
+    /// term -> files 下标。term 是单字（CJK）或 2-gram，或小写拉丁词。
+    inverted: HashMap<String, Vec<usize>>,
+}
+
+impl WorkspaceIndex {
+    /// 从一批条目建倒排表。同一批条目两次结果相同（幂等）。
+    pub fn build(entries: Vec<FileEntry>) -> Self {
+        let mut idx = WorkspaceIndex {
+            files: entries,
+            inverted: HashMap::new(),
+        };
+        for i in 0..idx.files.len() {
+            idx.index_text(i);
+        }
+        idx
+    }
+
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    fn index_text(&mut self, i: usize) {
+        let mut terms = Vec::new();
+        {
+            let f = &self.files[i];
+            collect_terms(&f.title, &mut terms);
+            for (_, h) in &f.headings {
+                collect_terms(h, &mut terms);
+            }
+            collect_terms(&f.text, &mut terms);
+            for (k, v) in &f.fields {
+                collect_terms(k, &mut terms);
+                collect_terms(v, &mut terms);
+            }
+        }
+        terms.sort();
+        terms.dedup();
+        for t in terms {
+            self.inverted.entry(t).or_default().push(i);
+        }
+    }
+
+    /// 该路径的条目是否仍然新鲜（mtime 与 hash 都对得上）。
+    pub fn is_fresh(&self, path: &Path, mtime: Option<u64>, hash: u64) -> bool {
+        self.files
+            .iter()
+            .find(|f| f.path == path)
+            .map(|f| f.mtime == mtime && f.hash == hash)
+            .unwrap_or(false)
+    }
+
+    /// 插入或替换一条。替换时先把旧的倒排项清掉，避免指向已被替换的条目。
+    pub fn upsert(&mut self, entry: FileEntry) {
+        if let Some(pos) = self.files.iter().position(|f| f.path == entry.path) {
+            self.files[pos] = entry;
+            self.rebuild_inverted();
+        } else {
+            self.files.push(entry);
+            let i = self.files.len() - 1;
+            self.index_text(i);
+        }
+    }
+
+    pub fn remove(&mut self, path: &Path) {
+        if let Some(pos) = self.files.iter().position(|f| f.path == path) {
+            self.files.remove(pos);
+            self.rebuild_inverted();
+        }
+    }
+
+    fn rebuild_inverted(&mut self) {
+        self.inverted.clear();
+        for i in 0..self.files.len() {
+            self.index_text(i);
+        }
+    }
+
+    /// 查询。排序规则：标题命中 > 文件名 > 正文，同分按路径字典序稳定排序。
+    ///
+    /// 空 query 返回空表（面板自己决定显示 recent），不在这里做「全量列出」。
+    pub fn search(&self, query: &str) -> Vec<Hit> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let ql = q.to_lowercase();
+        let terms = query_terms(&ql);
+        // 候选：任意一个 term 命中的文件
+        let mut cand: Vec<usize> = Vec::new();
+        for t in &terms {
+            if let Some(list) = self.inverted.get(t) {
+                cand.extend_from_slice(list);
+            }
+        }
+        cand.sort();
+        cand.dedup();
+
+        let mut hits: Vec<Hit> = Vec::new();
+        for i in cand {
+            let f = &self.files[i];
+            let mut score = 0u32;
+            if f.title.to_lowercase().contains(&ql) {
+                score += 40;
+            }
+            if file_stem_lower(&f.path).contains(&ql) {
+                score += 20;
+            }
+            if f.headings.iter().any(|(_, h)| h.to_lowercase().contains(&ql)) {
+                score += 15;
+            }
+            let (line, snippet) = snippet_for(&f.text, &ql);
+            if line.is_some() {
+                score += 5;
+            }
+            // 字段命中（tag: 之类只在字段里出现时也能找到）
+            if f.fields.values().any(|v| v.to_lowercase().contains(&ql)) {
+                score += 3;
+            }
+            if score > 0 {
+                hits.push(Hit {
+                    file: i,
+                    score,
+                    snippet: snippet.unwrap_or_default(),
+                    line: line.unwrap_or(0),
+                });
+            }
+        }
+        hits.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| self.files[a.file].path.cmp(&self.files[b.file].path))
+        });
+        hits
+    }
+
+    /// 按名字找同名文件。重名时返回 `Err(候选数)`，不猜。
+    pub fn resolve_wiki(&self, name: &str) -> Result<usize, usize> {
+        let want = name.trim().trim_end_matches(".md");
+        let mut found = Vec::new();
+        for (i, f) in self.files.iter().enumerate() {
+            if file_stem_lower(&f.path) == want.to_lowercase() {
+                found.push(i);
+            }
+        }
+        match found.len() {
+            0 => Err(0),
+            1 => Ok(found[0]),
+            n => Err(n),
+        }
+    }
+}
+
+/// 从源文抽一条索引项。解析复用 `inline::parse_document`，不另写解析器。
+pub fn parse_entry(path: &Path, src: &str) -> FileEntry {
+    let mut headings: Vec<(usize, String)> = Vec::new();
+    let mut text = String::with_capacity(src.len());
+    for (i, (kind, inline, _raw)) in crate::inline::parse_document(src).into_iter().enumerate() {
+        if let BlockKind::Heading(_) = kind {
+            headings.push((i, inline.text.trim().to_string()));
+        }
+        let t = inline.text.trim_end();
+        if !t.is_empty() {
+            text.push_str(t);
+            text.push('\n');
+        }
+    }
+    let title = headings
+        .first()
+        .map(|(_, t)| t.clone())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| file_stem_lower(path));
+    let mtime = std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
+    FileEntry {
+        path: path.to_path_buf(),
+        mtime,
+        hash: fnv1a(src.as_bytes()),
+        title,
+        headings,
+        text,
+        fields: parse_fields(src),
+    }
+}
+
+/// FNV-1a 64 位。够用且零依赖：只用来判断「内容变没变」，不是加密。
+pub fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// 扁平 frontmatter：只认顶部 `---` 之间的 `key: value`。
+fn parse_fields(src: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut lines = src.lines();
+    if lines.next().map(|l| l.trim()) != Some("---") {
+        return out;
+    }
+    for line in lines {
+        let t = line.trim();
+        if t == "---" {
+            break;
+        }
+        if let Some((k, v)) = t.split_once(':') {
+            let k = k.trim().to_ascii_lowercase();
+            let v = v.trim().trim_matches('"').trim_matches('\'');
+            if !k.is_empty() && !v.is_empty() && !k.contains(' ') {
+                out.insert(k, v.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// 抽 `[[名字]]`。返回去重后的名字列表，顺序按出现先后。
+pub fn wiki_links(src: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let bytes: Vec<char> = src.chars().collect();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == '[' && bytes[i + 1] == '[' {
+            if let Some(end) = (i + 2..bytes.len().saturating_sub(1)).find(|&j| {
+                bytes[j] == ']' && bytes[j + 1] == ']'
+            }) {
+                let name: String = bytes[i + 2..end].iter().collect();
+                let name = name.split('|').next().unwrap_or("").trim().to_string();
+                if !name.is_empty() && !out.contains(&name) {
+                    out.push(name);
+                }
+                i = end + 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn file_stem_lower(path: &Path) -> String {
+    path.file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+/// 取命中行前后各 2 行。找不到就返回 `(None, None)`。
+fn snippet_for(text: &str, ql: &str) -> (Option<usize>, Option<String>) {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(hit) = lines.iter().position(|l| l.to_lowercase().contains(ql)) else {
+        return (None, None);
+    };
+    let from = hit.saturating_sub(2);
+    let to = (hit + 3).min(lines.len());
+    let mut s = String::new();
+    for (i, l) in lines[from..to].iter().enumerate() {
+        if i > 0 {
+            s.push('\n');
+        }
+        s.push_str(l);
+    }
+    (Some(hit), Some(s))
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+}
+
+/// 查询串 → 检索 term。中文单字 + 2-gram，拉丁词小写。
+fn query_terms(q: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    collect_terms(q, &mut out);
+    if out.is_empty() {
+        out.push(q.to_string());
+    }
+    out
+}
+
+fn collect_terms(s: &str, out: &mut Vec<String>) {
+    let mut word = String::new();
+    let mut prev_cjk: Option<char> = None;
+    for c in s.chars() {
+        if is_cjk(c) {
+            if !word.is_empty() {
+                out.push(word.to_lowercase());
+                word.clear();
+            }
+            out.push(c.to_string());
+            if let Some(p) = prev_cjk {
+                out.push(format!("{p}{c}"));
+            }
+            prev_cjk = Some(c);
+        } else if c.is_alphanumeric() || c == '_' || c == '-' {
+            prev_cjk = None;
+            word.push(c);
+        } else if !word.is_empty() {
+            out.push(word.to_lowercase());
+            word.clear();
+            prev_cjk = None;
+        }
+    }
+    if !word.is_empty() {
+        out.push(word.to_lowercase());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, src: &str) -> FileEntry {
+        parse_entry(Path::new(&format!("D:/book/{name}")), src)
+    }
+
+    #[test]
+    fn parse_entry_takes_h1_and_headings() {
+        let e = entry(
+            "01.md",
+            "# 长夜\n\n## 第一节\n\n正文里提到排版缓存。\n",
+        );
+        assert_eq!(e.title, "长夜");
+        assert_eq!(e.headings.len(), 2);
+        assert!(e.text.contains("正文里提到排版缓存"));
+        assert!(!e.text.contains('#'), "剥掉标记后不该留 #");
+    }
+
+    #[test]
+    fn parse_entry_falls_back_to_filename() {
+        let e = entry("序章.md", "没有标题的正文。\n");
+        assert_eq!(e.title, "序章");
+    }
+
+    #[test]
+    fn search_ranks_title_above_body() {
+        let a = entry("a.md", "# 排版缓存\n\n正文\n");
+        let b = entry("b.md", "# 别的\n\n这里提到排版缓存\n");
+        let idx = WorkspaceIndex::build(vec![a, b]);
+        let hits = idx.search("排版缓存");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].file, 0, "标题命中该排在正文命中之前");
+    }
+
+    #[test]
+    fn search_chinese_2gram_and_prefix() {
+        let a = entry("a.md", "# 长夜\n\n风声盖过了雨声。\n");
+        let idx = WorkspaceIndex::build(vec![a]);
+        assert_eq!(idx.search("风声").len(), 1);
+        assert_eq!(idx.search("长夜").len(), 1);
+        assert_eq!(idx.search("雨").len(), 1);
+        assert_eq!(idx.search("不存在的词").len(), 0);
+    }
+
+    #[test]
+    fn empty_query_returns_nothing() {
+        let idx = WorkspaceIndex::build(vec![entry("a.md", "# a")]);
+        assert!(idx.search("  ").is_empty());
+    }
+
+    #[test]
+    fn build_is_idempotent() {
+        let mk = || {
+            vec![
+                entry("a.md", "# 甲\n\n正文一\n"),
+                entry("b.md", "# 乙\n\n正文二\n"),
+            ]
+        };
+        let i1 = WorkspaceIndex::build(mk());
+        let i2 = WorkspaceIndex::build(mk());
+        let q = "正文";
+        let s1: Vec<usize> = i1.search(q).iter().map(|h| h.file).collect();
+        let s2: Vec<usize> = i2.search(q).iter().map(|h| h.file).collect();
+        assert_eq!(s1, s2);
+    }
+
+    #[test]
+    fn snippet_keeps_context_within_bounds() {
+        let e = entry("a.md", "第一行\n第二行\n第三行关键词\n第四行\n第五行\n");
+        let idx = WorkspaceIndex::build(vec![e]);
+        let hits = idx.search("关键词");
+        assert_eq!(hits.len(), 1);
+        let s = &hits[0].snippet;
+        assert!(s.contains("关键词"));
+        assert!(s.lines().count() <= 5);
+        assert_eq!(hits[0].line, 2);
+    }
+
+    #[test]
+    fn is_fresh_checks_mtime_and_hash() {
+        let e = entry("a.md", "# a\n");
+        let path = e.path.clone();
+        let idx = WorkspaceIndex::build(vec![e.clone()]);
+        assert!(idx.is_fresh(&path, e.mtime, e.hash));
+        assert!(!idx.is_fresh(&path, e.mtime, e.hash ^ 1));
+    }
+
+    #[test]
+    fn wiki_links_dedups_and_resolves() {
+        let links = wiki_links("见 [[01-序章]] 与 [[02-风起|第二章]]，再说 [[01-序章]]。");
+        assert_eq!(links, vec!["01-序章", "02-风起"]);
+        let idx = WorkspaceIndex::build(vec![
+            entry("01-序章.md", "# a"),
+            entry("02-风起.md", "# b"),
+            entry("别的/02-风起.md", "# c"),
+        ]);
+        assert_eq!(idx.resolve_wiki("01-序章").unwrap(), 0);
+        // 重名 → Err(2)，不是猜一个
+        assert_eq!(idx.resolve_wiki("02-风起").unwrap_err(), 2);
+        assert_eq!(idx.resolve_wiki("没有这个").unwrap_err(), 0);
+    }
+
+    #[test]
+    fn fnv_is_stable() {
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_ne!(fnv1a(b"a"), fnv1a(b"b"));
+    }
+}
