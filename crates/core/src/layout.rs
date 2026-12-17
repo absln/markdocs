@@ -226,15 +226,23 @@ pub struct TableLayout {
     pub col_w: Vec<f32>,
     /// 单元格内边距
     pub pad: f32,
-    /// 单行高度
+    /// 单行高度（单元格只有一行文字时就是这个高度）
     pub row_h: f32,
+    /// 每行高度（行内可能有多行文字，所以一行一值）
+    pub row_hs: Vec<f32>,
+    /// 每行顶（相对块顶），`row_y[i]` 到 `row_y[i] + row_hs[i]` 是第 i 行的范围
+    pub row_y: Vec<f32>,
+    /// 单元格内一行的行高
+    pub cell_lh: f32,
+    /// 文字上下留白（单行行高比文字高出来的部分，上下各一半）
+    pub vpad: f32,
     /// 总行数（含表头）
     pub rows: usize,
     /// 表格总宽（= 各列宽之和）
     pub width: f32,
-    /// 绘制用的单元格文本（放不下时已截断并补 `…`）。
-    /// 只在渲染里用，模型里存的仍是完整文本。
-    pub display: Vec<Vec<String>>,
+    /// 每格的排版（文字已剥掉行内标记、超宽已折行）。
+    /// 只在渲染里用，模型里存的仍是完整 TSV。
+    pub cells: Vec<Vec<CellLayout>>,
 }
 
 impl TableLayout {
@@ -248,6 +256,27 @@ impl TableLayout {
                 crate::model::Align::Center => ((w - text_w) * 0.5).max(0.0),
                 crate::model::Align::Right => (w - text_w).max(0.0),
             }
+    }
+
+    /// 块内 y（相对块顶）→ 行号
+    pub fn row_of_y(&self, y: f32) -> usize {
+        if self.row_y.is_empty() {
+            return 0;
+        }
+        let mut row = 0usize;
+        for (i, top) in self.row_y.iter().enumerate() {
+            if y >= *top {
+                row = i;
+            } else {
+                break;
+            }
+        }
+        row.min(self.rows.saturating_sub(1))
+    }
+
+    /// 块内 y → 行顶（光标那一格要从行顶加上行内偏移）
+    pub fn row_top(&self, row: usize) -> f32 {
+        self.row_y.get(row).copied().unwrap_or(0.0)
     }
 
     /// TSV 里的字节偏移 → (行, 列, 单元格内偏移)。
@@ -297,14 +326,16 @@ impl TableLayout {
         (tsv.len(), "")
     }
 
-    /// 命中测试：给定块内 x 与行号，返回 TSV 里的字节偏移。
+    /// 命中测试：给定块内 x、行号、行内 y（相对行顶），返回 TSV 里的字节偏移。
     ///
     /// 表格里所有文本都左对齐参与命中（对齐只影响绘制），否则点在居中/右对齐的
-    /// 单元格里会在视觉位置左右跳。
+    /// 单元格里会在视觉位置左右跳。返回的是**源字节**（TSV 里那段带 `**` 的原文），
+    /// 因为光标、选区、撤销都在源坐标上工作。
     pub fn byte_at(
         &self,
         tsv: &str,
         row: usize,
+        y_in_row: f32,
         x: f32,
         metrics: &crate::layout::Metrics,
     ) -> usize {
@@ -317,37 +348,104 @@ impl TableLayout {
                 break;
             }
         }
-        let (cell_start, cell) = Self::cell_text(tsv, row, col);
+        let (cell_start, cell_src) = Self::cell_text(tsv, row, col);
+        let Some(cell) = self.cell(row, col) else {
+            // 没有排版结果（理论上不会有）：退回行尾
+            return cell_start + cell_src.len();
+        };
+        // 行内 y → 第几行文字
+        let li = if cell.lines.is_empty() {
+            0
+        } else {
+            (((y_in_row - self.vpad) / self.cell_lh.max(1.0)) as usize)
+                .min(cell.lines.len().saturating_sub(1))
+        };
         let inner = (x - self.col_x.get(col).copied().unwrap_or(0.0) - self.pad).max(0.0);
+        let line = match cell.lines.get(li) {
+            Some(l) => l,
+            None => return cell_start,
+        };
         let mut acc = 0.0f32;
-        let mut byte = 0usize;
-        for ch in cell.chars() {
-            let w = metrics.char_width(ch, Style::PLAIN, 1.0);
-            if acc + w * 0.5 > inner {
-                break;
+        let mut plain = line.start;
+        for span in &line.spans {
+            for ch in span.text.chars() {
+                let w = metrics.char_width(ch, span.style, 1.0);
+                if acc + w * 0.5 > inner {
+                    let src = cell.src_of.get(plain).copied().unwrap_or(plain);
+                    return cell_start + src;
+                }
+                acc += w;
+                plain += ch.len_utf8();
             }
-            acc += w;
-            byte += ch.len_utf8();
         }
-        cell_start + byte
+        let src = cell.src_of.get(plain).copied().unwrap_or(plain);
+        cell_start + src
     }
 
+    /// 取某一格的排版
+    pub fn cell(&self, row: usize, col: usize) -> Option<&CellLayout> {
+        self.cells.get(row).and_then(|r| r.get(col))
+    }
+
+    /// 光标在单元格里的位置：(相对块顶的 y, 相对版心左沿的 x)。
+    ///
+    /// `src_off` 是单元格内的**源**字节偏移（含 `**`），内部先折算成纯文本偏移，
+    /// 因为排版看到的是剥掉标记之后的字。
+    pub fn caret_in_cell(
+        &self,
+        row: usize,
+        col: usize,
+        src_off: usize,
+        metrics: &crate::layout::Metrics,
+        align: crate::model::Align,
+    ) -> (f32, f32) {
+        let (mut dy, mut w) = (self.vpad, 0.0);
+        if let Some(cell) = self.cell(row, col) {
+            let plain = cell.plain_of(src_off);
+            let (li, lx) = caret_in_lines(cell, plain, metrics);
+            dy = self.vpad + li as f32 * self.cell_lh;
+            w = lx;
+        }
+        let x = self.text_x(col, align, w) + w;
+        (self.row_top(row) + dy, x)
+    }
+
+    /// 单元格内第 `plain_off` 个纯文本字节落在哪一行、这一行里 x 是多少
     /// 光标在单元格内的 x（相对版心左沿）。
+    #[allow(dead_code)]
     pub fn caret_x(&self, tsv: &str, byte: usize, metrics: &crate::layout::Metrics) -> f32 {
         let (row, col, off) = Self::cell_at(tsv, byte);
-        let (_, cell) = Self::cell_text(tsv, row, col);
-        let off = off.min(cell.len());
-        // 光标字节可能落在多字节字符中间（外部传进来的偏移），退到字符边界再量
-        let mut off = off;
-        while off > 0 && !cell.is_char_boundary(off) {
-            off -= 1;
-        }
-        let w: f32 = cell[..off]
-            .chars()
-            .map(|c| metrics.char_width(c, Style::PLAIN, 1.0))
-            .sum();
-        self.col_x.get(col).copied().unwrap_or(0.0) + self.pad + w
+        let (_, x) = self.caret_in_cell(row, col, off, metrics, crate::model::Align::Left);
+        x
     }
+}
+
+/// 单元格里某个纯文本字节的落点：(第几行, 这一行里的 x)
+fn caret_in_lines(cell: &CellLayout, plain_off: usize, metrics: &Metrics) -> (usize, f32) {
+    for (i, line) in cell.lines.iter().enumerate() {
+        let mut acc = 0.0f32;
+        let mut at = line.start;
+        for span in &line.spans {
+            for ch in span.text.chars() {
+                if at + ch.len_utf8() > plain_off {
+                    return (i, acc);
+                }
+                acc += metrics.char_width(ch, span.style, 1.0);
+                at += ch.len_utf8();
+            }
+        }
+        // 折行点那个位置只有一个光标：画在下一行行首（和按方向键过来的观感一致）
+        if cell
+            .lines
+            .get(i + 1)
+            .map(|n| plain_off < n.start)
+            .unwrap_or(true)
+        {
+            return (i, acc);
+        }
+    }
+    let last = cell.lines.len().saturating_sub(1);
+    (last, cell.lines.get(last).map(|l| l.w).unwrap_or(0.0))
 }
 
 impl ParaLayout {
@@ -436,41 +534,122 @@ impl ParaLayout {
     }
 }
 
-/// 排版一个段落。`ghost` 为光标在该块时额外插入的标记（只影响宽度与绘制）。
+/// 表格单元格里的一段：文字 + 它的行内样式（`**粗**` 的标记已经剥掉）
+#[derive(Clone, Debug)]
+pub struct CellSpan {
+    pub text: String,
+    pub style: Style,
+}
+
+/// 单元格里的一行（折行之后的）
+#[derive(Clone, Debug, Default)]
+pub struct CellLine {
+    pub spans: Vec<CellSpan>,
+    /// 这一行的文字宽度（不含内边距），对齐时用
+    pub w: f32,
+    /// 这一行第一个字符在单元格纯文本里的字节偏移（折行点落光标要用）
+    pub start: usize,
+}
+
+/// 一个单元格的排版结果
+#[derive(Clone, Debug, Default)]
+pub struct CellLayout {
+    pub lines: Vec<CellLine>,
+    /// 文字块总高 = 行数 × 行高
+    pub h: f32,
+    /// 纯文本字节 → 源字节（TSV 里那段带 `**` 的原文）。
+    /// 长度 = 纯文本字节数 + 1；光标、命中都要靠它从「看到的字」回到「模型里的字节」。
+    pub src_of: Vec<usize>,
+}
+
+impl CellLayout {
+    /// 源字节 → 纯文本字节。标记字符（`**`、`~~`、`](url)`）落在两个纯字符之间时，
+    /// 归到它前面那个纯字符之后——光标停在标记内部和停在标记末尾，视觉位置本来就该一样。
+    pub fn plain_of(&self, src_off: usize) -> usize {
+        let plain_len = self.src_of.len().saturating_sub(1);
+        // 有多少个纯文本字节的源位置在光标之前，光标就在纯文本的哪个位置。
+        // 例：`**a**b` 的 src_of = [2, 5, 6]，源偏移 3（`a` 之后）→ 1
+        self.src_of.partition_point(|&s| s < src_off).min(plain_len)
+    }
+}
+
 /// 表格排版：两遍走法——先把每列量到最宽，再定列宽和列左沿。
 ///
-/// 列宽超出版心时按比例压缩（每列保底 64px），文字溢出由绘图层截断，
-/// 不做单元格内折行：折行会让「行高」变成一列一值，二维布局的复杂度立刻翻倍，
-/// 第一版先保证「表格不变形、不串列」。
+/// 单元格内的行内标记（`**粗**`、`` `码` ``、`~~删~~`）在这里就剥掉，
+/// 留下一段段「文字 + 样式」，绘图层只管 shape。放不下时**折行**而不是截断：
+/// 行高因此变成「一行一值」（`row_hs`），横线、光标、命中都按 `row_y` 走。
 fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
     let pad = 8.0f32;
     let rows = crate::model::tsv_rows(&block.text);
     let cols = crate::model::tsv_cols(&rows).max(1);
     let nrows = rows.len().max(1);
+    // 单行行高：表格比正文松一点；多行单元格就是它的整数倍
     let row_h = lh * 1.55;
-    let measure = |s: &str| -> f32 {
-        s.chars()
-            .map(|c| metrics.char_width(c, Style::PLAIN, 1.0))
+    // 单元格内每多一行要加多少高（用正文行高，表格本身已经更松了）
+    let cell_lh = lh;
+    let vpad = (row_h - cell_lh) / 2.0;
+    // 已经剥掉标记的单元格（文字 + 样式段）+ 源偏移映射，量宽度和后面折行都用它
+    let parsed: Vec<Vec<(String, Vec<CellSpan>, Vec<usize>)>> = (0..nrows)
+        .map(|r| {
+            (0..cols)
+                .map(|c| parse_cell(cell_at_rows(&rows, r, c)))
+                .collect()
+        })
+        .collect();
+    let cell_width = |spans: &[CellSpan]| -> f32 {
+        spans
+            .iter()
+            .flat_map(|s| s.text.chars())
+            .map(|c| c)
+            .zip(
+                spans
+                    .iter()
+                    .flat_map(|s| s.text.chars().map(move |_| s.style)),
+            )
+            .map(|(c, st)| metrics.char_width(c, st, 1.0))
             .sum()
     };
     let mut widths = vec![0.0f32; cols];
     for (c, w) in widths.iter_mut().enumerate() {
         let mut max = 0.0f32;
         for r in 0..nrows {
-            let text = rows
-                .get(r)
-                .and_then(|row| row.get(c))
-                .map(|s| s.as_str())
-                .unwrap_or("");
-            max = max.max(measure(text));
+            if let Some((_, spans, _)) = parsed.get(r).and_then(|row| row.get(c)) {
+                max = max.max(cell_width(spans));
+            }
         }
         *w = max + 2.0 * pad;
     }
     let total: f32 = widths.iter().sum();
     if total > metrics.max_width && total > 0.0 {
-        let k = metrics.max_width / total;
-        for w in &mut widths {
-            *w = (*w * k).max(64.0);
+        // 超宽时不要等比压：等比会把 3 个字的窄列也压到折行，而宽列还留着大把空白。
+        // 改成「水位法」——反复把当前最宽的列压到次宽列的水平，直到总量达标。
+        // 这样窄列保持能一行放下，宽列被均匀收紧。
+        let floors: Vec<f32> = widths.iter().map(|w| w.min(120.0).max(48.0)).collect();
+        let mut excess = total - metrics.max_width;
+        let mut guard = 0;
+        while excess > 0.5 && guard < 64 {
+            guard += 1;
+            // 最宽且还能压的列
+            let c1 = (0..cols)
+                .filter(|&c| widths[c] > floors[c] + 0.5)
+                .max_by(|&a, &b| widths[a].total_cmp(&widths[b]));
+            let Some(c1) = c1 else { break };
+            // 其余列里最宽的那个（压到它的水平），但不低于自己的下限
+            let w2 = (0..cols)
+                .filter(|&c| c != c1)
+                .map(|c| widths[c])
+                .fold(floors[c1], f32::max);
+            let target = w2.max(floors[c1]);
+            let take = (widths[c1] - target).max(0.5).min(excess);
+            widths[c1] -= take;
+            excess -= take;
+        }
+        // 全都压到下限还不够：这时候才允许等比再缩，剩下的少量超出就让它超出去
+        if excess > 0.5 {
+            let k2 = (metrics.max_width / widths.iter().sum::<f32>()).max(0.6);
+            for w in &mut widths {
+                *w = (*w * k2).max(48.0);
+            }
         }
     }
     let mut col_x = Vec::with_capacity(cols);
@@ -479,41 +658,40 @@ fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
         col_x.push(acc);
         acc += *w;
     }
-    // 列宽定下来之后，把放不下的单元格截断（渲染用，模型不动）
-    let mut display: Vec<Vec<String>> = Vec::with_capacity(nrows);
+    // 列宽定了之后逐格折行
+    let mut cells: Vec<Vec<CellLayout>> = Vec::with_capacity(nrows);
     for r in 0..nrows {
         let mut line = Vec::with_capacity(cols);
         for (c, w) in widths.iter().enumerate() {
-            let text = rows
+            let avail = (*w - 2.0 * pad).max(16.0);
+            let (_, spans, src_of) = parsed
                 .get(r)
                 .and_then(|row| row.get(c))
-                .map(|s| s.as_str())
-                .unwrap_or("");
-            // 容差：列宽本来就是按这段文字量出来的，浮点误差不该触发截断
-            let limit = *w - 2.0 * pad + 0.75;
-            if measure(text) <= limit {
-                line.push(text.to_string());
-                continue;
-            }
-            let ell = measure("…");
-            let mut out = String::new();
-            let mut acc = 0.0f32;
-            for ch in text.chars() {
-                let cw = measure(&ch.to_string());
-                if acc + cw + ell > limit {
-                    break;
-                }
-                acc += cw;
-                out.push(ch);
-            }
-            out.push('…');
-            line.push(out);
+                .cloned()
+                .unwrap_or_default();
+            let lines = wrap_cell(&spans, avail, metrics);
+            let h = (lines.len().max(1) as f32) * cell_lh;
+            line.push(CellLayout { lines, h, src_of });
         }
-        display.push(line);
+        cells.push(line);
+    }
+    // 行高：这一行最高的那个格子（单行时就是 row_h）
+    let mut row_hs = Vec::with_capacity(nrows);
+    let mut row_y = Vec::with_capacity(nrows);
+    let mut y = 0.0f32;
+    for r in 0..nrows {
+        let max_h = cells
+            .get(r)
+            .map(|row| row.iter().map(|c| c.h).fold(0.0f32, f32::max))
+            .unwrap_or(0.0);
+        let h = (max_h + 2.0 * vpad).max(row_h);
+        row_y.push(y);
+        row_hs.push(h);
+        y += h;
     }
     ParaLayout {
         lines: Vec::new(),
-        height: nrows as f32 * row_h + metrics.block_gap,
+        height: y + metrics.block_gap,
         width: acc,
         ghost_width: 0.0,
         table: Some(TableLayout {
@@ -521,14 +699,140 @@ fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
             col_w: widths,
             pad,
             row_h,
+            row_hs,
+            row_y,
+            cell_lh,
+            vpad,
             rows: nrows,
             width: acc,
-            display,
+            cells,
         }),
         header: 0.0,
         math: None,
         diagram: None,
     }
+}
+
+/// 取 TSV 里第 r 行第 c 列的原文（表格排版与绘制共用，避免两处各写一遍切分）
+fn cell_at_rows<'a>(rows: &'a [Vec<String>], r: usize, c: usize) -> &'a str {
+    rows.get(r)
+        .and_then(|row| row.get(c))
+        .map(|s| s.as_str())
+        .unwrap_or("")
+}
+
+/// 单元格原文 → (去掉标记后的纯文本, 样式段, 纯文本字节 → 源字节映射)
+fn parse_cell(src: &str) -> (String, Vec<CellSpan>, Vec<usize>) {
+    if src.is_empty() {
+        return (String::new(), Vec::new(), vec![0]);
+    }
+    let inl = crate::inline::parse(src);
+    let plain = inl.text.clone();
+    let mut spans: Vec<CellSpan> = Vec::new();
+    let mut at = 0usize;
+    for run in &inl.runs {
+        let end = (at + run.len).min(plain.len());
+        if end <= at || !plain.is_char_boundary(at) || !plain.is_char_boundary(end) {
+            at = end;
+            continue;
+        }
+        let text = plain[at..end].to_string();
+        match spans.last_mut() {
+            Some(last) if last.style == run.style => last.text.push_str(&text),
+            _ => spans.push(CellSpan {
+                text,
+                style: run.style,
+            }),
+        }
+        at = end;
+    }
+    if spans.is_empty() {
+        spans.push(CellSpan {
+            text: plain.clone(),
+            style: Style::PLAIN,
+        });
+    }
+    let src_of = plain_to_src_map(src, &plain);
+    (plain, spans, src_of)
+}
+
+/// 纯文本字节位置 → 源字节位置。
+///
+/// 只做一件事：沿着两个串走，源串里对不上的字符（`**`、``` ` ```、`](url)`）跳过。
+/// 比在 `inline::parse` 里记映射省事得多——解析器一行都不用改。
+fn plain_to_src_map(src: &str, plain: &str) -> Vec<usize> {
+    let mut map = Vec::with_capacity(plain.len() + 1);
+    let mut si = 0usize;
+    let mut pi = 0usize;
+    while pi < plain.len() {
+        let pc = match plain[pi..].chars().next() {
+            Some(c) => c,
+            None => break,
+        };
+        // 从 si 起找这个字符
+        let mut found: Option<usize> = None;
+        for (off, sc) in src[si..].char_indices() {
+            if sc == pc {
+                found = Some(si + off);
+                break;
+            }
+        }
+        match found {
+            Some(j) => {
+                for k in 0..pc.len_utf8() {
+                    map.push(j + k);
+                }
+                si = j + pc.len_utf8();
+                pi += pc.len_utf8();
+            }
+            None => {
+                // 对不上（转义、异常标记）：剩下的整段按恒等处理，至少不 panic
+                while map.len() < plain.len() {
+                    map.push(si.min(src.len()));
+                }
+                break;
+            }
+        }
+    }
+    while map.len() <= plain.len() {
+        map.push(if pi >= plain.len() { src.len() } else { si });
+    }
+    map
+}
+
+/// 把一段段带样式的文字折进 `avail` 宽度
+fn wrap_cell(spans: &[CellSpan], avail: f32, metrics: &Metrics) -> Vec<CellLine> {
+    let mut lines: Vec<CellLine> = Vec::new();
+    let mut cur = CellLine::default();
+    let mut cur_w = 0.0f32;
+    // 已经排进 `cur` 的纯文本字节数：下一行从这开始
+    let mut plain_at = 0usize;
+    for span in spans {
+        for ch in span.text.chars() {
+            let w = metrics.char_width(ch, span.style, 1.0);
+            // 行首再宽也放（否则宽字符会死循环），非行首超了才换行
+            if cur_w + w > avail && cur_w > 0.0 {
+                cur.w = cur_w;
+                lines.push(std::mem::take(&mut cur));
+                cur.start = plain_at;
+                cur_w = 0.0;
+            }
+            match cur.spans.last_mut() {
+                Some(last) if last.style == span.style => last.text.push(ch),
+                _ => cur.spans.push(CellSpan {
+                    text: ch.to_string(),
+                    style: span.style,
+                }),
+            }
+            cur_w += w;
+            plain_at += ch.len_utf8();
+        }
+    }
+    if cur_w > 0.0 || lines.is_empty() {
+        cur.w = cur_w;
+        lines.push(cur);
+    }
+    lines
 }
 
 pub fn layout_block(
@@ -1407,6 +1711,100 @@ mod tests {
         while cache.warm(&blocks, u64::MAX) {}
         let back: f64 = (0..blocks.len()).map(|i| cache.height_of(i)).sum();
         assert!((back - before).abs() < 0.5, "before={before} back={back}");
+    }
+
+    #[test]
+    fn cell_markdown_becomes_styled_spans() {
+        // 单元格里的 `**粗**` / `` `码` `` 要剥成样式段，不能留着星号给用户看
+        let m = Metrics {
+            max_width: 800.0,
+            ..Metrics::default()
+        };
+        let block = Block::new(1, BlockKind::Table, "项目\t说明\n**粗体**\t`码`");
+        let l = layout_block(&block, &m, &[]);
+        let t = l.table.expect("表格要有排版结果");
+        let c0 = t.cell(1, 0).expect("第一格");
+        assert_eq!(c0.lines.len(), 1);
+        assert_eq!(c0.lines[0].spans.len(), 1, "同一样式的字要合成一段");
+        assert!(c0.lines[0].spans[0].style.bold);
+        assert_eq!(c0.lines[0].spans[0].text, "粗体");
+        let c1 = t.cell(1, 1).expect("第二格");
+        assert!(c1.lines[0].spans[0].style.code);
+        assert_eq!(c1.lines[0].spans[0].text, "码");
+        // 表头是纯文本，仍然是单段
+        assert_eq!(t.cell(0, 0).unwrap().lines[0].spans[0].text, "项目");
+    }
+
+    #[test]
+    fn long_cell_wraps_and_grows_its_row() {
+        // 超宽不再截断加 `…`：折行 + 撑高这一行
+        let m = Metrics {
+            max_width: 220.0,
+            ..Metrics::default()
+        };
+        let block = Block::new(
+            1,
+            BlockKind::Table,
+            "标题\n这一格的文字故意写得很长，超过列宽之后应当折成好几行，而不是被截断成省略号",
+        );
+        let l = layout_block(&block, &m, &[]);
+        let t = l.table.expect("表格要有排版结果");
+        let c = t.cell(1, 0).expect("第一格");
+        assert!(c.lines.len() >= 2, "长格应该折行，实际 {} 行", c.lines.len());
+        assert!(
+            t.row_hs[1] > t.row_h,
+            "折行后行高要撑开：row_hs={:?} row_h={}",
+            t.row_hs,
+            t.row_h
+        );
+        // 行顶要接着上一行，不能叠在一起
+        assert!((t.row_y[1] - t.row_hs[0]).abs() < 0.01);
+        // 总高 = 各行高之和 + 块间距
+        let sum: f32 = t.row_hs.iter().sum();
+        assert!((l.height - (sum + m.block_gap)).abs() < 0.01);
+    }
+
+    #[test]
+    fn caret_and_hit_follow_the_wrapped_line_inside_a_cell() {
+        let m = Metrics {
+            max_width: 220.0,
+            ..Metrics::default()
+        };
+        let tsv = "标题\n这一格的文字故意写得很长，超过列宽之后应当折成好几行";
+        let block = Block::new(1, BlockKind::Table, tsv);
+        let l = layout_block(&block, &m, &[]);
+        let t = l.table.expect("表格要有排版结果");
+        let c = t.cell(1, 0).expect("第一格").clone();
+        assert!(c.lines.len() >= 2);
+        // 第二行第一个字：光标应当落在「行顶 + 留白 + 一行行高」
+        let plain2 = c.lines[1].start;
+        let src2 = c.src_of[plain2];
+        let (dy, _) = t.caret_in_cell(1, 0, src2, &m, crate::model::Align::Left);
+        let want = t.row_y[1] + t.vpad + t.cell_lh;
+        assert!((dy - want).abs() < 0.01, "dy={dy} want={want}");
+        // 命中同一位置应当回到同一个字节（±1 个字）。注意 `src_of` 是相对单元格的，
+        // `byte_at` 返回的是整段 TSV 的绝对偏移，要加上单元格起点再比
+        let (cell_start, _) = TableLayout::cell_text(tsv, 1, 0);
+        let byte = t.byte_at(tsv, 1, dy - t.row_y[1] + 1.0, 0.0, &m);
+        let want_byte = cell_start + src2;
+        assert!(
+            byte >= want_byte && byte <= want_byte + 4,
+            "byte={byte} want={want_byte}"
+        );
+    }
+
+    #[test]
+    fn caret_inside_markers_snaps_to_the_neighbouring_char() {
+        // `**a**b`：源坐标 0/2 都该落在纯文本 0 上，3 落在 1 上
+        let m = Metrics::default();
+        let block = Block::new(1, BlockKind::Table, "**a**b");
+        let l = layout_block(&block, &m, &[]);
+        let t = l.table.expect("表格要有排版结果");
+        let c = t.cell(0, 0).expect("第一格");
+        assert_eq!(c.plain_of(0), 0);
+        assert_eq!(c.plain_of(2), 0);
+        assert_eq!(c.plain_of(3), 1);
+        assert_eq!(c.plain_of(6), 2);
     }
 
     #[test]

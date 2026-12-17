@@ -1285,11 +1285,12 @@ impl MarkDocs {
         let rel_y = doc_y.as_f32() - block_top;
         // 表格是二维的：先按 y 定行，再按 x 定列，最后单元格内按字宽定字节
         if let Some(t) = &layout.table {
-            let row = ((rel_y / t.row_h) as usize).min(t.rows.saturating_sub(1));
+            let row = t.row_of_y(rel_y);
+            let y_in_row = rel_y - t.row_top(row);
             let inner = (x - bounds.left() - plan_content_left(bounds, self.outline)).as_f32();
             return Some((
                 idx,
-                t.byte_at(&block.text, row, inner, self.editor.layout.metrics()),
+                t.byte_at(&block.text, row, y_in_row, inner, self.editor.layout.metrics()),
             ));
         }
         // 行高不再统一（图片行按图片高），所以按累计高度找行，而不是除法
@@ -1915,21 +1916,28 @@ impl Element for DocElement {
                 ));
             }
 
-            // 表格：二维网格自己画（表头底色 + 网格线 + 每格文本），不参与文本行
+            // 表格：二维网格自己画（表头底色 + 网格线 + 每格文本），不参与文本行。
+            // 单元格里可能有多行（折行）+ 多个样式段（`**粗**`、`` `码` ``），
+            // 所以逐行 shape，一行一条 ShapedLine、多个 TextRun。
             if let Some(t) = &br.table {
                 let table_w = t.geo.width;
-                let row_h = t.geo.row_h;
+                let table_h: f32 = t.geo.row_hs.iter().sum();
                 // 表头底色
                 bgs.push(fill(
                     Bounds::new(
                         point(content_x, bounds.top() + px(br.top)),
-                        size(px(table_w), px(row_h)),
+                        size(px(table_w), px(t.geo.row_hs.first().copied().unwrap_or(t.geo.row_h))),
                     ),
                     rgb(th().table_header_bg),
                 ));
                 // 横线：每行顶部一条，最后补一条底线
                 for r in 0..=t.geo.rows {
-                    let y = bounds.top() + px(br.top + r as f32 * row_h);
+                    let y_off = if r == t.geo.rows {
+                        table_h
+                    } else {
+                        t.geo.row_top(r)
+                    };
+                    let y = bounds.top() + px(br.top + y_off);
                     let color = if r == 0 || r == t.geo.rows {
                         rgb(th().table_line)
                     } else {
@@ -1941,73 +1949,114 @@ impl Element for DocElement {
                     ));
                 }
                 // 竖线：列与列之间
-                for (c, x) in t.geo.col_x.iter().enumerate().skip(1) {
-                    let _ = c;
+                for (_c, x) in t.geo.col_x.iter().enumerate().skip(1) {
                     bgs.push(fill(
                         Bounds::new(
                             point(content_x + px(*x), bounds.top() + px(br.top)),
-                            size(px(1.0), px(row_h * t.geo.rows as f32)),
+                            size(px(1.0), px(table_h)),
                         ),
                         rgb(th().table_line_soft),
                     ));
                 }
                 for r in 0..t.geo.rows {
                     for c in 0..t.geo.col_x.len() {
-                        let text = t
-                            .geo
-                            .display
-                            .get(r)
-                            .and_then(|row| row.get(c))
-                            .cloned()
-                            .unwrap_or_default();
-                        if text.is_empty() {
+                        let Some(cell) = t.geo.cell(r, c) else {
                             continue;
+                        };
+                        let align = t.grid.align_of(c);
+                        for (li, line) in cell.lines.iter().enumerate() {
+                            if line.spans.is_empty() {
+                                continue;
+                            }
+                            let text: String =
+                                line.spans.iter().map(|s| s.text.as_str()).collect();
+                            if text.is_empty() {
+                                continue;
+                            }
+                            let header = r == 0;
+                            let mut runs: Vec<TextRun> = Vec::with_capacity(line.spans.len());
+                            for span in &line.spans {
+                                let st = span.style;
+                                // 代码段换等宽字体，但字号不单独改：`shape_line` 只吃一个
+                                // 字号，同一行里混两种字号会被统一成前者
+                                let mut f = if st.code {
+                                    code_font.clone()
+                                } else {
+                                    base_font.clone()
+                                };
+                                // 表头整行加粗（和原来一致），格内 `**` 再叠一层也一样
+                                f.weight = if header || st.bold {
+                                    FontWeight::BOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                };
+                                if st.italic {
+                                    f.style = FontStyle::Italic;
+                                }
+                                if st.code {
+                                    f.style = FontStyle::Normal;
+                                }
+                                let c: gpui::Hsla = rgb(th().text).into();
+                                runs.push(TextRun {
+                                    len: span.text.len(),
+                                    font: f,
+                                    color: c,
+                                    background_color: if st.code {
+                                        Some(rgb(th().inline_code_bg).into())
+                                    } else {
+                                        None
+                                    },
+                                    underline: if st.code {
+                                        Some(UnderlineStyle {
+                                            color: Some(c),
+                                            thickness: px(1.0),
+                                            wavy: false,
+                                        })
+                                    } else {
+                                        None
+                                    },
+                                    strikethrough: if st.strike {
+                                        Some(StrikethroughStyle {
+                                            color: Some(c),
+                                            // 1px 在 200% DPI 下几乎看不见，加粗一点
+                                            thickness: px(1.6),
+                                        })
+                                    } else {
+                                        None
+                                    },
+                                });
+                            }
+                            let shaped = window
+                                .text_system()
+                                .shape_line(SharedString::from(text), font_px, &runs, None);
+                            let x = t.geo.text_x(c, align, line.w);
+                            let y = br.top + t.geo.row_top(r) + t.geo.vpad + li as f32 * t.geo.cell_lh;
+                            cells.push((
+                                bounds.top() + px(y),
+                                content_x + px(x),
+                                shaped,
+                                t.geo.cell_lh,
+                            ));
                         }
-                        let header = r == 0;
-                        let mut f = base_font.clone();
-                        f.weight = if header {
-                            FontWeight::BOLD
-                        } else {
-                            FontWeight::NORMAL
-                        };
-                        let run = TextRun {
-                            len: text.len(),
-                            font: f,
-                            color: rgb(th().text).into(),
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        let shaped = window.text_system().shape_line(
-                            SharedString::from(text),
-                            font_px,
-                            &[run],
-                            None,
-                        );
-                        let tw = shaped.width().as_f32();
-                        let x = t.geo.text_x(c, t.grid.align_of(c), tw);
-                        cells.push((
-                            bounds.top() + px(br.top + r as f32 * row_h),
-                            content_x + px(x),
-                            shaped,
-                            row_h,
-                        ));
                     }
                 }
                 // 光标 / 选区落在表格里：按 (行, 列, 格内偏移) 折算成二维坐标，
-                // 因为表格不走文本行那套，得单独画
+                // 因为表格不走文本行那套，得单独画。折行之后 y 还要带上行内第几行。
                 let in_table = |b: &CaretBox| b.block == br.idx;
                 if let Some(cb) = &plan.caret {
                     if in_table(cb) {
-                        let (row, _, _) = markdocs_core::layout::TableLayout::cell_at(
-                            &br.text,
-                            cb.byte,
+                        let (row, col, off) =
+                            markdocs_core::layout::TableLayout::cell_at(&br.text, cb.byte);
+                        let (dy, cx) = t.geo.caret_in_cell(
+                            row,
+                            col,
+                            off,
+                            &layout_metrics,
+                            t.grid.align_of(col),
                         );
-                        let cx = t.geo.caret_x(&br.text, cb.byte, &layout_metrics);
-                        let cy = bounds.top() + px(br.top + row as f32 * row_h);
                         let cb_bounds = Bounds::new(
-                            point(content_x + px(cx) - px(1.0), cy),
-                            size(px(2.0), px(row_h)),
+                            point(content_x + px(cx) - px(1.0), bounds.top() + px(br.top + dy)),
+                            size(px(2.0), px(t.geo.cell_lh)),
                         );
                         caret_quad = Some(fill(cb_bounds, rgb(th().accent)));
                         caret_bounds = Some(cb_bounds);
@@ -2016,22 +2065,22 @@ impl Element for DocElement {
                 if let Some(sel) = plan.selection.iter().find(|s| s.block == br.idx) {
                     let start = sel.range.start.min(br.text.len());
                     let end = sel.range.end.min(br.text.len());
-                    let x0 = t.geo.caret_x(&br.text, start, &layout_metrics);
-                    let x1 = t.geo.caret_x(&br.text, end, &layout_metrics);
-                    let (r0, _, _) =
+                    let (r0, c0, o0) =
                         markdocs_core::layout::TableLayout::cell_at(&br.text, start);
-                    let (r1, _, _) =
-                        markdocs_core::layout::TableLayout::cell_at(&br.text, end);
+                    let (r1, c1, o1) = markdocs_core::layout::TableLayout::cell_at(&br.text, end);
+                    let (dy0, x0) =
+                        t.geo.caret_in_cell(r0, c0, o0, &layout_metrics, t.grid.align_of(c0));
+                    let (dy1, x1) =
+                        t.geo.caret_in_cell(r1, c1, o1, &layout_metrics, t.grid.align_of(c1));
+                    let top = br.top + dy0;
+                    let bottom = br.top + dy1 + t.geo.cell_lh;
                     bgs.push(fill(
                         Bounds::new(
                             point(
-                                content_x + px(x0),
-                                bounds.top() + px(br.top + r0 as f32 * row_h),
+                                content_x + px(x0.min(x1)),
+                                bounds.top() + px(top),
                             ),
-                            size(
-                                px((x1 - x0).max(2.0)),
-                                px(row_h * (r1 - r0 + 1) as f32),
-                            ),
+                            size(px((x1 - x0).abs().max(2.0)), px((bottom - top).max(2.0))),
                         ),
                         rgb(th().selection),
                     ));
@@ -2657,7 +2706,7 @@ fn build_runs(
                 strikethrough: if seg.style.strike {
                     Some(StrikethroughStyle {
                         color: Some(lc),
-                        thickness: px(1.0),
+                        thickness: px(1.6),
                     })
                 } else {
                     None

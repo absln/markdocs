@@ -20,9 +20,41 @@ fn main() {
             println!("   header={:?} rows={}", t.header, t.rows.len());
         }
         if let Some(g) = &l.table {
-            println!("   col_w={:?} rows={} row_h={:.1}", g.col_w, g.rows, g.row_h);
-            for r in &g.display {
-                println!("   {:?}", r);
+            println!(
+                "   col_w={:?} rows={} row_h={:.1} row_hs={:?}",
+                g.col_w, g.rows, g.row_h, g.row_hs
+            );
+            for r in 0..g.rows {
+                let mut cells: Vec<String> = Vec::new();
+                for c in 0..g.col_w.len() {
+                    let text = g
+                        .cell(r, c)
+                        .map(|cell| {
+                            cell.lines
+                                .iter()
+                                .map(|l| {
+                                    l.spans
+                                        .iter()
+                                        .map(|s| {
+                                            if s.style.code {
+                                                format!("`{}`", s.text)
+                                            } else if s.style.bold {
+                                                format!("**{}**", s.text)
+                                            } else if s.style.strike {
+                                                format!("~~{}~~", s.text)
+                                            } else {
+                                                s.text.clone()
+                                            }
+                                        })
+                                        .collect::<String>()
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" ⏎ ")
+                        })
+                        .unwrap_or_default();
+                    cells.push(text);
+                }
+                println!("   {cells:?}");
             }
         }
     }

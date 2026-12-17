@@ -15,7 +15,7 @@
 | 文件：打开 / 保存 / 另存为 / 关窗确认 | `app/main.rs` | 截图 + `WM_CLOSE` 验证 |
 | 查找 `Ctrl+F`、列表语义、撤销合并、缩进、智能 Home/End | `core/editor.rs`、`app/main.rs` | 62 项单测 + `markdocs-find.png` |
 | 任务列表 `- [ ]` / `- [x]` | `core/model.rs`、`core/inline.rs`、`core/editor.rs`、`app/main.rs` | 单测 + `markdocs-tasks.png` |
-| 表格（可编辑） | `core/model.rs`、`core/inline.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 8 项单测 + `markdocs-table.png`、`markdocs-table-edit.png` |
+| 表格（可编辑） | `core/model.rs`、`core/inline.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 8 项单测 + `markdocs-table.png`、`markdocs-table-inline.png`、`markdocs-table-edit.png` |
 | 引用式链接 / 裸地址、大纲侧栏、脚注、缩进代码块 | `core/*`、`app/main.rs` | 88 项单测 + `markdocs-links-ref.png`、`markdocs-outline.png`、`markdocs-footnotes.png`、`markdocs-code-indent.png` |
 | 明暗主题、最近打开 + 拖拽打开 | `app/main.rs` | 4 项 app 单测 + `markdocs-dark.png`、`markdocs-recent.png` |
 | 多标签 | `app/main.rs` | `markdocs-tabs.png` + `MARKDOCS_TABS/ACTIVE/CLOSE` 钩子逐条验 |
@@ -106,9 +106,11 @@
 
 ### P4 · 写作手感（优先，直接决定"愿不愿意每天开"）
 
+**已在做 #22（表格单元格行内解析 + 折行）**：`parse_cell` 用 `inline::parse` 得到「纯文本 + 样式段」，`plain_to_src_map` 双指针对齐出 `src_of`（纯文本字节 → 源字节），`wrap_cell` 逐字折行，行高取该行最高格；列宽压缩从等比改成「水位法」，窄列不再被挤成两行。4 项单测（含「光标在折行点落在下一行行首」和「格内命中回到同一字节」），演示 `demo-table-rich.md` / 截图 `markdocs-table-inline.png`。
+
 | # | 项 | 现状毛刺 | 落点 | 验收 |
 | --- | --- | --- | --- | --- |
-| 22 | 表格单元格内行内解析 + 折行 | 单元格里写 `**粗体**` 会照原样显示；超宽靠截断加 `…`，不折行 | `core/inline.rs`、`core/layout.rs`（`layout_block_table`）、`app/main.rs` 的单元格绘制 | 单元格能出粗体/行内码；长单元格折行把行高撑开，点击命中仍准 |
+| 22 | ~~表格单元格内行内解析 + 折行~~ ✅ | 已完成：`parse_cell` 把格内源文本剥成「纯文本 + 样式段」，`src_of` 映射把纯文本字节对回源字节（光标、命中、撤销仍在源坐标上）；`wrap_cell` 逐字折行，行高取该行最高格，超宽不再截断。列宽压缩从等比改成「水位法」，窄列不再被挤成两行 | `core/layout.rs`、`app/main.rs` | 4 项单测 + `markdocs-table-inline.png` |
 | 23 | 行内公式 `$…$` | 只能写块级 `$$`；行内 `$x^2$` 当普通文字 | `core/inline.rs`（识别 + `Style` 标记）、`core/math.rs`（复用 `layout` 按行内字号）、`core/layout.rs`（行内盒子）、`core/export.rs` | 行内公式与文字同 baseline、不换行；编辑进块显源码 |
 | 24 | 引用嵌套 `> >` | 第二层 `>` 留在正文里，看着像写错了 | `core/inline.rs`（`Quote(depth)` 或复用 `Block::indent`） | 两层引用画两条竖线，写回 `> >` 原样不变 |
 | 25 | 链接收尾：标题 / `mailto:` / `www.` | `[a](url "标题")` 的标题被丢；裸地址只认 `http(s)` | `core/inline.rs`（`link_def`、裸地址词法）、`app/main.rs`（`Ctrl+点击` 分派） | 写回保留标题；邮箱、`www.x` 能点开 |
