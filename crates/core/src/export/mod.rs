@@ -7,16 +7,58 @@
 //! 模型里已经有解析好的行内样式（`runs`）、链接表、脚注表、表格网格，
 //! 直接映射到 HTML 元素是纯翻译，不需要第二次解析，也不会因为重新解析而丢细节。
 
+pub mod book;
+pub(crate) mod check;
+pub(crate) mod docx;
+pub(crate) mod epub;
+pub(crate) mod print;
+pub(crate) mod site;
+
+pub use book::{Book, BookImage, Chapter, ExportBundle, Target};
+
+use std::collections::HashMap;
+
+use book::{wiki_spans, WikiLookup, WikiTable};
 use crate::model::{Align, Block, BlockKind, Document, Style, Table};
 
-/// 行内样式区间：`[start, end)` 上保持不变的那一段
-struct Seg {
-    start: usize,
-    end: usize,
-    style: Style,
-    link: Option<usize>,
-    /// 图片/脚注引用这类对象：整段直接输出这段 HTML，不取文字
-    literal: Option<String>,
+/// 一段「样式与链接都不变」的行内内容：要么是文字区间，要么是一个对象占位。
+///
+/// 对象只存下标，不预先拼 HTML——同一份切分同时喂给 HTML 与 DOCX 两种出口。
+pub(crate) enum SegmentKind {
+    Text { start: usize, end: usize },
+    Image(usize),
+    Footnote(usize),
+    InlineMath(usize),
+}
+
+pub(crate) struct Segment {
+    pub style: Style,
+    pub link: Option<usize>,
+    pub kind: SegmentKind,
+}
+
+/// 渲染上下文：单篇 HTML 用 `plain()`；成书导出时注入图片重映射、wiki 解析与 XHTML 自闭合。
+#[derive(Clone, Copy)]
+pub(crate) struct RenderCtx<'a> {
+    /// md 里的图片 URL → 输出里要写的 src；`None` 表示保持原 URL（单篇导出）
+    pub images: Option<&'a HashMap<String, String>>,
+    /// 缺失图片是否直接丢掉（EPUB/DOCX 包里不能引用不存在的资源）；false 时保留原 src 便于作者发现
+    pub drop_missing_images: bool,
+    /// wiki 解析：名称表 + 「章节下标 → 该格式里的 href」
+    pub wiki: Option<(&'a WikiTable, &'a dyn Fn(usize) -> String)>,
+    /// 严格 XHTML（空洞元素自闭合）
+    pub xhtml: bool,
+}
+
+impl RenderCtx<'static> {
+    pub(crate) fn plain() -> Self {
+        RenderCtx {
+            images: None,
+            drop_missing_images: false,
+            wiki: None,
+            xhtml: false,
+        }
+    }
 }
 
 /// 生成完整 HTML 文件（带 `<head>` 和内联样式）。
@@ -32,8 +74,43 @@ pub fn to_html(doc: &Document, title: &str) -> String {
     )
 }
 
+/// 一本书 → 目标形态的完整导出产物（纯内存、不写盘、不改源 `.md`）。
+///
+/// 导出前检查的告警会放在 `ExportBundle.warnings` 最前面：同一份问题清单，
+/// 格式自身再补充（如缺图被丢弃），不另建一套告警通道。
+pub fn build_bundle(target: Target, book: &Book) -> ExportBundle {
+    let mut out = match target {
+        Target::Html => {
+            let mut b = ExportBundle::default();
+            b.push_text("index.html", print::print_html(book));
+            b
+        }
+        Target::Docx => docx::build(book),
+        Target::Epub => epub::build(book),
+        Target::Site => site::build(book),
+    };
+    let mut warnings: Vec<String> = check::check_book(book)
+        .into_iter()
+        .map(|i| i.message())
+        .collect();
+    warnings.append(&mut out.warnings);
+    out.warnings = warnings;
+    out
+}
+
+/// 整本书 → 打印友好的自包含单页 HTML（图片内嵌 data URI）。
+/// 供"打印 / 另存 PDF"入口使用：生成后交给浏览器打印，不内置 PDF 引擎。
+pub fn print_html(book: &Book) -> String {
+    print::print_html(book)
+}
+
 /// 只生成 `<main>` 里的内容，方便单测逐段断言。
 pub fn body_html(doc: &Document) -> String {
+    body_html_ctx(doc, &RenderCtx::plain())
+}
+
+/// 带渲染上下文的正文 HTML（站点/EPUB/打印共用）。
+pub(crate) fn body_html_ctx(doc: &Document, ctx: &RenderCtx) -> String {
     let mut out = String::new();
     // 列表要合并相邻块：连续的 `- ` 归一个 <ul>，连续的 `1.` 归一个 <ol>
     let mut list: Option<&'static str> = None;
@@ -60,13 +137,15 @@ pub fn body_html(doc: &Document) -> String {
                 }
                 out.push('>');
                 if let BlockKind::Task(checked) = b.kind {
-                    out.push_str(if checked {
-                        "<input type=\"checkbox\" checked disabled> "
+                    let slash = if ctx.xhtml { "/" } else { "" };
+                    let input = if checked {
+                        format!("<input type=\"checkbox\" checked disabled{slash}> ")
                     } else {
-                        "<input type=\"checkbox\" disabled> "
-                    });
+                        format!("<input type=\"checkbox\" disabled{slash}> ")
+                    };
+                    out.push_str(&input);
                 }
-                out.push_str(&inline_html(b));
+                out.push_str(&inline_html(b, ctx));
                 out.push_str("</li>\n");
             }
             BlockKind::Ordered(_) => {
@@ -76,12 +155,12 @@ pub fn body_html(doc: &Document) -> String {
                     list = Some("ol");
                 }
                 out.push_str("<li>");
-                out.push_str(&inline_html(b));
+                out.push_str(&inline_html(b, ctx));
                 out.push_str("</li>\n");
             }
             other => {
                 close(&mut out, &mut list);
-                out.push_str(&block_html(b, other));
+                out.push_str(&block_html(b, other, ctx));
             }
         }
     }
@@ -89,15 +168,15 @@ pub fn body_html(doc: &Document) -> String {
     out
 }
 
-fn block_html(b: &Block, kind: &BlockKind) -> String {
+fn block_html(b: &Block, kind: &BlockKind, ctx: &RenderCtx) -> String {
     match kind {
-        BlockKind::Paragraph => format!("<p>{}</p>\n", inline_html(b)),
+        BlockKind::Paragraph => format!("<p>{}</p>\n", inline_html(b, ctx)),
         BlockKind::Heading(level) => {
             // Markdown 只有六级，模型里理论上不会超，但真超了也别生成 <h7>
             let level = (*level).clamp(1, 6);
-            format!("<h{level}>{}</h{level}>\n", inline_html(b))
+            format!("<h{level}>{}</h{level}>\n", inline_html(b, ctx))
         }
-        BlockKind::Quote => format!("<blockquote><p>{}</p></blockquote>\n", inline_html(b)),
+        BlockKind::Quote => format!("<blockquote><p>{}</p></blockquote>\n", inline_html(b, ctx)),
         BlockKind::CodeFence(lang) => {
             let cls = match lang {
                 Some(l) => format!(" class=\"language-{}\"", escape(l.as_str())),
@@ -105,21 +184,51 @@ fn block_html(b: &Block, kind: &BlockKind) -> String {
             };
             format!("<pre><code{cls}>{}</code></pre>\n", escape(&b.text))
         }
-        BlockKind::ThematicBreak => "<hr>\n".to_string(),
+        BlockKind::ThematicBreak => {
+            if ctx.xhtml {
+                "<hr/>\n".to_string()
+            } else {
+                "<hr>\n".to_string()
+            }
+        }
         BlockKind::Image => {
             // `text` 是 URL，alt 留在原始行里，能抠出来就填上
             let alt = alt_of(b);
-            format!(
-                "<figure><img src=\"{}\" alt=\"{}\"></figure>\n",
-                escape(&b.text),
-                escape(&alt)
-            )
+            let url = b.text.trim();
+            let slash = if ctx.xhtml { "/" } else { "" };
+            match ctx.images {
+                // 有图片映射表：命中的写包内相对路径；未命中且要求丢弃时降级为 alt 文字
+                Some(map) => match map.get(url) {
+                    Some(src) => format!(
+                        "<figure><img src=\"{}\" alt=\"{}\"{slash}></figure>\n",
+                        escape(src),
+                        escape(&alt)
+                    ),
+                    None if ctx.drop_missing_images => {
+                        let shown = if alt.trim().is_empty() { url } else { alt.as_str() };
+                        format!(
+                            "<p class=\"missing-image\">[图片：{}]</p>\n",
+                            escape(shown)
+                        )
+                    }
+                    None => format!(
+                        "<figure><img src=\"{}\" alt=\"{}\"{slash}></figure>\n",
+                        escape(url),
+                        escape(&alt)
+                    ),
+                },
+                None => format!(
+                    "<figure><img src=\"{}\" alt=\"{}\"{slash}></figure>\n",
+                    escape(url),
+                    escape(&alt)
+                ),
+            }
         }
         BlockKind::Table => b
             .table
             .as_ref()
-            .map(table_html)
-            .unwrap_or_else(|| format!("<p>{}</p>\n", inline_html(b))),
+            .map(|t| table_html(t, ctx))
+            .unwrap_or_else(|| format!("<p>{}</p>\n", inline_html(b, ctx))),
         BlockKind::FootnoteDef => {
             let label = b
                 .footnotes
@@ -130,7 +239,7 @@ fn block_html(b: &Block, kind: &BlockKind) -> String {
                 "<div class=\"footnote\" id=\"fn-{}\"><sup>{}</sup> {}</div>\n",
                 escape(&label),
                 escape(&label),
-                inline_html(b)
+                inline_html(b, ctx)
             )
         }
         // 行间公式：导出保留 `$$...$$` 原文，并放进 `.math` 里留给 MathJax/KaTeX
@@ -146,7 +255,7 @@ fn block_html(b: &Block, kind: &BlockKind) -> String {
     }
 }
 
-fn table_html(t: &Table) -> String {
+fn table_html(t: &Table, ctx: &RenderCtx) -> String {
     let cols = t.cols();
     let mut out = String::from("<table>\n<thead><tr>");
     for c in 0..cols {
@@ -155,7 +264,10 @@ fn table_html(t: &Table) -> String {
             Some(Align::Right) => " style=\"text-align:right\"",
             _ => "",
         };
-        out.push_str(&format!("<th{align}>{}</th>", cell_html(t.cell(0, c))));
+        out.push_str(&format!(
+            "<th{align}>{}</th>",
+            cell_html(t.cell(0, c), ctx)
+        ));
     }
     out.push_str("</tr></thead>\n<tbody>\n");
     for r in 0..t.rows.len() {
@@ -166,7 +278,10 @@ fn table_html(t: &Table) -> String {
                 Some(Align::Right) => " style=\"text-align:right\"",
                 _ => "",
             };
-            out.push_str(&format!("<td{align}>{}</td>", cell_html(t.cell(r + 1, c))));
+            out.push_str(&format!(
+                "<td{align}>{}</td>",
+                cell_html(t.cell(r + 1, c), ctx)
+            ));
         }
         out.push_str("</tr>\n");
     }
@@ -177,7 +292,7 @@ fn table_html(t: &Table) -> String {
 /// 表格单元格里的文字：模型只存了 TSV 原文，没有单元格级的样式表，
 /// 所以这里就地跑一遍行内解析（`**粗**`、`` `码` ``、链接），再复用同一套渲染。
 /// 代价是每个单元格解析一次——导出本来是一次性操作，这点开销换来的是不含原始标记的输出。
-fn cell_html(text: &str) -> String {
+fn cell_html(text: &str, ctx: &RenderCtx) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -187,90 +302,150 @@ fn cell_html(text: &str) -> String {
     b.links = inl.links;
     b.images = inl.images;
     b.footnotes = inl.footnotes;
-    inline_html(&b)
+    inline_html(&b, ctx)
 }
 
 /// 段落/标题/列表项/引用的行内部分：样式、链接、图片、脚注引用一起翻译。
-fn inline_html(b: &Block) -> String {
-    let segs = segments(b);
+fn inline_html(b: &Block, ctx: &RenderCtx) -> String {
     let mut out = String::new();
-    for seg in segs {
-        if let Some(lit) = seg.literal {
-            out.push_str(&lit);
-            continue;
-        }
-        let text = b.text.get(seg.start..seg.end).unwrap_or("");
-        if text.is_empty() {
-            continue;
-        }
-        let mut piece = escape(text);
-        // 从里到外：先文字，再样式，最后链接（链接是最外层语义）
-        if seg.style.code {
-            piece = format!("<code>{piece}</code>");
-        }
-        if seg.style.strike {
-            piece = format!("<del>{piece}</del>");
-        }
-        if seg.style.italic {
-            piece = format!("<em>{piece}</em>");
-        }
-        if seg.style.bold {
-            piece = format!("<strong>{piece}</strong>");
-        }
-        if let Some(i) = seg.link {
-            if let Some(l) = b.links.get(i) {
-                piece = format!("<a href=\"{}\">{}</a>", escape(&l.href), piece);
+    for seg in segments_of(b) {
+        let style = seg.style;
+        match &seg.kind {
+            SegmentKind::Image(i) => {
+                let Some(img) = b.images.get(*i) else { continue };
+                let src = match ctx.images {
+                    Some(map) => match map.get(&img.url) {
+                        Some(s) => s.clone(),
+                        // 包里不能引用不存在的资源：直接不画；告警由 check 统一给
+                        None if ctx.drop_missing_images => continue,
+                        None => img.url.clone(),
+                    },
+                    None => img.url.clone(),
+                };
+                let slash = if ctx.xhtml { "/" } else { "" };
+                out.push_str(&format!(
+                    "<img src=\"{}\" alt=\"\" class=\"inline\"{slash}>",
+                    escape(&src)
+                ));
+            }
+            SegmentKind::Footnote(i) => {
+                let Some((start, end, label)) = b.footnotes.get(*i) else {
+                    continue;
+                };
+                if end <= start {
+                    continue;
+                }
+                out.push_str(&format!(
+                    "<sup class=\"fn\"><a href=\"#fn-{}\">{}</a></sup>",
+                    escape(label),
+                    escape(label)
+                ));
+            }
+            SegmentKind::InlineMath(i) => {
+                let Some((_, src)) = b.inline_math.get(*i) else {
+                    continue;
+                };
+                // 行内公式：导出 HTML 里不渲染成图（那要内置排版器），原样吐回 `$…$`
+                out.push_str(&format!("${}$", escape(src)));
+            }
+            SegmentKind::Text { start, end } => {
+                let text = b.text.get(*start..*end).unwrap_or("");
+                if text.is_empty() {
+                    continue;
+                }
+                let mut piece = text_html(text, style, seg.link, ctx);
+                // 从里到外：先文字，再样式，最后链接（链接是最外层语义）
+                if style.code {
+                    piece = format!("<code>{piece}</code>");
+                }
+                if style.strike {
+                    piece = format!("<del>{piece}</del>");
+                }
+                if style.italic {
+                    piece = format!("<em>{piece}</em>");
+                }
+                if style.bold {
+                    piece = format!("<strong>{piece}</strong>");
+                }
+                if let Some(i) = seg.link {
+                    if let Some(l) = b.links.get(i) {
+                        piece = format!("<a href=\"{}\">{}</a>", escape(&l.href), piece);
+                    }
+                }
+                out.push_str(&piece);
             }
         }
-        out.push_str(&piece);
     }
     out
 }
 
-/// 把一块文字切成「样式和链接都不变」的小段，同时把图片和脚注引用换成占位标签。
-///
-/// 一次扫描三类区间（`runs` 的样式、`links` 的链接、`images`/`footnotes` 的对象），
-/// 每段内部样式与链接都是常量，所以只需要顺序拼接，不需要维护标签栈。
-fn segments(b: &Block) -> Vec<Seg> {
-    // 对象（图片、脚注引用）先单独抽出来：它们生成标签，不参与文字切段
-    let obj_char_len = crate::model::OBJ_CHAR.len_utf8();
-    let mut objects: Vec<(usize, usize, String)> = Vec::new();
-    for img in &b.images {
-        objects.push((
-            img.pos,
-            img.pos + obj_char_len,
-            format!(
-                "<img src=\"{}\" alt=\"\" class=\"inline\">",
-                escape(&img.url)
-            ),
-        ));
+/// 行内纯文字 → HTML：转义 +（在非代码、非链接文字里）把 `[[目标]]` 翻成章节链接。
+/// 断链/歧义时保留原样 `[[目标]]` 现形，不静默吞掉（告警由 check 另出）。
+fn text_html(raw: &str, style: Style, link: Option<usize>, ctx: &RenderCtx) -> String {
+    if style.code || link.is_some() {
+        return escape(raw);
     }
-    for (start, end, label) in &b.footnotes {
+    let Some((table, href_of)) = ctx.wiki else {
+        return escape(raw);
+    };
+    let spans = wiki_spans(raw);
+    if spans.is_empty() {
+        return escape(raw);
+    }
+    let mut out = String::new();
+    let mut pos = 0usize;
+    for sp in spans {
+        out.push_str(&escape(&raw[pos..sp.start]));
+        match table.lookup(&sp.target) {
+            WikiLookup::Unique(idx) => {
+                let href = href_of(idx);
+                out.push_str(&format!(
+                    "<a class=\"wiki\" href=\"{}\">{}</a>",
+                    escape(&href),
+                    escape(&sp.display)
+                ));
+            }
+            WikiLookup::Ambiguous | WikiLookup::Missing => {
+                out.push_str(&escape(&raw[sp.start..sp.end]));
+            }
+        }
+        pos = sp.end;
+    }
+    out.push_str(&escape(&raw[pos..]));
+    out
+}
+
+/// 把一块内容切成「样式与链接都不变」的小段：文字区间 + 图片/脚注引用/行内公式对象。
+///
+/// 一次扫描三类区间（`runs` 的样式、`links` 的链接、`images`/`footnotes`/`inline_math` 的对象），
+/// 每段内部样式与链接都是常量，所以只需要顺序拼接，不需要维护标签栈。
+/// 分段不绑定输出格式：HTML 与 DOCX 共用这一份切分。
+pub(crate) fn segments_of(b: &Block) -> Vec<Segment> {
+    // 对象（图片、脚注引用、行内公式）先单独抽出来：它们不参与文字切段
+    let obj_char_len = crate::model::OBJ_CHAR.len_utf8();
+    let mut objects: Vec<(usize, usize, SegmentKind)> = Vec::new();
+    for (i, img) in b.images.iter().enumerate() {
+        objects.push((img.pos, img.pos + obj_char_len, SegmentKind::Image(i)));
+    }
+    for (i, (start, end, _label)) in b.footnotes.iter().enumerate() {
         // 定义块里那条 `(0,0,label)` 备忘不是引用，跳过（否则会死循环/空标签）
         if end <= start {
             continue;
         }
-        objects.push((
-            *start,
-            *end,
-            format!(
-                "<sup class=\"fn\"><a href=\"#fn-{}\">{}</a></sup>",
-                escape(label),
-                escape(label)
-            ),
-        ));
+        objects.push((*start, *end, SegmentKind::Footnote(i)));
     }
-    objects.sort_by_key(|(s, _, _)| *s);
-    // 行内公式：导出 HTML 里不渲染成图（那要内置排版器），原样吐回 `$…$`，
-    // 阅读端（Typora/Obsidian/网页的 MathJax）自己认得
-    for (pos, src) in &b.inline_math {
-        objects.push((*pos, *pos + obj_char_len, format!("${}$", escape(src))));
+    for (i, (pos, _src)) in b.inline_math.iter().enumerate() {
+        objects.push((
+            *pos,
+            *pos + obj_char_len,
+            SegmentKind::InlineMath(i),
+        ));
     }
     objects.sort_by_key(|(s, _, _)| *s);
 
     let mut segs = Vec::new();
     let mut pos = 0usize;
-    let push_text = |from: usize, to: usize, segs: &mut Vec<Seg>| {
+    let push_text = |from: usize, to: usize, segs: &mut Vec<Segment>| {
         if to <= from {
             return;
         }
@@ -298,24 +473,20 @@ fn segments(b: &Block) -> Vec<Seg> {
             if e <= s {
                 continue;
             }
-            segs.push(Seg {
-                start: s,
-                end: e,
+            segs.push(Segment {
                 style: style_at(b, s),
                 link: link_at(b, s),
-                literal: None,
+                kind: SegmentKind::Text { start: s, end: e },
             });
         }
     };
 
-    for (s, e, html) in objects {
+    for (s, e, kind) in objects {
         push_text(pos, s, &mut segs);
-        segs.push(Seg {
-            start: s,
-            end: e,
+        segs.push(Segment {
             style: Style::PLAIN,
             link: None,
-            literal: Some(html),
+            kind,
         });
         pos = e;
     }
@@ -341,7 +512,7 @@ fn link_at(b: &Block, pos: usize) -> Option<usize> {
 }
 
 /// 从 `![alt](url)` 的原始行里抠 alt；抠不到就空串（宁可少个描述，别猜）
-fn alt_of(b: &Block) -> String {
+pub(crate) fn alt_of(b: &Block) -> String {
     let src = b.source.as_deref().unwrap_or("");
     let Some(rest) = src.trim_start().strip_prefix("![") else {
         return String::new();
@@ -366,7 +537,7 @@ fn escape(s: &str) -> String {
     out
 }
 
-const CSS: &str = r#"
+pub(crate) const CSS: &str = r#"
 :root { color-scheme: light dark; }
 body {
   margin: 0; background: #faf9f7; color: #26262b;
@@ -524,6 +695,6 @@ mod tests {
     fn unused_block_import_is_referenced() {
         // `Block` 在上面 block_html 用到，这条只是提醒别把 import 删了
         let b = Block::new(1, BlockKind::Paragraph, "x");
-        assert!(block_html(&b, &b.kind).contains("<p>x</p>"));
+        assert!(block_html(&b, &b.kind, &RenderCtx::plain()).contains("<p>x</p>"));
     }
 }
