@@ -45,6 +45,8 @@ pub struct Editor {
     pub revision: u64,
     /// 上下移动的目标列（行内 x）。只在连续上下穿行时沿用，别的操作会清掉。
     pub goal_x: Option<f32>,
+    /// 上一次文本编辑落点（块, 边界字节, 时间）。用来把「连打一串字」合成一步撤销。
+    pub last_edit: Option<(usize, usize, std::time::Instant)>,
 }
 
 impl Editor {
@@ -61,6 +63,7 @@ impl Editor {
             viewport_height: 900.0,
             revision: 0,
             goal_x: None,
+            last_edit: None,
         };
         let n = e.doc.blocks.len();
         e.layout.sync_len(n);
@@ -115,6 +118,39 @@ impl Editor {
         }
     }
 
+    /// 连打一串字只留一步撤销：落点相接、同一块、间隔不到 600ms 就并进上一步。
+    /// `start..end` 是这次编辑在源文里的区间；上一步的落点接在区间任一端就算连续
+    /// （插入接在起点、退格接在终点）。
+    fn push_text_undo_merged(
+        &mut self,
+        idx: usize,
+        before: Block,
+        caret: Caret,
+        start: usize,
+        end: usize,
+        connect: usize,
+    ) {
+        let contiguous = matches!(
+            self.last_edit,
+            Some((i, b, t)) if i == idx
+                && (b == start || b == end)
+                && t.elapsed() < std::time::Duration::from_millis(600)
+        );
+        let has_prev = matches!(self.undo_stack.last(), Some(Undo::Text { .. }));
+        if contiguous && has_prev {
+            // 不压新快照：上一步的 `before` 还停在整串字的开头，撤销一次全回去
+            self.last_edit = Some((idx, connect, std::time::Instant::now()));
+            self.redo_stack.clear();
+            return;
+        }
+        self.last_edit = Some((idx, connect, std::time::Instant::now()));
+        self.push_undo(Undo::Text {
+            idx,
+            before,
+            caret,
+        });
+    }
+
     fn touch(&mut self, idx: usize) {
         self.revision += 1;
         // 内容变了，之前记住的目标列就不作数了
@@ -165,11 +201,7 @@ impl Editor {
             byte: at + s.len(),
         };
         self.anchor = None;
-        self.push_undo(Undo::Text {
-            idx,
-            before,
-            caret: caret_before,
-        });
+        self.push_text_undo_merged(idx, before, caret_before, at, at + s.len(), at + s.len());
         self.touch(idx);
     }
 
@@ -205,11 +237,7 @@ impl Editor {
             block.normalize_runs();
             block.touch();
             self.caret = Caret { block: idx, byte: from };
-            self.push_undo(Undo::Text {
-                idx,
-                before,
-                caret: caret_before,
-            });
+            self.push_text_undo_merged(idx, before, caret_before, from, to, from);
             self.touch(idx);
             return;
         }
@@ -268,6 +296,12 @@ impl Editor {
     /// 回车：按光标切分块，新块继承类型（列表/引用会续上）。
     pub fn enter(&mut self) {
         self.delete_selection();
+        // 代码块里的回车是「代码换行」，不能把 fence 拆成两个
+        if let BlockKind::CodeFence(_) = self.doc.blocks[self.caret.block].kind {
+            self.insert_text("\n");
+            return;
+        }
+        self.last_edit = None;
         let idx = self.caret.block;
         let caret_before = self.caret;
         let before: Vec<Block> = self.doc.blocks[idx..=idx].to_vec();
@@ -282,11 +316,30 @@ impl Editor {
         let head_runs = self.doc.blocks[idx].slice_runs(0, at);
         let tail_runs = self.doc.blocks[idx].slice_runs(at, self.doc.blocks[idx].text.len());
         let kind = self.doc.blocks[idx].kind;
+        // 列表 / 引用的空条目上回车 = 退出这一层，和 Typora 一致
+        let escaped = matches!(
+            kind,
+            BlockKind::Bullet | BlockKind::Ordered(_) | BlockKind::Quote
+        ) && at == 0
+            && head.trim().is_empty();
+        // 标题后面回车应该接着写正文，不是又开一个标题
+        let next_kind = if escaped {
+            BlockKind::Paragraph
+        } else {
+            match kind {
+                BlockKind::Heading(_) => BlockKind::Paragraph,
+                BlockKind::Ordered(n) => BlockKind::Ordered(n + 1),
+                other => other,
+            }
+        };
+        let cur_kind = if escaped { BlockKind::Paragraph } else { kind };
 
         {
             let b = &mut self.doc.blocks[idx];
             b.text = head;
             b.runs = head_runs;
+            // 空条目退出列表时，当前块自己也要降级成普通段落
+            b.kind = cur_kind;
             b.normalize_runs();
             b.touch();
         }
@@ -339,7 +392,7 @@ impl Editor {
             moved
         };
         let new_id = self.doc.alloc_id();
-        let mut new_block = Block::new(new_id, kind, tail);
+        let mut new_block = Block::new(new_id, next_kind, tail);
         new_block.images = tail_images;
         new_block.links = tail_links;
         new_block.runs = tail_runs;
@@ -431,6 +484,109 @@ impl Editor {
         }
     }
 
+    /// 全文搜一遍（大小写不敏感），返回 (块, 起, 止) 的源字节区间。
+    /// 图片块、分隔线没有可搜文本，跳过。
+    pub fn find_all(&self, query: &str) -> Vec<(usize, usize, usize)> {
+        let q = query.to_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (i, b) in self.doc.blocks.iter().enumerate() {
+            if matches!(b.kind, BlockKind::Image | BlockKind::ThematicBreak) {
+                continue;
+            }
+            let hay = b.text.to_lowercase();
+            // 全小写化后字节长度可能变（少数语言），所以定位到的位置要回原文校验边界
+            let mut from = 0usize;
+            while from + q.len() <= hay.len() {
+                let Some(p) = hay[from..].find(&q) else {
+                    break;
+                };
+                let s = from + p;
+                let e = s + q.len();
+                if b.text.is_char_boundary(s) && b.text.is_char_boundary(e) {
+                    out.push((i, s, e));
+                }
+                // 往后挪一个「字符」而不是一个字节：多字节字符上 +1 会切在码点中间
+                from = s + hay[s..].chars().next().map_or(1, |c| c.len_utf8());
+            }
+        }
+        out
+    }
+
+    /// Tab：在光标处插 4 个空格。空格进的是文本，所以撤销、序列化都天然一致。
+    pub fn indent(&mut self) {
+        self.insert_text("    ");
+    }
+
+    /// Shift+Tab：块首最多吃掉 4 个前导空格。
+    pub fn outdent(&mut self) {
+        let idx = self.caret.block;
+        let b = &self.doc.blocks[idx];
+        let n = b.text.chars().take_while(|c| *c == ' ').count().min(4);
+        if n == 0 {
+            return;
+        }
+        let caret_before = self.caret;
+        let before = b.clone();
+        let block = &mut self.doc.blocks[idx];
+        block.text.replace_range(0..n, "");
+        let mut runs = block.slice_runs(0, 0);
+        runs.extend(block.slice_runs(n, before.text.len()));
+        block.runs = runs;
+        block.shift_images_after_remove(0, n);
+        block.shift_links_after_remove(0, n);
+        block.normalize_runs();
+        block.touch();
+        self.caret.byte = self.caret.byte.saturating_sub(n);
+        self.last_edit = None;
+        self.push_undo(Undo::Text {
+            idx,
+            before,
+            caret: caret_before,
+        });
+        self.touch(idx);
+    }
+
+    /// 智能 Home：先到当前折行的行首，已经在行首就回到段落首。
+    pub fn move_line_start(&mut self, extend: bool) {
+        self.set_anchor(extend);
+        self.goal_x = None;
+        let i = self.caret.block;
+        let metrics = self.layout.metrics().clone();
+        let layout = self.layout.get(i, &self.doc.blocks[i].clone());
+        let (line, _, _) = layout.locate(self.caret.byte, &metrics, self.doc.blocks[i].kind);
+        let line_start = layout.lines.get(line).map(|l| l.start).unwrap_or(0);
+        self.caret.byte = if self.caret.byte > line_start {
+            line_start
+        } else {
+            0
+        };
+    }
+
+    /// 智能 End：先到当前折行的行尾，已经在行尾就到段落尾。
+    pub fn move_line_end(&mut self, extend: bool) {
+        self.set_anchor(extend);
+        self.goal_x = None;
+        let i = self.caret.block;
+        let metrics = self.layout.metrics().clone();
+        let layout = self.layout.get(i, &self.doc.blocks[i].clone());
+        let (line, _, _) = layout.locate(self.caret.byte, &metrics, self.doc.blocks[i].kind);
+        let (line_end, text_len) = {
+            let l = layout.lines.get(line);
+            (
+                l.map(|l| l.end).unwrap_or(0),
+                self.doc.blocks[i].text.len(),
+            )
+        };
+        self.caret.byte = if self.caret.byte < line_end {
+            line_end
+        } else {
+            text_len
+        };
+    }
+
     pub fn selection_range(&self) -> Option<(Caret, Caret)> {
         let a = self.anchor?;
         let b = self.caret;
@@ -460,11 +616,7 @@ impl Editor {
             block.runs = runs;
             block.normalize_runs();
             block.touch();
-            self.push_undo(Undo::Text {
-                idx: from.block,
-                before,
-                caret: caret_before,
-            });
+            self.push_text_undo_merged(from.block, before, caret_before, from.byte, to.byte, from.byte);
             self.caret = from;
             self.anchor = None;
             self.touch(from.block);
@@ -639,6 +791,132 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_a_word_is_one_undo_step() {
+        let mut e = Editor::from_markdown("abc\n");
+        e.set_caret(0, 3);
+        for c in ["x", "y", "z"] {
+            e.insert_text(c);
+        }
+        assert_eq!(e.doc.blocks[0].text, "abcxyz");
+        e.undo();
+        assert_eq!(
+            e.doc.blocks[0].text, "abc",
+            "连打的三个字应该一步撤干净"
+        );
+    }
+
+    #[test]
+    fn backspace_run_is_one_undo_step() {
+        let mut e = Editor::from_markdown("abcdef\n");
+        e.set_caret(0, 6);
+        for _ in 0..3 {
+            e.backspace();
+        }
+        assert_eq!(e.doc.blocks[0].text, "abc");
+        e.undo();
+        assert_eq!(e.doc.blocks[0].text, "abcdef", "连按退格应一步还原");
+    }
+
+    #[test]
+    fn enter_in_code_fence_does_not_split_the_fence() {
+        let mut e = Editor::from_markdown("```rust\nlet a = 1;\n```\n");
+        assert!(matches!(e.doc.blocks[0].kind, BlockKind::CodeFence(_)));
+        e.set_caret(0, e.doc.blocks[0].text.len());
+        e.enter();
+        assert_eq!(e.doc.blocks.len(), 1, "代码块里回车不该切出新块");
+        assert!(e.doc.blocks[0].text.ends_with('\n'));
+    }
+
+    #[test]
+    fn enter_after_heading_continues_as_paragraph() {
+        let mut e = Editor::from_markdown("# 标题\n");
+        e.set_caret(0, e.doc.blocks[0].text.len());
+        e.enter();
+        assert_eq!(e.doc.blocks.len(), 2);
+        assert_eq!(e.doc.blocks[1].kind, BlockKind::Paragraph);
+    }
+
+    #[test]
+    fn enter_in_list_continues_and_empty_item_escapes() {
+        let mut e = Editor::from_markdown("- 第一项\n");
+        e.set_caret(0, e.doc.blocks[0].text.len());
+        e.enter();
+        assert_eq!(e.doc.blocks[1].kind, BlockKind::Bullet, "回车延续列表");
+        // 空条目再回车 = 退出列表
+        e.enter();
+        assert_eq!(e.doc.blocks[2].kind, BlockKind::Paragraph);
+        // 有序列表要把编号 +1
+        let mut o = Editor::from_markdown("1. 一\n");
+        o.set_caret(0, o.doc.blocks[0].text.len());
+        o.enter();
+        assert_eq!(o.doc.blocks[1].kind, BlockKind::Ordered(2));
+    }
+
+    #[test]
+    fn indent_inserts_four_spaces_at_caret() {
+        let mut e = Editor::from_markdown("abc\n");
+        e.set_caret(0, 3);
+        e.indent();
+        assert_eq!(e.doc.blocks[0].text, "abc    ");
+        e.undo();
+        assert_eq!(e.doc.blocks[0].text, "abc");
+    }
+
+    #[test]
+    fn outdent_removes_up_to_four_leading_spaces() {
+        // 直接从模型建块：走 markdown 解析的话四个空格会被当成缩进代码块
+        let mut doc = Document::default();
+        let id = doc.alloc_id();
+        doc.blocks
+            .push(Block::new(id, BlockKind::Paragraph, "    code"));
+        let mut e = Editor::new(doc, Metrics::default());
+        e.set_caret(0, 6);
+        e.outdent();
+        assert_eq!(e.doc.blocks[0].text, "code");
+        e.undo();
+        assert_eq!(e.doc.blocks[0].text, "    code");
+    }
+
+    #[test]
+    fn find_all_is_case_insensitive_and_covers_blocks() {
+        let e = Editor::from_markdown("Rust 和 rust\n\n另一段：RUST\n");
+        let hits = e.find_all("rust");
+        assert_eq!(hits.len(), 3, "跨块、大小写不敏感");
+        assert_eq!(hits[0].0, 0);
+        assert_eq!(hits[2].0, 2);
+        assert!(e.find_all("").is_empty());
+        assert!(e.find_all("找不到").is_empty());
+    }
+
+    #[test]
+    fn find_all_handles_multibyte_repeats() {
+        // 中文多字节：第二处命中的起点不能切在码点中间（曾 panic）
+        let e = Editor::from_markdown("加粗 加粗 加粗\n");
+        let hits = e.find_all("加粗");
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[1].1, "加粗 ".len());
+    }
+
+    #[test]
+    fn smart_home_goes_to_line_start_then_block_start() {
+        let m = Metrics {
+            max_width: 60.0,
+            ..Metrics::default()
+        }
+        .with_measure(|_| 10.0);
+        let mut doc = Document::default();
+        let id = doc.alloc_id();
+        doc.blocks
+            .push(Block::new(id, BlockKind::Paragraph, "abcdefghijklmnopqrstuvwxyz"));
+        let mut e = Editor::new(doc, m);
+        e.set_caret(0, 8); // 第二行中间
+        e.move_line_start(false);
+        assert_eq!(e.caret.byte, 6, "先到当前折行的行首");
+        e.move_line_start(false);
+        assert_eq!(e.caret.byte, 0, "再按一次到段落首");
+    }
 
     #[test]
     fn vertical_move_keeps_the_column() {

@@ -54,6 +54,12 @@ actions!(
         Save,
         OpenFile,
         SaveAs,
+        Find,
+        Escape,
+        Indent,
+        Outdent,
+        LineStart,
+        LineEnd,
     ]
 );
 
@@ -77,6 +83,13 @@ struct MarkDocs {
     pending_close: bool,
     /// 走完确认流程后置位，第二次 `should_close` 直接放行
     force_close: bool,
+    /// Ctrl+F 查找面板是否打开（打开时文本输入改喂查询串，不碰文档）
+    search_open: bool,
+    search_query: String,
+    /// 命中：(块, 起始字节, 结束字节)
+    search_hits: Vec<(usize, usize, usize)>,
+    /// 当前停在命中列表的第几个
+    search_cur: usize,
 }
 
 impl Focusable for MarkDocs {
@@ -92,7 +105,78 @@ impl MarkDocs {
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        // 查找面板开着时，退格删的是查询串
+        if self.search_open {
+            self.search_query.pop();
+            self.refind();
+            cx.notify();
+            return;
+        }
         self.editor.backspace();
+        cx.notify();
+    }
+
+    /// 重算命中并跳到第一个
+    fn refind(&mut self) {
+        self.search_hits = if self.search_query.is_empty() {
+            Vec::new()
+        } else {
+            self.editor.find_all(&self.search_query)
+        };
+        self.search_cur = 0;
+        self.jump_to_hit();
+    }
+
+    fn jump_to_hit(&mut self) {
+        if let Some((block, start, _)) = self.search_hits.get(self.search_cur).copied() {
+            self.editor.set_caret(block, start);
+            self.editor.reveal_caret();
+        }
+    }
+
+    fn find(&mut self, _: &Find, _: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = true;
+        self.refind();
+        cx.notify();
+    }
+
+    /// 下一个命中，越界回到第一个
+    fn find_next(&mut self) {
+        if self.search_hits.is_empty() {
+            return;
+        }
+        self.search_cur = (self.search_cur + 1) % self.search_hits.len();
+        self.jump_to_hit();
+    }
+
+    fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = false;
+        self.search_hits.clear();
+        self.search_cur = 0;
+        cx.notify();
+    }
+
+    fn indent(&mut self, _: &Indent, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.indent();
+        self.editor.reveal_caret();
+        cx.notify();
+    }
+
+    fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.outdent();
+        self.editor.reveal_caret();
+        cx.notify();
+    }
+
+    fn line_start(&mut self, _: &LineStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.move_line_start(false);
+        self.editor.reveal_caret();
+        cx.notify();
+    }
+
+    fn line_end(&mut self, _: &LineEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.move_line_end(false);
+        self.editor.reveal_caret();
         cx.notify();
     }
 
@@ -103,6 +187,12 @@ impl MarkDocs {
     }
 
     fn newline(&mut self, _: &InsertNewline, _: &mut Window, cx: &mut Context<Self>) {
+        // 查找面板开着时，回车 = 下一个命中
+        if self.search_open {
+            self.find_next();
+            cx.notify();
+            return;
+        }
         self.editor.enter();
         cx.notify();
     }
@@ -578,6 +668,8 @@ struct FramePlan {
     blocks: Vec<BlockRef>,
     caret: Option<CaretBox>,
     selection: Vec<SelBox>,
+    /// 查找命中：(块, 字节区间, 是否当前命中)
+    hits: Vec<(usize, Range<usize>, bool)>,
     /// 有待绘制的图片：(版心内左偏移, 块顶 y, 显示宽, 显示高, URL)
     images: Vec<(f32, f32, f32, f32, String)>,
 }
@@ -632,6 +724,8 @@ struct PrepaintState {
     bgs: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
+    /// 查找命中高亮（黄色；当前命中橙色）
+    hits: Vec<PaintQuad>,
     caret_bounds: Option<Bounds<Pixels>>,
     /// (版心内左偏移, 块顶 y, 显示宽, 显示高, 位图；None 表示加载失败)
     images: Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>)>,
@@ -788,10 +882,18 @@ impl Element for DocElement {
                 }],
                 _ => Vec::new(),
             };
+            let cur = v.search_cur;
+            let hits = v
+                .search_hits
+                .iter()
+                .enumerate()
+                .map(|(i, (block, start, end))| (*block, *start..*end, i == cur && v.search_open))
+                .collect();
             FramePlan {
                 blocks: refs,
                 caret: Some(caret),
                 selection,
+                hits,
                 images,
             }
         });
@@ -810,6 +912,7 @@ impl Element for DocElement {
         let mut caret_quad = None;
         let mut caret_bounds = None;
         let mut selection_quads = Vec::new();
+        let mut hit_quads: Vec<PaintQuad> = Vec::new();
 
         let base_font = font("Microsoft YaHei");
         let code_font = font("Consolas");
@@ -922,6 +1025,42 @@ impl Element for DocElement {
                                     content_x + px(x),
                                     bounds.top() + px(line_top),
                                     caret_h,
+                                    rgb(0x9ecbff80),
+                                );
+                            }
+                        }
+                    }
+                }
+
+                // 查找命中：当前命中用橙色，其余用淡黄
+                for (blk, range, is_cur) in &plan.hits {
+                    if *blk != br.idx {
+                        continue;
+                    }
+                    for (p, d0, d1, shaped) in &shaped_pieces {
+                        if let Piece::Text { start, end, x } = *p {
+                            let a = range.start.max(start);
+                            let b = range.end.min(end);
+                            if b <= a {
+                                continue;
+                            }
+                            let (s, e) = disp.source_span(a, b);
+                            let s = s.max(*d0) - d0;
+                            let e = e.min(*d1) - d0;
+                            if e > s {
+                                push_selection_quad(
+                                    &mut hit_quads,
+                                    shaped,
+                                    s,
+                                    e,
+                                    content_x + px(x),
+                                    bounds.top() + px(line_top),
+                                    caret_h,
+                                    if *is_cur {
+                                        rgb(0xffb74d99)
+                                    } else {
+                                        rgb(0xffe58f80)
+                                    },
                                 );
                             }
                         }
@@ -991,6 +1130,7 @@ impl Element for DocElement {
             bgs,
             caret: caret_quad,
             selection: selection_quads,
+            hits: hit_quads,
             caret_bounds,
             images,
         }
@@ -1014,6 +1154,10 @@ impl Element for DocElement {
         );
 
         for q in prepaint.bgs.drain(..) {
+            window.paint_quad(q);
+        }
+
+        for q in prepaint.hits.drain(..) {
             window.paint_quad(q);
         }
 
@@ -1217,12 +1361,13 @@ fn push_selection_quad(
     content_x: Pixels,
     top: Pixels,
     lh: f32,
+    color: gpui::Rgba,
 ) {
     let x0 = shaped.x_for_index(s);
     let x1 = shaped.x_for_index(e);
     out.push(fill(
         Bounds::new(point(content_x + x0, top), size(x1 - x0, px(lh))),
-        rgb(0x9ecbff80),
+        color,
     ));
 }
 
@@ -1414,6 +1559,15 @@ impl EntityInputHandler for MarkDocs {
         cx: &mut Context<Self>,
     ) {
         self.editor.composition = None;
+        // 查找面板开着：所有文本输入都进查询串，不碰文档
+        if self.search_open {
+            if !new_text.contains('\n') {
+                self.search_query.push_str(new_text);
+                self.refind();
+            }
+            cx.notify();
+            return;
+        }
         if let Some(range) = range_utf16 {
             let idx = self.editor.caret.block;
             let text = self.editor.doc.blocks[idx].text.clone();
@@ -1504,14 +1658,28 @@ impl Render for MarkDocs {
                     format!("链接 → {h}")
                 })
             });
-        let status_text = if self.is_dirty() {
+        let status_text = if self.search_open {
+            let n = self.search_hits.len();
+            if n == 0 {
+                format!("查找 “{}” · 无命中 · Esc 关闭", self.search_query)
+            } else {
+                format!(
+                    "查找 “{}” · 命中 {}/{} · Enter 下一个 · Esc 关闭",
+                    self.search_query,
+                    self.search_cur + 1,
+                    n
+                )
+            }
+        } else if self.is_dirty() {
             "● 未保存 · Ctrl+S 保存".to_string()
         } else if let Some(h) = link_hint {
             h
         } else {
             self.status.clone().unwrap_or_else(|| "Ctrl+S 保存".to_string())
         };
-        let status_color = if self.is_dirty() {
+        let status_color = if self.search_open {
+            rgb(0x1a73e8)
+        } else if self.is_dirty() {
             rgb(0xd9822b)
         } else {
             rgb(0x9aa0a6)
@@ -1541,6 +1709,12 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::escape))
+            .on_action(cx.listener(Self::indent))
+            .on_action(cx.listener(Self::outdent))
+            .on_action(cx.listener(Self::line_start))
+            .on_action(cx.listener(Self::line_end))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -1852,6 +2026,12 @@ fn main() {
             KeyBinding::new("ctrl-s", Save, None),
             KeyBinding::new("ctrl-shift-s", SaveAs, None),
             KeyBinding::new("ctrl-o", OpenFile, None),
+            KeyBinding::new("ctrl-f", Find, None),
+            KeyBinding::new("escape", Escape, None),
+            KeyBinding::new("tab", Indent, None),
+            KeyBinding::new("shift-tab", Outdent, None),
+            KeyBinding::new("home", LineStart, None),
+            KeyBinding::new("end", LineEnd, None),
         ]);
 
         let bounds = Bounds::centered(None, size(px(700.0), px(462.0)), cx);
@@ -1902,6 +2082,10 @@ fn main() {
                     base_dir: base_dir.clone(),
                     pending_close: false,
                     force_close: false,
+                    search_open: false,
+                    search_query: String::new(),
+                    search_hits: Vec::new(),
+                    search_cur: 0,
                 });
                 // 关窗拦截：脏文档先弹确认层，不走系统对话框——弹层归视图层画，
                 // 截图和自动化都能验，也不会让平台线程阻塞在我们的回调里。
@@ -1913,6 +2097,16 @@ fn main() {
                 });
                 // 首屏：把光标放进第一段
                 window.focus(&view.read(cx).focus_handle.clone(), cx);
+                // 调试入口：MARKDOCS_FIND=关键词 直接打开查找面板并停在第 1 个命中，
+                // 这样截图能取证（物理按键注入抢不到前台，没法可靠触发 Ctrl+F）
+                if let Ok(q) = std::env::var("MARKDOCS_FIND") {
+                    view.update(cx, |v, cx| {
+                        v.search_open = true;
+                        v.search_query = q;
+                        v.refind();
+                        cx.notify();
+                    });
+                }
                 view
             },
         )
