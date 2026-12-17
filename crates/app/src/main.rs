@@ -225,6 +225,7 @@ actions!(
         LineStart,
         LineEnd,
         ToggleOutline,
+        OutlineFilter,
         ToggleTheme,
         ToggleRecent,
         ZoomIn,
@@ -244,6 +245,32 @@ actions!(
 /// 只需要「把非活动文档整体搬走、把目标整体搬回来」——`Editor` 里本来就装着
 /// 光标、滚动位置、撤销栈，开关标签页天然保持原样。搬运用 move 而不是 clone，
 /// 所以标签里的文档再大也没有拷贝开销。
+/// 拖拽标签时带的值：源下标 + 名字（预览要用）
+#[derive(Clone)]
+struct TabDrag {
+    from: usize,
+    name: String,
+}
+
+/// 拖拽时跟着鼠标的那块小预览
+struct TabGhost {
+    name: String,
+}
+
+impl Render for TabGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_1()
+            .bg(rgb(th().page))
+            .border_1()
+            .border_color(rgb(th().accent))
+            .text_sm()
+            .text_color(rgb(th().text))
+            .child(self.name.clone())
+    }
+}
+
 struct Doc {
     editor: Editor,
     path: Option<std::path::PathBuf>,
@@ -303,6 +330,12 @@ struct MarkDocs {
     lang_menu: Option<usize>,
     /// 大纲侧栏是否打开（`Ctrl+Shift+O` 切换）
     outline: bool,
+    /// 大纲过滤词（`Ctrl+Shift+L` 进入输入态，Esc 退出；空串 = 不过滤）
+    outline_filter: String,
+    /// 是否正在往过滤词里打字（此时字符不进文档）
+    outline_filter_on: bool,
+    /// 大纲列表滚动了几行：跟随正文时自动调整，手动也可由跟随逻辑推回
+    outline_scroll_rows: f32,
     /// 最近打开过的文件（新的在前，最多 `RECENT_MAX` 条）
     recent: Vec<std::path::PathBuf>,
     /// 「最近打开」浮层是否显示（`Ctrl+Shift+R` 切换）
@@ -364,6 +397,33 @@ fn outline_row_index(rel_y: f32, count: usize) -> Option<usize> {
     }
 }
 
+/// 大纲标题是否命中过滤词（空串全命中，大小写不敏感）
+fn outline_matches(text: &str, needle: &str) -> bool {
+    needle.is_empty() || text.to_lowercase().contains(needle)
+}
+
+/// 视野顶部块 → 当前小节的标题行下标（块号不超过顶部的最后一个标题）
+fn outline_active(headings: &[(usize, u8, String)], top_block: usize) -> Option<usize> {
+    headings
+        .iter()
+        .rposition(|(idx, _, _)| *idx <= top_block)
+}
+
+/// 让高亮行留在视口里所需的滚动行偏移（0 到 total-visible 之间）
+fn outline_follow(active: Option<usize>, total: usize, visible: f32, cur: f32) -> f32 {
+    let max_s = (total as f32 - visible).max(0.0);
+    let mut s = cur.clamp(0.0, max_s);
+    if let Some(ar) = active {
+        let ar = ar as f32;
+        if ar < s {
+            s = ar;
+        } else if ar > s + visible - 1.0 {
+            s = ar - visible + 1.0;
+        }
+    }
+    s.clamp(0.0, max_s)
+}
+
 impl MarkDocs {
     fn scroll_by(&mut self, dy: f64, cx: &mut Context<Self>) {
         self.editor.scroll_by(dy);
@@ -371,6 +431,13 @@ impl MarkDocs {
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        // 大纲过滤输入态：退格删过滤词（一个字符，不是一行）
+        if self.outline_filter_on {
+            self.outline_filter.pop();
+            self.outline_scroll_rows = 0.0;
+            cx.notify();
+            return;
+        }
         // 查找面板开着时，退格删的是查询串
         if self.search_open {
             self.search_query.pop();
@@ -422,6 +489,12 @@ impl MarkDocs {
             cx.notify();
             return;
         }
+        // 大纲过滤输入态：Esc 退出输入、保留过滤词；再按一次清空
+        if self.outline_filter_on {
+            self.outline_filter_on = false;
+            cx.notify();
+            return;
+        }
         self.search_open = false;
         self.search_hits.clear();
         self.search_cur = 0;
@@ -458,6 +531,14 @@ impl MarkDocs {
         cx.notify();
     }
 
+    /// 大纲过滤（`Ctrl+Shift+L`）：侧栏没开就先开，然后进入输入态
+    fn outline_filter_start(&mut self, _: &OutlineFilter, _: &mut Window, cx: &mut Context<Self>) {
+        self.outline = true;
+        self.outline_filter_on = true;
+        self.outline_scroll_rows = 0.0;
+        cx.notify();
+    }
+
     /// 最近打开浮层（`Ctrl+Shift+R`）
     fn toggle_recent(&mut self, _: &ToggleRecent, _: &mut Window, cx: &mut Context<Self>) {
         self.recent = recent_load();
@@ -475,8 +556,9 @@ impl MarkDocs {
         cx.notify();
     }
 
-    /// 大纲行：所有标题块的 (块序号, 级别, 文本)
+    /// 大纲行：所有标题块的 (块序号, 级别, 文本)。有过滤词时只留匹配的行
     fn outline_rows(&self) -> Vec<(usize, u8, String)> {
+        let needle = self.outline_filter.trim().to_lowercase();
         self.editor
             .doc
             .blocks
@@ -486,17 +568,19 @@ impl MarkDocs {
                 BlockKind::Heading(l) => Some((i, l, b.text.clone())),
                 _ => None,
             })
+            .filter(|(_, _, text)| outline_matches(text, &needle))
             .collect()
     }
 
-    /// 侧栏点击命中：按固定行高算第几行
+    /// 侧栏点击命中：按固定行高算第几行。行高固定，但要减去列表已经滚过的行
     fn outline_hit(&self, x: Pixels, y: Pixels) -> Option<usize> {
         let bounds = self.last_bounds?;
         if !self.outline || x >= px(OUTLINE_W) {
             return None;
         }
         let rows = self.outline_rows();
-        let row = outline_row_index((y - bounds.top()).as_f32(), rows.len())?;
+        let rel = (y - bounds.top()).as_f32() + self.outline_scroll_rows * OUTLINE_ROW_H;
+        let row = outline_row_index(rel, rows.len())?;
         rows.get(row).map(|(idx, _, _)| *idx)
     }
 
@@ -1014,6 +1098,47 @@ impl MarkDocs {
         self.search_query.clear();
         self.status = None;
         self.last_caret = None;
+        cx.notify();
+    }
+
+    /// 点标签上的 ×：关掉「任意」一格，不只是当前活动那格
+    fn close_tab_at(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        if idx == self.active_tab {
+            self.close_tab(window, cx);
+            return;
+        }
+        // 后台那格：脏的就先不关（和 Ctrl+W 的策略一致），免得悄悄丢改动
+        if self.tabs[idx].as_ref().map(|d| d.is_dirty()).unwrap_or(false) {
+            self.status = Some("该标签有未保存修改，先切过去保存或 Ctrl+W".to_string());
+            cx.notify();
+            return;
+        }
+        self.tabs.remove(idx);
+        // 活动格是唯一那个 None，重排后按位置重新认领它，索引自然跟着走
+        self.active_tab = self
+            .tabs
+            .iter()
+            .position(|t| t.is_none())
+            .unwrap_or(0);
+        cx.notify();
+    }
+
+    /// 把一个标签从 from 挪到 to（拖拽重排用）
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let v = self.tabs.remove(from);
+        self.tabs.insert(to, v);
+        // 同上：None 那一格挪到哪，活动索引就跟到哪
+        self.active_tab = self
+            .tabs
+            .iter()
+            .position(|t| t.is_none())
+            .unwrap_or(0);
         cx.notify();
     }
 
@@ -1787,9 +1912,79 @@ impl Element for DocElement {
                 rgb(th().status_sep),
             ));
             let headings = view.update(cx, |v, _| v.outline_rows());
-            let active_block = plan.caret.as_ref().map(|c| c.block).unwrap_or(usize::MAX);
+            // 视野顶部所在的块：大纲据此选「当前小节」，正文一滚高亮就跟着走
+            let top_block = view.update(cx, |v, _| v.editor.layout.block_at(v.editor.scroll));
+            let active_row = outline_active(&headings, top_block);
+            let active_block = active_row
+                .map(|r| headings[r].0)
+                .unwrap_or_else(|| plan.caret.as_ref().map(|c| c.block).unwrap_or(usize::MAX));
+            // 行数放不进侧栏时让列表自己滚：高亮行必须留在视口里
+            let visible = ((bounds.size.height.as_f32() - OUTLINE_TOP) / OUTLINE_ROW_H)
+                .floor()
+                .max(1.0);
+            let filter_active =
+                view.update(cx, |v, _| !v.outline_filter.is_empty() || v.outline_filter_on);
+            let target_scroll = view.update(cx, |v, _| {
+                outline_follow(active_row, headings.len(), visible, v.outline_scroll_rows)
+            });
+            if (target_scroll
+                - view.update(cx, |v, _| v.outline_scroll_rows))
+            .abs()
+                > 0.01
+            {
+                view.update(cx, |v, cx| {
+                    v.outline_scroll_rows = target_scroll;
+                    cx.notify();
+                });
+            }
+            let scroll_rows = target_scroll;
+            if filter_active {
+                // 侧栏顶部一条过滤提示（`Ctrl+Shift+L` 进入输入态，Esc 退出）
+                let label = view.update(cx, |v, _| {
+                    let word = if v.outline_filter.is_empty() {
+                        "输入关键词…".to_string()
+                    } else {
+                        v.outline_filter.clone()
+                    };
+                    let mark = if v.outline_filter_on { "▌" } else { "" };
+                    format!("过滤 {word}{mark}")
+                });
+                bgs.push(fill(
+                    Bounds::new(
+                        point(bounds.left(), bounds.top()),
+                        size(px(OUTLINE_W) - px(1.0), px(OUTLINE_TOP - 6.0)),
+                    ),
+                    rgb(th().status_sep),
+                ));
+                let px_size = px(fs() - 4.0);
+                let run = TextRun {
+                    len: label.len(),
+                    font: base_font.clone(),
+                    color: rgb(th().text).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped =
+                    window
+                        .text_system()
+                        .shape_line(SharedString::from(label), px_size, &[run], None);
+                outline_rows.push((
+                    bounds.top() + px(6.0),
+                    bounds.left() + px(12.0),
+                    shaped,
+                    px_size,
+                ));
+            }
             for (row, (idx, level, text)) in headings.iter().enumerate() {
-                let top = bounds.top() + px(OUTLINE_TOP + row as f32 * OUTLINE_ROW_H);
+                let top = bounds.top()
+                    + px(OUTLINE_TOP + (row as f32 - scroll_rows) * OUTLINE_ROW_H);
+                // 完全落在侧栏可视区外的行不用画（自绘不走 overflow 裁剪）
+                if top < bounds.top() + px(OUTLINE_TOP - OUTLINE_ROW_H)
+                    || top > bounds.bottom()
+                {
+                    continue;
+                }
                 // 字号按级别递减，缩进按级别递增：三级以内够用，更深的按三级算
                 let depth = (*level).clamp(1, 3) as f32;
                 let px_size = px(fs() - 2.0 - (depth - 1.0) * 1.5);
@@ -3001,6 +3196,16 @@ impl EntityInputHandler for MarkDocs {
         cx: &mut Context<Self>,
     ) {
         self.editor.composition = None;
+        // 大纲过滤输入态：字符写进过滤词，不碰文档
+        if self.outline_filter_on {
+            let t: String = new_text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            if !t.is_empty() {
+                self.outline_filter.push_str(&t);
+                self.outline_scroll_rows = 0.0;
+                cx.notify();
+            }
+            return;
+        }
         // 查找面板开着：所有文本输入都进查询串，不碰文档
         if self.search_open {
             if !new_text.contains('\n') {
@@ -3169,6 +3374,7 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::line_start))
             .on_action(cx.listener(Self::line_end))
             .on_action(cx.listener(Self::toggle_outline))
+            .on_action(cx.listener(Self::outline_filter_start))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::toggle_recent))
             .on_action(cx.listener(Self::zoom_in))
@@ -3220,7 +3426,7 @@ impl Render for MarkDocs {
                                 div()
                                     .text_sm()
                                     .text_color(rgb(if active { th().text } else { th().outline_text }))
-                                    .child(name),
+                                    .child(name.clone()),
                             )
                             .child(
                                 div()
@@ -3228,6 +3434,40 @@ impl Render for MarkDocs {
                                     .text_color(rgb(if dirty { th().dirty } else { th().muted }))
                                     .child(if dirty { "●" } else { "" }),
                             )
+                            // 每个标签自带 ×：只关这一格
+                            .child(
+                                div()
+                                    .id(format!("md-tab-x-{i}"))
+                                    .px_1()
+                                    .rounded_md()
+                                    .text_xs()
+                                    .text_color(rgb(th().muted))
+                                    .hover(|s| s.bg(rgb(th().status_sep)).text_color(rgb(th().text)))
+                                    .child("×")
+                                    .on_click(cx.listener(
+                                        move |this, _: &gpui::ClickEvent, window, cx| {
+                                            // 别让点击冒泡到标签本体去切标签
+                                            cx.stop_propagation();
+                                            this.close_tab_at(i, window, cx);
+                                        },
+                                    )),
+                            )
+                            // 拖动标签本身可以把这一格挪到别的标签位置上
+                            .on_drag(
+                                TabDrag {
+                                    from: i,
+                                    name: name.clone(),
+                                },
+                                |v: &TabDrag, _, _, cx| {
+                                    let n = v.name.clone();
+                                    cx.new(|_| TabGhost { name: n })
+                                },
+                            )
+                            .on_drop(cx.listener(
+                                move |this, d: &TabDrag, _window, cx| {
+                                    this.move_tab(d.from, i, cx);
+                                },
+                            ))
                             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
                                 this.switch_tab(i);
                                 cx.notify();
@@ -3930,6 +4170,7 @@ fn main() {
             KeyBinding::new("home", LineStart, None),
             KeyBinding::new("end", LineEnd, None),
             KeyBinding::new("ctrl-shift-o", ToggleOutline, None),
+        KeyBinding::new("ctrl-shift-l", OutlineFilter, None),
             KeyBinding::new("ctrl-t", ToggleTheme, None),
             KeyBinding::new("ctrl-shift-r", ToggleRecent, None),
         KeyBinding::new("ctrl-shift-e", ExportHtml, None),
@@ -4006,6 +4247,10 @@ fn main() {
                         lang_boxes: Vec::new(),
                         lang_menu: None,
                     outline: std::env::var("MARKDOCS_OUTLINE").map(|v| v != "0").unwrap_or(false),
+                    // MARKDOCS_OUTLINE_FILTER="词"：直接带着过滤词把侧栏摆出来
+                    outline_filter: std::env::var("MARKDOCS_OUTLINE_FILTER").unwrap_or_default(),
+                    outline_filter_on: false,
+                    outline_scroll_rows: 0.0,
                     recent: recent_load(),
                     // 没带文件启动、又存过最近列表：直接把「最近打开」摆出来
                     show_recent: path.is_none()
@@ -4229,6 +4474,36 @@ mod tests {
         DARK_MODE.store(false, Ordering::Relaxed);
         set_fs(FONT_SIZE);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 大纲：过滤词只留匹配行；当前小节跟着视野顶部走；高亮跑出视口要自动滚。
+    #[test]
+    fn outline_filter_follow_and_scroll() {
+        // 过滤：空串全留，大小写不敏感
+        assert!(outline_matches("安装与配置", ""));
+        assert!(outline_matches("Install & Setup", "install"));
+        assert!(!outline_matches("安装与配置", "install"));
+
+        let rows: Vec<(usize, u8, String)> = vec![
+            (0, 1, "一".into()),
+            (12, 2, "1.1".into()),
+            (30, 2, "1.2".into()),
+            (55, 1, "二".into()),
+        ];
+        // 视野顶部落在 1.2 里：当前小节是 1.2，不是更早的 1.1
+        assert_eq!(outline_active(&rows, 40), Some(2));
+        // 还在第一个标题之前：没有小节可高亮
+        assert_eq!(outline_active(&rows, 0), Some(0));
+        assert_eq!(outline_active(&[], 3), None);
+
+        // 4 行、视口 3 行：高亮第 3 行时往下滚 1 行
+        assert_eq!(outline_follow(Some(3), 4, 3.0, 0.0), 1.0);
+        // 高亮第 0 行时滚回顶部
+        assert_eq!(outline_follow(Some(0), 4, 3.0, 1.0), 0.0);
+        // 列表装得下就永远不滚
+        assert_eq!(outline_follow(Some(3), 4, 8.0, 2.0), 0.0);
+        // 过滤后只剩 2 行、之前滚过 5 行：夹回 0
+        assert_eq!(outline_follow(None, 2, 3.0, 5.0), 0.0);
     }
 
     /// 最近列表：同一文件再打开要挪到最前（而不是出现两条），且条数有上限。

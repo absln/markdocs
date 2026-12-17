@@ -35,6 +35,7 @@ demo-nested.md       功能演示：四层嵌套列表（阶梯缩进 + 末级�
 demo-nested-tasks.md 功能演示：嵌套任务列表与列表续段
 demo-quote.md        功能演示：多层引用竖线 + www/mailto 裸地址
 demo-table-rich.md   功能演示：表格格内的粗体/斜体/行内码/删除线与折行
+demo-outline-long.md 功能演示：40 章长文，大纲跟随滚动与过滤（配 `MARKDOCS_SCROLL`）
 demo-import.html     功能演示：HTML 导入（标题/列表/代码块/表格/引用/图片）
 demo-icon.png         72×24 的小图标，专为演示"和文字同一行"准备
 make-demo-office.ps1  用本机 Word 生成 demo-import.docx / .pdf（中文正文、列表、表格、图片）
@@ -54,7 +55,8 @@ shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知
 | `Ctrl+B` | 加粗 |
 | `Ctrl+A` | 全选 |
 | `Tab` / `Shift+Tab` | 插入 / 退掉 4 个空格缩进（在表格里 `Tab` 是跳到下一格） |
-| `Ctrl+Shift+O` | 开关左侧大纲（点标题跳到那一节） |
+| `Ctrl+Shift+O` | 开关左侧大纲（点标题跳到那一节，高亮跟随正文滚动） |
+| `Ctrl+Shift+L` | 大纲过滤输入态（打字只筛标题，`Esc` 退出） |
 | `Home` / `End` | 智能行首 / 行尾：先到当前折行的两端，再按一次到段落两端 |
 | `Ctrl+点击链接` | 用系统浏览器打开 |
 | `Ctrl+点击脚注上标` | 跳到文末对应的脚注定义 |
@@ -87,6 +89,9 @@ cargo run -p markdocs-app -- .\demo-code-indent.md # 四空格缩进代码块
 cargo run -p markdocs-app -- .\demo-math.md       # 行间公式：分式、根号、求和号
 cargo run -p markdocs-app -- .\demo-mermaid.md    # Mermaid 流程图：分层布局、箭头、边标签
 $env:MARKDOCS_OUTLINE=1; cargo run -p markdocs-app -- .\README.md  # 左侧大纲侧栏
+$env:MARKDOCS_OUTLINE='1'; $env:MARKDOCS_SCROLL='4200'; cargo run -p markdocs-app -- .\demo-outline-long.md   # 大纲跟随正文滚
+$env:MARKDOCS_OUTLINE='1'; $env:MARKDOCS_OUTLINE_FILTER='第 3'; cargo run -p markdocs-app -- .\demo-outline-long.md  # 大纲过滤
+$env:MARKDOCS_TABS='demo-table.md,demo-footnotes.md'; cargo run -p markdocs-app -- .\demo.md   # 标签栏（每格带 ×，可拖拽重排）
 cargo run -p markdocs-app                        # 不带文件：有历史记录就弹「最近打开」
 cargo test -p markdocs-core
 cargo run --release --example bench -p markdocs-core
@@ -115,6 +120,8 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 `MARKDOCS_RECENT=0` 关掉"不带文件启动就弹最近打开"，截图不受历史记录干扰；`MARKDOCS_RECENT_FILE=<路径>` 把最近列表指到别处（单测就是靠它不碰用户真实的那份）。
 
 `MARKDOCS_SAVE=1` 启动后立刻保存一次（`Ctrl+S` 的物理按键路径在本机抢不到前台），用来验「打开 docx 后落成同名 .md」这条路。
+
+`MARKDOCS_OUTLINE_FILTER="第 3"` 启动即带着过滤词把大纲摆出来（`Ctrl+Shift+L` 的打字路径同样抢不到前台），配上 `MARKDOCS_SCROLL` 就能一张图里同时看到「跟随滚动」和「过滤」。标签的 `×` 与拖拽重排只有点击/拖动入口，所以靠 `MARKDOCS_TABS` 造出多标签后看渲染，逻辑由 `outline_filter_follow_and_scroll` 那类纯函数单测兜住。
 `MARKDOCS_EXPORT=<路径>` 启动就按 `Ctrl+Shift+E` 那条路导出一份 HTML（另存为对话框没法自动确认，所以绕开 prompt 直接写盘）。
 
 `MARKDOCS_FONT=21` 指定启动字号、`MARKDOCS_ZOOM="+4"` 启动后走一遍缩放动作（`Ctrl+=` 在本机抢不到前台）、`MARKDOCS_UI_FILE=<路径>` 把主题/字号那份状态指到别处（单测就靠它不碰用户真实的那份）。
@@ -209,6 +216,8 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - **多标签**：`tabs: Vec<Option<Doc>>`，**当前活动那格存 `None`**——它的状态仍然躺在 `MarkDocs` 那些老字段里（`editor` / `path` / `saved_rev` / `base_dir`）。切换标签就是把活动状态整体搬回旧格子、再从目标格子搬出来接管：全程 `std::mem::replace`，**没有一次 clone**，所以标签里的文档再大也不会有拷贝开销。
   这么设计的直接好处是 `Editor` 一行没改、所有编辑代码（光标、撤销、输入法、表格、脚注……）也不用动——它们继续读 `self.editor`，多标签对它们完全透明。滚动位置、光标、撤销栈都装在 `Editor` 里，切回来自然还在原处；顺手清掉图片缓存和查找状态（那两份东西跟具体文档绑定）。
   `Ctrl+N` 新建、`Ctrl+W` 关闭（脏标签拦下、最后一个标签换成空白文档而不是关窗）、`Ctrl+Tab` / `Ctrl+Shift+Tab` 循环切换；标签栏只在两个以上标签时出现，活动标签顶部压一条强调色。
+  每个标签自带 `×`：只关那一格（后台格脏就拦住并提示，不会静悄悄丢改动），点击时 `cx.stop_propagation()` 免得顺手切到那一格；关掉后台格之后按「唯一那个 `None`」重新认领 `active_tab`，索引跟着 None 走，不用手算左移。
+  标签可以**拖拽重排**：`on_drag` 带一个 `TabDrag { from, name }`（拖动时跟手的是 `TabGhost` 预览），落到别的标签上 `on_drop` 调 `move_tab(from, to)`——`Vec::remove` + `insert`，同样用 None 的位置重算活动索引，所以拖的正好是活动格也不会串。
   `Ctrl+O` / 最近打开 / 拖拽在「当前已经有路径」时一律开成新标签（Typora 也是这样），只有面对未命名的空白文档才就地替换。关窗确认改成按 `any_dirty()` 判——任何一个标签脏都要弹层，「保存并关闭」会把所有有路径的脏标签一起写回；有标签从没存过就没法写，状态栏点名让你先切过去另存为。
 - **关窗未保存确认**：`window.on_window_should_close` 返回 `false` 就能拦住关闭，然后由视图层自己画确认层（`pending_close`）——不用系统 `MessageBox`，因为弹层在自绘坐标系里，截图和自动化都验得到，也不会让平台线程阻塞在我们的回调里。三个出口：保存并关闭（写盘成功才关）、不保存、取消。
   遮罩色（`th().mask`）必须用 `rgba()` 而不是 `rgb()` 画：`rgb()` 丢掉 alpha 位、按不透明色处理，`0x00000033` 会变成一堵 `#000033` 的深蓝色墙，两个弹层都中过这个招。
@@ -235,6 +244,9 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - **大纲侧栏**：`Ctrl+Shift+O` 打开左侧 220px 抽屉，列出所有标题（级别越深字号越小、缩进越大），点一行就把光标放到那块、并把块顶滚到视口顶。
   只在视图层实现，core 一行没改：侧栏开着时正文可用宽度减 220、`plan_content_left` 重新居中，排版缓存按新宽度自动失效（`set_max_width` 本来就会清缓存）。
   点击命中不存状态：行高固定 26px、顶部留白 28px，用「相对窗口 y 落在第几行」直接算（`outline_row_index`，有单测钉边界），和绘制用同一组常量，两边不会漂。
+  **高亮跟着正文滚**：当前小节不再看光标，而是取「视野顶部所在的块」(`layout.block_at(scroll)`)，再往前找块号不超过它的最后一个标题（`outline_active`）——所以拖动滚动条、翻页、`MARKDOCS_GOTO` 跳转之后高亮都在正确的那一节上。
+  标题多到装不下时列表自己滚：`outline_follow` 把高亮行夹进 `[scroll, scroll+visible-1]`，偏移存 `outline_scroll_rows`，绘制按它平移、点击命中把偏移加回 y（两处同一个数，不会点错行）。
+  `Ctrl+Shift+L` 进入过滤输入态（字符与退格都写进 `outline_filter`，不碰文档，`Esc` 退出），只留标题里含关键词的行（大小写不敏感）；侧栏顶部出现「过滤 …」提示条，输入态末尾带一个竖线光标。过滤/滚动逻辑都抽成了纯函数，`outline_filter_follow_and_scroll` 一项单测盖住四个边界。
 - **表格（可编辑）**：`| a | b |` 后面紧跟 `| --- | :--: |` 才认定为表格（`looks_like_table` 要看下一行，所以解析循环从 `for` 改成了 `peekable`）。整张表是**一个块**，但它的 `text` 里存的是 **TSV**（`\t` 分格、`\n` 分行），网格只是这份文本的一种「视图」。
   这个选择是整件事的关键：光标、选区、撤销、UTF-16 偏移、行内样式全部复用正文那一套，**不需要第二套坐标系统**。反过来把网格当权威数据，就得再造一套「单元格 → 字节」的映射、一套选区模型、一套撤销记录。
   编辑语义因此全是自然结果：打字就是改文本；`Tab` 在表里是插 `\t`（跳到下一格）；`Enter` 是插 `\n`（新增一行）且不拆块；块首退格不合并——把 TSV 并进上一段会当场把表拆散。
@@ -279,8 +291,8 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 关窗确认层的「保存并关闭」在文档还没有路径时不会直接关，而是转去另存为——存完要再关一次。做成一键「另存为 → 关窗」需要一个临时状态位，暂时按前者处理。
 - `Ctrl+O` 遇到脏文档只提示、不弹三选一确认层，需要先保存或先关窗放弃。
 - 查找只有"下一个"，没有反向、没有区分大小写开关、不跨块显示周边上下文；关闭面板不会清空上次的查询串，但命中高亮只在面板打开时显示。
-- 大纲侧栏不跟着正文滚动（标题多了要往下翻就看不到后面的小节），也不支持折叠/搜索标题（规划 #26）；只有一级到三级的字号区分，更深的小节按三级算。
-- 标签上没有关闭按钮、不能拖拽重排、不能拆分窗口（规划 #27）。导出只做 HTML，没有 PDF——按 ROADMAP 的冻结决定走系统打印，不自研排版（否则要引 pdfium，几 MB 换一个低频功能）；导出时图片路径按原样写出去，所以 HTML 要和文档、图片放在一起才看得到图，也不做图片内联成 base64。
+- 大纲支持跟随滚动与关键词过滤了（`Ctrl+Shift+L`），但还不支持折叠/展开子级，也没有「只看 h1/h2」的级别开关；过滤是子串匹配，不是正则或模糊匹配；只有一级到三级的字号区分，更深的小节按三级算。
+- 标签上有关闭按钮、也能拖拽重排了，但不能拆分窗口；拖拽没有插入位置的指示线（松手才知道落到哪），也不能拖出窗口变成新窗口。导出只做 HTML，没有 PDF——按 ROADMAP 的冻结决定走系统打印，不自研排版（否则要引 pdfium，几 MB 换一个低频功能）；导出时图片路径按原样写出去，所以 HTML 要和文档、图片放在一起才看得到图，也不做图片内联成 base64。
 - 表格：跨单元格选区只能整块选（选区高亮按单块区间画，跨行的部分会连成一整条），格内链接不认点击。
 - 只支持 `**` `*` `` ` `` `~~` 四种行内样式；链接支持行内式、引用式与裸地址（`http(s)://`、`www.`、`mailto:`），但**不支持**行内公式 `$…$`（规划 #23），也不保留 `[文字](url "标题")` 里的标题——地址是对的，标题只是不进模型。
 - 引用嵌套只到排版层：`> > x` 画两条竖线、正文右移，但「引用里再嵌列表」仍是平铺（列表块不会因为前面有 `>` 就多缩一层）。
@@ -300,4 +312,4 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 `vendor/` 下各拷一份打了补丁，走 `[patch.crates-io]`。等上游发版或上 nightly 就能删掉。## 路线图
 
 后续功能规划、优先级与每项的落点见 [ROADMAP.md](ROADMAP.md)：P0 查找替换/列表语义/撤销粒度，P1 表格与结构语法，P2 大纲、主题、多标签，P3 公式与 Mermaid；
-已完成的 24 项在下半部分，**待排期的写在「下一步」**：P4 修写作手感（行内公式、大纲跟随滚动、标签栏、长文档 parse 缓存、图片后台解码），P5 做分发（绿色版单文件 exe、首启空白文档、反馈入口），另有一份「明确冻结」清单说明哪些功能不再投入。
+已完成的 26 项在下半部分，**待排期的写在「下一步」**：P4 修写作手感（行内公式、长文档 parse 缓存、图片后台解码），P5 做分发（绿色版单文件 exe、首启空白文档、反馈入口），另有一份「明确冻结」清单说明哪些功能不再投入。
