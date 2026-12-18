@@ -1,7 +1,7 @@
 # MarkDocs 并行开发 · 协作同步卡
 
 > 用途：多人同时改 `D:\dev\MarkDocs` 时避免互相踩踏。**每个新进场的同事先读这一页**。
-> 最后更新：2026-12-18
+> 最后更新：2026-12-18（B 线 B1–B5 全部完成并已合入 master）
 
 ## 1. 现在有几个人在动这个仓库
 
@@ -68,11 +68,12 @@ pub enum Target { Html, Docx, Epub, Print, Site }
 
 ## 6. 当前基线
 
-- `master` = `126db64`（C/D 线：导出接入 app + D 线 UI 全部）。历史：`e4af6c5`（B 线 wiki 结构化链接）→ `d798afc`（A 线避尾）→ `a67121b` 状态板 → `e9c9ae0` → `ae01c1a`/`4b78c0c`。
-- 测试：core 214 + app 29 全绿（`cargo test --workspace`，2026-12-18）。
+- `master` = `393cd29`（视觉取证：`MARKDOCS_RENAME` 钩子 + `demo-pangu-lines.md` 短稿；此前 `c43789e` 盘古之白/反链接线，`a7c08fe` README，`cb23976`/`6872f77` 间距实现，`9000ea1` B5 端到端，`c0da075` B4 反链，`fdc9646` 合并 B3 与 D 线 UI）。历史：`126db64`（C/D）→ `e4af6c5`（B 线 wiki）→ `d798afc`（A 线避尾）。
+- app 层编译零警告（`cargo build -p markdocs-app`）。
+- 测试：core 227 + app 31 全绿（`cargo test --workspace`，2026-12-18）。
 - 索引实测（`cargo run --example indexbench`，1000 篇 / 4.9 MB）：建索引 271 ms、查询 3.3 ms → **决定不落盘**，首次 `Ctrl+P` 建一次。
-- A 线剩余：中文行尾禁则、中西文自动间距。
-- B 线剩余：`[[wiki]]` 渲染与断链提示（索引侧 `resolve_wiki` 已就绪）。
+- A 线剩余：标点挤压（行尾禁则、中西文间距均已完成）。
+- B 线剩余：无（B1–B5 全部完成）。
 
 ## 7. 任务状态板（开工前先看这里；认领 / 进行中 / 完成都改这一节）
 
@@ -95,4 +96,18 @@ pub enum Target { Html, Docx, Epub, Print, Site }
 | D | 项目文件树 `nav.rs` | **已完成** `126db64` | `app/nav.rs` + `main.rs` | `project.md` 根递归扫 `.md`（目录优先、跳过隐藏/target/node_modules），点击打开；顶栏右侧项目名可开关 |
 | D | 浮层/菜单细节与调试钩子 | **已完成** `126db64` | `main.rs`、`shot.ps1`、`persist.rs` | 面板局部行高压紧适配小窗口；关于面板双列；单实例端口支持 `MARKDOCS_INSTANCE_PORT`；截图见 `markdocs-{project-ui,menu-export,export-panel,about,view-menu}.png` |
 
-**当前占用**：**无人占用 `main.rs`**。C/D 线已全部提交（`126db64`，含一并带入的 B 线 wiki 渲染未提交改动：`palette.rs` `wiki_target`、`theme.rs` `wiki_link`、`main.rs` wiki 链接渲染）。B 线可合入；后续如需再动 `main.rs` 先在本节留一句。
+| B | 双链渲染与跳转（`[[目标]]` / `[[目标\|别名]]`、断链标红、Ctrl+点击） | **已完成** `a55ed98`+`fdc9646` | `app/main.rs`、`app/theme.rs`、`app/palette.rs`、`core/inline.rs` | 链接标记三态 `(usize,usize,u8)`：0 普通链接 / 1 双链 / 2 断链 |
+| B | 反向链接面板 `Ctrl+Shift+I` | **已完成** `c0da075` | `core/index.rs`、`app/palette.rs`、`app/main.rs` | 索引侧采集 `FileEntry.wikis`（行号 + 目标）；面板列出「文件 + 第 N 行 + 片段」，↑↓ 选、Enter 打开、Esc 关闭；钩子 `MARKDOCS_BACKLINKS=1` |
+| B | 改名保引用 `Ctrl+Shift+M` | **已完成** `0df7372`+`91fe081` | `core/index.rs`（`rewrite_links`/`rename_plan`）、`app/palette.rs`、`app/main.rs` | 改写 `[[双链]]`（保留别名）与 `[文字](旧.md)`（保留目录/#锚点），跳过围栏代码与行内代码，文件名 URL 编码；哈希不符/读取失败进 `skipped` 不静默改；写引用失败按原文回滚 |
+
+| A | 中西文自动间距（盘古之白） | **已完成** `cb23976`+`6872f77` | `core/layout.rs`、`app/main.rs` 的 `Metrics` 构造 | `Metrics.pangu` + `advance(prev,c)`；量宽/折行/光标/选区/表格统一走 advance；中西文交界断开文本片段让空隙真正画出来；**表格单元格不加**（整格一次成形）；`MARKDOCS_PANGU=0` 可关 |
+
+**当前占用**：**无人占用 `main.rs`**。A/B/C/D 四线本期任务全部提交（`a7c08fe`）；后续如需再动 `main.rs` 先在本节留一句。
+
+## 8. 视觉取证结果（2026-12-18，屏幕解锁后）
+
+| 项 | 证据 | 结论 |
+| --- | --- | --- |
+| 中西文间距 | `markdocs-pangu-on.png` / `markdocs-pangu-off.png`（短稿 `demo-pangu-lines.md`，同视口） | 开：`中文English 混排`、`第 3 章`、`GPU 渲染的 Rust 排版` 交界处有空隙；关：紧贴。像素级差异 1.86%，差异集中在混排行，纯中文/纯英文行不动 |
+| 反向链接面板 | `markdocs-backlinks.png`（`D:\dev\mdwiki-demo\01-旧桥.md` + `MARKDOCS_BACKLINKS=1`） | 「反链 2 处引用」，两条来自 `02-索引.md` 第 2、3 行，含片段预览 |
+| 改名浮层 | `markdocs-rename.png`（`MARKDOCS_RENAME=1`） | 「重命名 01-旧桥 .md」+ 提示「全库指向这个名字的双链与链接会一起改」；索引未就绪时提示会降级为「只改文件名」，故钩子内先同步建索引 |
