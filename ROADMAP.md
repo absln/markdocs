@@ -3,6 +3,22 @@
 目标：把 MarkDocs 从「验证可行性的原型」推到「能每天用的 Typora 替代品」。
 判断标准不是功能数量，而是：**打开一篇真实的长文档、写两小时、不别扭**。
 
+## 0.1.0 交付了什么（2026-12-18 收尾）
+
+一句话：**P0–P6 全部落地**，从"能打开一篇 md"走到"能当默认编辑器、能整书出成品"。
+
+| 块 | 内容 | 验收 |
+| --- | --- | --- |
+| 编辑内核 | 文档模型、三套偏移量、段落级排版缓存、增量排版、撤销栈、IME 组合态 | core 231 项单测 |
+| 中文排版 | 避头尾、中西文间距（0.16em）、收尾标点挤压（0.25em） | `demo-pangu*.md` / `demo-punct.md` 开关对拍 |
+| 结构语法 | 标题 / 列表 / 嵌套列表 / 任务列表 / 表格 / 引用 / 脚注 / 行内公式 / Mermaid | 各 `demo-*.md` + 截图 |
+| 文档工程 | 项目根 `project.md`、索引、`Ctrl+P` 快速打开、双链、反链、改名保引用 | `D:\dev\mdwiki-demo` 端到端 |
+| 视图 | 多标签（可拖拽）、大纲（跟随 + 过滤）、项目文件树、明暗主题、状态栏字数 | `MARKDOCS_*` 钩子截图 |
+| 导入导出 | docx / PDF / HTML → Markdown；HTML / Word / EPUB / 静态站 / 打印版 / 整书 | `examples/export_demo` 真文件校验 |
+| 分发 | 单实例、文件关联（含 UserChoice 检测与 `--take-over`）、`package.ps1` 出绿色包 | 12.3 MB exe / 5.5 MB zip |
+
+未做的（有意冻结）见文末「明确冻结」；已知缺口逐条列在 [README 的"已知缺口"](README.md#已知缺口)。
+
 ## 现状（已完成）
 
 | 能力 | 实现位置 | 验收 |
@@ -19,10 +35,10 @@
 | 引用式链接 / 裸地址、大纲侧栏、脚注、缩进代码块 | `core/*`、`app/main.rs` | 88 项单测 + `markdocs-links-ref.png`、`markdocs-outline.png`、`markdocs-footnotes.png`、`markdocs-code-indent.png` |
 | 明暗主题、最近打开 + 拖拽打开 | `app/main.rs` | 4 项 app 单测 + `markdocs-dark.png`、`markdocs-recent.png` |
 | 多标签 | `app/main.rs` | `markdocs-tabs.png` + `MARKDOCS_TABS/ACTIVE/CLOSE` 钩子逐条验 |
-| 导出 HTML | `core/export.rs` | 12 项单测 + `markdocs-export.html`、`markdocs-export-browser.png` |
+| 导出 HTML / Word / EPUB / 静态站 / 打印版 | `core/export/` | 12 项单测 + `markdocs-export.html`、`markdocs-export-browser.png` |
 | 字号可调 + 主题/字号持久化 | `core/layout.rs`、`app/main.rs` | 单测（缓存重建 + ui.txt 往返）+ `markdocs-font.png` |
 | 代码块语言标签条 + 折叠 | `core/model.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 5 项单测 + `markdocs-code-fold.png`、`markdocs-code-lang.png` |
-| 行间公式（自研盒模型） | `core/math.rs`、`core/inline.rs`、`core/layout.rs`、`core/export.rs`、`app/main.rs` | 9 项单测 + `markdocs-math.png`、`markdocs-math-dark.png` |
+| 行间公式（自研盒模型） | `core/math.rs`、`core/inline.rs`、`core/layout.rs`、`core/export/`、`app/main.rs` | 9 项单测 + `markdocs-math.png`、`markdocs-math-dark.png` |
 | Mermaid 流程图（自研分层布局） | `core/mermaid.rs`、`core/layout.rs`、`app/main.rs` | 10 项单测 + `markdocs-mermaid.png`、`markdocs-mermaid-lr.png`、`markdocs-mermaid-dark.png` |
 | 打开 Word / PDF / HTML（转 Markdown） | `core/import.rs`、`app/main.rs` | 8 项单测 + `markdocs-import-docx.png`、`markdocs-import-html.png`、`markdocs-import-pdf.png` |
 | 中文输入法组合态（拼音占位、下划线、Esc 取消） | `core/editor.rs`、`app/main.rs` | 2 项单测 + `markdocs-ime.png`、`markdocs-ime-esc.png` |
@@ -68,7 +84,7 @@
     未做：列表项右键删除、置顶、按项目分组；拖进来多选只取第一个。
 14. ~~**多标签**~~ ✅ `tabs: Vec<Option<Doc>>` + 活动格存 `None`：切换标签用 `mem::replace` 把活动状态搬回旧格子、把目标格子搬出来，**零 clone**，`Editor` 与全部编辑代码一行未改。`Ctrl+N` / `Ctrl+W` / `Ctrl+Tab` / `Ctrl+Shift+Tab`；标签栏两个以上才出现，活动标签顶部压强调色；关窗确认改成 `any_dirty()`，「保存并关闭」会把所有有路径的脏标签一起写回。
     未做：标签上的关闭按钮、拖拽重排、拆分窗口、把标签状态持久化到下次启动。
-15. ~~**导出 HTML**~~ ✅ `crates/core/src/export.rs`：`to_html` / `body_html` 直接由模型翻译成 HTML（不转回 Markdown 再二次解析），行内样式、链接、图片、脚注引用、表格对齐、任务勾选、列表合并全部覆盖，正文 `<script>` 一律转义；自带一套含 `prefers-color-scheme: dark` 的单文件样式，`Ctrl+Shift+E` 导出。表格单元格在导出时就地跑一遍行内解析，否则会留原始标记。顺手修掉 `Editor::from_markdown` 漏拷 `footnotes` 的 bug。
+15. ~~**导出 HTML**~~ ✅ `crates/core/src/export/`（原 `export.rs`）：`to_html` / `body_html` 直接由模型翻译成 HTML（不转回 Markdown 再二次解析），行内样式、链接、图片、脚注引用、表格对齐、任务勾选、列表合并全部覆盖，正文 `<script>` 一律转义；自带一套含 `prefers-color-scheme: dark` 的单文件样式，`Ctrl+Shift+E` 导出。表格单元格在导出时就地跑一遍行内解析，否则会留原始标记。顺手修掉 `Editor::from_markdown` 漏拷 `footnotes` 的 bug。
     未做：PDF（走系统打印或引 pdfium）、图片内联成 base64、导出时把相对图片路径改写成绝对路径。
 
 ### P3 · 高级排版（按需）
@@ -157,7 +173,7 @@
 - **公式**：不追 KaTeX 全覆盖。行内 `$…$`（#23）已落地，因为它是写作高频；`\begin{aligned}` 环境、`\hat{}`/`\bar{}` 重音、`\left(` 自动长高都不做。
 - **Word / PDF 导入**：一次性转换不是日常路径。`w:styles.xml` 样式继承、页眉页脚、OMML 公式不追。
 - **代码块语言**：17 种够用。语法着色保持词法级，不引 tree-sitter。
-- **导出**：HTML 够了。PDF 走「系统打印成 PDF」，不自研排版（真要做得引 pdfium，几 MB 换一个低频功能，不值）。
+- **导出**：HTML / Word / EPUB / 静态站 / 打印版都做了（0.1.0），但 PDF 仍走「系统打印成 PDF」，不自研排版引擎（真要做得引 pdfium，几 MB 换一个低频功能，不值）；封面、目录样式、epubcheck 外部校验不做。
 
 ## 工程债 / 风险清单
 

@@ -1,18 +1,25 @@
 # MarkDocs 并行开发 · 协作同步卡
 
 > 用途：多人同时改 `D:\dev\MarkDocs` 时避免互相踩踏。**每个新进场的同事先读这一页**。
-> 最后更新：2026-12-18（B 线 B1–B5 全部完成并已合入 master）
+> 最后更新：2026-12-18（**0.1.0 收尾**：A/B/C/D 四线全部合并进 master，worktree 与临时分支已删除，仓库只剩 `master` 一条线）
+
+## 0. 0.1.0 收尾状态（新进场先看这段）
+
+- **单线作业**：`p7/b-index` 已全量合入 master 并删除，`D:\dev\MarkDocs-b` worktree 已 `git worktree remove`。现在只有 `D:\dev\MarkDocs` 一个工作区、`master` 一个分支。
+- **基线**：core 231 + app 33 全绿，`cargo clippy --workspace --all-targets` 零告警，app 编译零告警。
+- **发布**：`.\package.ps1` → `dist\MarkDocs-0.1.0-win64.zip`（exe 12.3 MB / zip 5.5 MB）；本机已装到 `%LOCALAPPDATA%\MarkDocs\`。
+- **本文档定位变化**：下面的"多人并行"约定已经用不上了（不再有并行线），留着是为了记清"哪块归谁、哪些接口冻结"，将来再拆并行任务时直接复用。
 
 ## 1. 现在有几个人在动这个仓库
 
 | 线 | 负责范围 | 工作目录 | 分支 |
 | --- | --- | --- | --- |
 | A | 编辑器内核：布局/断行/查找替换/数据安全 | `D:\dev\MarkDocs` | `master` |
-| B | 项目索引 / 快速打开 / 图片按项目根解析 | `D:\dev\MarkDocs-b`（worktree） | `p7/b-index` |
+| B | 项目索引 / 快速打开 / 双向链接 / 反链 / 改名保引用 | `D:\dev\MarkDocs`（原 worktree `-b`，已合并删除） | `master` |
 | C | 导出：HTML / DOCX / EPUB / 打印 / 静态站 | `D:\dev\MarkDocs` | `master` |
 | D | UI 层：`main.rs` 拆分、视图、主题 | `D:\dev\MarkDocs` | `master` |
 
-**B 线单独开 worktree 的原因（重要）**：`crates/core/src/export/` 当时处于"声明了 `check/docx/epub/print/site` 五个模块但文件还没建"的中间状态，整个 `markdocs-core` 编不过，同目录里任何人都无法跑 `cargo test`。所以 B 线用 `git worktree add D:\dev\MarkDocs-b -b p7/b-index master` 隔离出来。
+**B 线曾经单独开 worktree 的原因（历史记录）**：`crates/core/src/export/` 当时处于"声明了 `check/docx/epub/print/site` 五个模块但文件还没建"的中间状态，整个 `markdocs-core` 编不过，同目录里任何人都无法跑 `cargo test`。所以 B 线用 `git worktree add D:\dev\MarkDocs-b -b p7/b-index master` 隔离出来。收尾时这条分支已全量合回 master。
 
 **给 C 线的请求**：`export/mod.rs` 一旦动了 `mod` 声明，请在同一批改动里把对应文件建出来再提交；中途不要在工作区停留超过一次编译周期。如果不得不留，先在微信/群里说一声"core 暂时编不过，别 pull 别 build"。
 
@@ -68,7 +75,8 @@ pub enum Target { Html, Docx, Epub, Print, Site }
 
 ## 6. 当前基线
 
-- `master` = 视觉取证之后继续收尾：标点挤压（`layout.rs`）、`--take-over` 与 UserChoice 检测（`assoc.rs`）、`package.ps1` 发布包。
+- `master` = 0.1.0 收尾提交，打 tag `v0.1.0`（历史：`cc1d972` 标点挤压/发布包/UserChoice、`36bcdd5` 清死代码、`feadee7` 文档同步，更早见 `git log --oneline`）。
+- 版本记录见 `CHANGELOG.md`，交付摘要见 `ROADMAP.md` 顶部「0.1.0 交付了什么」。
 - app 层编译零警告（`cargo build -p markdocs-app`）。
 - 测试：core 231 + app 33 全绿（`cargo test --workspace`，2026-12-18）。
 - 发布包：`.\package.ps1` → `dist\MarkDocs-0.1.0-win64.zip`（exe 12.3 MB / zip 5.5 MB）；装到 `%LOCALAPPDATA%\MarkDocs\` 后 `MarkDocs.exe --register`。

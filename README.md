@@ -6,29 +6,44 @@
 
 双击就能用，不需要装运行时、不需要账号、不需要联网。数据就是你磁盘上那些 `.md`，用别的编辑器打开、git 管理、网盘同步都照旧——MarkDocs 从不把你的文字锁进自己的格式里。
 
-> 技术验证是手段，不是卖点。README 后半段会讲它怎么用 Rust + GPUI 扛住三件最难的事：文档模型与渲染分离、段落级排版缓存、UTF-8 / UTF-16 / 字素簇三套偏移量互转。产品定位与取舍见 [PRODUCT_ADVICE.md](PRODUCT_ADVICE.md)。
+> 技术验证是手段，不是卖点。README 后半段会讲它怎么用 Rust + GPUI 扛住三件最难的事：文档模型与渲染分离、段落级排版缓存、UTF-8 / UTF-16 / 字素簇三套偏移量互转。功能进度见 [ROADMAP.md](ROADMAP.md)。
 
 ## 结构
 
 ```
-crates/core/          编辑器内核库（可单测、可基准）
+crates/core/          编辑器内核库（可单测、可基准，20 万行级文档实测见文末）
   model.rs            Block / Run / Style / BlockKind / Document
   inline.rs           inline 语法解析、序列化、幽灵标记
   highlight.rs        代码块词法着色（关键字/字符串/注释/数字/类型）
-  layout.rs           断行 + 段落高度缓存（Fenwick 前缀树）
+  layout.rs           断行 + 段落高度缓存（Fenwick 前缀树）+ 中文排版微调
   offsets.rs          UTF-8 ↔ UTF-16 ↔ 字素簇
   editor.rs           光标、选区、输入、撤销、IME 组合
   cache.rs            解析缓存：路径 + 大小 + mtime → 块树（进程内 LRU，最多 8 份）
   math.rs             行间公式：LaTeX 子集解析 + TeX 盒子模型排版
   mermaid.rs          Mermaid flowchart 子集：解析 + 分层布局（不跑外部渲染器）
   import.rs           Word(.docx) / PDF / HTML → Markdown
-  export.rs           导出 HTML（直接翻模型，不重新解析 md）
+  index.rs            项目索引、快速打开、双链解析、反链、改名保引用
+  project.rs          project.md 项目根、图片按项目根解析
+  export/             导出：HTML（export.rs 时代单文件，现为模块）
+    book.rs             Book / Chapter / ExportBundle 模型（纯函数，零 FS）
+    docx.rs / epub.rs / site.rs / print.rs   四种成书形态
+    check.rs            导出前只读检查（断链 / 缺图 / 同名章 / 空章）
 crates/app/           GPUI 视图层（Element + EntityInputHandler）
+  main.rs             视图主体：输入、绘制、动作、快捷键接线
+  theme.rs            明暗主题、颜色与尺寸常量
+  persist.rs          会话 / 最近打开 / 界面状态的落盘（纯文本行）
+  tab.rs / nav.rs     标签状态与项目文件树
+  palette.rs          快速打开、双链跳转、反链、改名浮层
+  outline.rs          大纲面板（跟随滚动 + 过滤）
+  drafts.rs           崩溃/误关的草稿兜底
+  image.rs            图片解码（RGBA → BGRA）与缓存
+  fonts.rs            字形宽度测量（把真实 advance 喂回内核）
+  single.rs           单实例：回环端口转发打开请求
+  assoc.rs            .md 文件关联（HKCU，含 UserChoice 检测）
   menu.rs             顶部菜单四组（文件/编辑/视图/导出）的条目、快捷键与动作表
   status.rs           状态栏文案：本篇字数 · 项目字数 · 已保存/未保存
-  nav.rs              项目文件树扫描（project.md 根下 .md，目录优先，跳过隐藏/target/node_modules）
-  tab.rs              Doc 状态、标签名、按项目恢复标签的规划、标签拖拽
   book_export.rs      成书组装（Book）与导出写盘（HTML/Word/EPUB/静态站/整书）
+  util.rs             零碎工具函数
 vendor/               gpui 0.3.0 / gpui-macros 0.3.0 的本地补丁
 demo.md               功能演示：块级图片与加粗对照
 demo-inline.md        功能演示：段落内与文字同 baseline 的行内图片
@@ -116,6 +131,10 @@ $env:MARKDOCS_OUTLINE='1'; $env:MARKDOCS_SCROLL='4200'; cargo run -p markdocs-ap
 $env:MARKDOCS_OUTLINE='1'; $env:MARKDOCS_OUTLINE_FILTER='第 3'; cargo run -p markdocs-app -- .\demo-outline-long.md  # 大纲过滤
 $env:MARKDOCS_TABS='demo-table.md,demo-footnotes.md'; cargo run -p markdocs-app -- .\demo.md   # 标签栏（每格带 ×，可拖拽重排）
 cargo run -p markdocs-app                        # 不带文件：直接进空白文档，Ctrl+Shift+R 看最近打开
+
+# 打发布包（release + strip → dist\MarkDocs-<版本>-win64.zip）
+.\package.ps1
+.\package.ps1 -Register                           # 打完顺手把 .md 关联指向新包
 
 # 装成「双击 .md 就能用」
 .\target\release\markdocs-app.exe --register     # 把 .md 关联到本程序（写 HKCU，不需要管理员）
@@ -356,7 +375,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - `Ctrl+O` 遇到脏文档只提示、不弹三选一确认层，需要先保存或先关窗放弃。
 - 查找只有"下一个"，没有反向、没有区分大小写开关、不跨块显示周边上下文；关闭面板不会清空上次的查询串，但命中高亮只在面板打开时显示。
 - 大纲支持跟随滚动与关键词过滤了（`Ctrl+Shift+L`），但还不支持折叠/展开子级，也没有「只看 h1/h2」的级别开关；过滤是子串匹配，不是正则或模糊匹配；只有一级到三级的字号区分，更深的小节按三级算。
-- 标签上有关闭按钮、也能拖拽重排了，但不能拆分窗口；拖拽没有插入位置的指示线（松手才知道落到哪），也不能拖出窗口变成新窗口。导出只做 HTML，没有 PDF——按 ROADMAP 的冻结决定走系统打印，不自研排版（否则要引 pdfium，几 MB 换一个低频功能）；导出时图片路径按原样写出去，所以 HTML 要和文档、图片放在一起才看得到图，也不做图片内联成 base64。
+- 标签上有关闭按钮、也能拖拽重排了，但不能拆分窗口；拖拽没有插入位置的指示线（松手才知道落到哪），也不能拖出窗口变成新窗口。导出已有 HTML / Word(.docx) / EPUB / 静态站 / 打印版 HTML（PDF 走系统打印那一版，不自研排版引擎）、以及按 `project.md` 整书导出；但**没有** PDF 直出、封面与目录样式不可配、EPUB 没过 epubcheck 之类的外部校验、静态站不带站内搜索索引。单篇导 HTML 时图片路径按原样写出去，文档与图片要放在一起才看得到图（整书导出才会把图片打进产物）。
 - 表格：跨单元格选区只能整块选（选区高亮按单块区间画，跨行的部分会连成一整条），格内链接不认点击。
 - 只支持 `**` `*` `` ` `` `~~` 四种行内样式；链接支持行内式、引用式与裸地址（`http(s)://`、`www.`、`mailto:`），行内公式支持 `$…$`，但**不保留** `[文字](url "标题")` 里的标题——地址是对的，标题只是不进模型；`$…$` 里的公式同样只认行间公式那套 LaTeX 子集。
 - 引用嵌套只到排版层：`> > x` 画两条竖线、正文右移，但「引用里再嵌列表」仍是平铺（列表块不会因为前面有 `>` 就多缩一层）。
@@ -371,6 +390,8 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 图片逐帧解码没有做后台线程：解码仍在本帧的 `prepaint` 里完成，只是每帧限量一张。所以「一屏 30 张大图」全部出齐要 30 帧（约半秒），期间位置留着占位框而不是空白跳版。
 - Mermaid 只做 flowchart：`sequenceDiagram` / `classDiagram` / `gantt` / `pie` / `stateDiagram` 都不认（会退回显示源码），`subgraph` 分组、`classDef` 配色、点击跳转也不支持；图宽超过版心不缩放（会溢出），不导出到 HTML（导出时仍按代码块写 `<pre>`）。
 - `Ctrl+S` 的物理按键路径没在本机做过自动化验证（Windows 前台锁定，脚本抢不到焦点），但按键映射与"序列化 → 写盘"这条链路已由 `examples/roundtrip` 覆盖。
+- 中文排版微调只压**收尾类**标点（`，。、；：！？）》」`）：开引号/开括号要压左侧，那需要移动字形本身而不是改推进宽度，暂不做；标点挤压在行末也照压（行末半格空白没人看得见，所以没做特例）。
+- 文件关联的最后一公里在系统那边：`.md` 若已有 `UserChoice`（本机是 Typora），`--register` 只能把我们写进「打开方式」列表并给出提示，真要顶掉得用户自己 `--take-over` 或在设置里改——那个键带系统哈希，第三方写会被判篡改。
 
 ## GPUI 0.3.0 在本机编译的补丁
 
