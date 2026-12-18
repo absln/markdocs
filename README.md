@@ -150,7 +150,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 `MARKDOCS_EXPORT_PANEL=1` 启动即把导出面板摆出来（截图用）；`MARKDOCS_ABOUT=1` 摆出「关于」面板（版本 + 快捷键一览）；`MARKDOCS_MENU="file|edit|view|export"` 启动即展开对应菜单下拉；`MARKDOCS_NAV=0` 启动即收起左侧项目导航（默认展开）。
 `MARKDOCS_INSTANCE_PORT=<端口>` 改单实例回环端口（默认 47823）：同一个 worktree 里另跑实例截图、或两个 worktree 同时调试时不会互相转发文件而退出。
 
-`MARKDOCS_BACKLINKS=1` 启动即打开反链面板（`Ctrl+Shift+I` 的物理按键路径抢不到前台）；`MARKDOCS_PANGU=0` 关掉中西文自动间距（对照截图用：开/关各拍一张就能看出空隙差别）。
+`MARKDOCS_BACKLINKS=1` 启动即打开反链面板（`Ctrl+Shift+I` 的物理按键路径抢不到前台）；`MARKDOCS_RENAME=1` 启动即摆出改名浮层（`Ctrl+Shift+M` 同理，且浮层里那行「会改写 N 处引用」需要索引已就绪，钩子会先同步建索引）；`MARKDOCS_PANGU=0` 关掉中西文自动间距（对照截图用：开/关各拍一张就能看出空隙差别，仓库根的 `demo-pangu-lines.md` 就是为此准备的短稿）。
 
 `MARKDOCS_FONT=21` 指定启动字号、`MARKDOCS_ZOOM="+4"` 启动后走一遍缩放动作（`Ctrl+=` 在本机抢不到前台）、`MARKDOCS_UI_FILE=<路径>` 把主题/字号那份状态指到别处（单测就靠它不碰用户真实的那份）。
 

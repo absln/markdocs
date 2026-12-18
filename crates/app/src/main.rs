@@ -6123,6 +6123,21 @@ fn main() {
                         cx.notify();
                     });
                 }
+                // 调试入口：MARKDOCS_RENAME=1 启动即打开改名浮层（截图用）
+                if std::env::var("MARKDOCS_RENAME").is_ok() {
+                    view.update(cx, |v, cx| {
+                        if let Some(p) = v.path.clone() {
+                            v.palette.sync_doc(&p);
+                            v.rename_buf = p
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            v.rename_open = true;
+                            v.status = Some("输入新文件名 · Enter 确认 · Esc 取消".to_string());
+                        }
+                        cx.notify();
+                    });
+                }
                 // 调试入口：MARKDOCS_MENU="file|edit|view|export" 启动即展开对应菜单
                 // （菜单截图用；合成点击在 CI 里打不到真实窗口）
                 if let Ok(spec) = std::env::var("MARKDOCS_MENU") {
