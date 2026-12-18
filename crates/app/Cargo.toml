@@ -7,7 +7,8 @@ description = "MarkDocs 的 GPUI 视图层"
 
 [dependencies]
 markdocs-core = { workspace = true }
-gpui = "0.3"
-gpui_platform = "0.3"
+# 三项目统一：crates.io 官方 gpui 0.3.0 + gpui_platform 0.3.0（见根 rust-toolchain.toml）
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
 # 和 gpui 用同一个 image 版本，Frame 类型才能互通
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }

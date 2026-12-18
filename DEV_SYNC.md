@@ -67,7 +67,7 @@ pub enum Target { Html, Docx, Epub, Print, Site }
 
 ## 5. 环境约定
 
-- 工具链 `rust-toolchain.toml` = `1.98`（**不要用 1.98.1，损坏**）。
+- 工具链 `rust-toolchain.toml` = `1.100.1`（三个项目统一；GPUI 直接用 crates.io 0.3.0，`vendor/` 补丁已删，无需 nightly）。
 - 每条 PowerShell 先 `$env:Path += ";$env:USERPROFILE\.cargo\bin"`；本机 Bash 禁用。
 - 跑 `cargo build` 前先 `Get-Process markdocs-app | Stop-Process -Force`，否则 exe 被占用报 `os error 5`。
 - 每人的 `target/` 独立（worktree 内自带），别共享 `CARGO_TARGET_DIR`，会互相锁。

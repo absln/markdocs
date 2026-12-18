@@ -179,7 +179,7 @@
 
 | 项 | 影响 | 处理 |
 | --- | --- | --- |
-| `vendor/gpui` 是本地补丁 | 上游发版后要重新对 | 升级路径：先删 `[patch.crates-io]` 试编译，报错处只补最小改动；重点看 `Element` trait 与 `paint` 签名、`EntityInputHandler` 的 `bounds_for_range` 是否变。GPUI 尚未稳定，非必要不追新 |
+| ~~`vendor/gpui` 是本地补丁~~ | 已解决：工具链升到 1.100.1 后 `std::mem::DropGuard` / `trim_prefix_suffix` 已稳定，删掉 `[patch.crates-io]` 与 `vendor/`，直接用 crates.io 官方 gpui 0.3.0 | 升级 GPUI 时看 `Element` trait 与 `paint` 签名、`EntityInputHandler` 的 `bounds_for_range` 是否变；GPUI 尚未稳定，非必要不追新 |
 | `overflow_hidden` 对自绘 `Element` 不生效 | 正文超出可视区靠状态栏遮挡 | 已在 `paint` 前用 `bounds` 手动跳过不可见块，别再依赖父级裁剪 |
 | `shape_line` 不能含 `\n` | 一行一段的切分逻辑必须严谨 | 保留现有 debug_assert 兜底 |
 | 图片解码在 UI 线程 | 已按帧限量（#29），但一张超大图仍可能占十几毫秒 | 真要做后台线程得引 `AsyncApp` 那一套；当前用「每帧一张 + 占位高度不跳」换取实现简单，先不引线程 |
