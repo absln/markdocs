@@ -68,11 +68,12 @@ pub enum Target { Html, Docx, Epub, Print, Site }
 
 ## 6. 当前基线
 
-- `master` = `393cd29`（视觉取证：`MARKDOCS_RENAME` 钩子 + `demo-pangu-lines.md` 短稿；此前 `c43789e` 盘古之白/反链接线，`a7c08fe` README，`cb23976`/`6872f77` 间距实现，`9000ea1` B5 端到端，`c0da075` B4 反链，`fdc9646` 合并 B3 与 D 线 UI）。历史：`126db64`（C/D）→ `e4af6c5`（B 线 wiki）→ `d798afc`（A 线避尾）。
+- `master` = 视觉取证之后继续收尾：标点挤压（`layout.rs`）、`--take-over` 与 UserChoice 检测（`assoc.rs`）、`package.ps1` 发布包。
 - app 层编译零警告（`cargo build -p markdocs-app`）。
-- 测试：core 227 + app 31 全绿（`cargo test --workspace`，2026-12-18）。
+- 测试：core 231 + app 33 全绿（`cargo test --workspace`，2026-12-18）。
+- 发布包：`.\package.ps1` → `dist\MarkDocs-0.1.0-win64.zip`（exe 12.3 MB / zip 5.5 MB）；装到 `%LOCALAPPDATA%\MarkDocs\` 后 `MarkDocs.exe --register`。
 - 索引实测（`cargo run --example indexbench`，1000 篇 / 4.9 MB）：建索引 271 ms、查询 3.3 ms → **决定不落盘**，首次 `Ctrl+P` 建一次。
-- A 线剩余：标点挤压（行尾禁则、中西文间距均已完成）。
+- A 线剩余：无（避尾、中西文间距、标点挤压全部完成）。
 - B 线剩余：无（B1–B5 全部完成）。
 
 ## 7. 任务状态板（开工前先看这里；认领 / 进行中 / 完成都改这一节）

@@ -33,6 +33,47 @@ pub(crate) fn reg_add(key: &str, value: &str) -> Result<(), String> {
     }
 }
 
+/// 读某个键下**指定名字**的值（`reg query` 的具名值，不是默认值）。
+pub(crate) fn reg_query_value(key: &str, name: &str) -> Option<String> {
+    let out = std::process::Command::new("reg")
+        .args(["query", key, "/v", name])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .find(|l| l.contains(name))
+        .and_then(|l| l.split("REG_SZ").nth(1).or_else(|| l.split("REG_EXPAND_SZ").nth(1)))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// `.md` 当前到底由谁打开：`UserChoice` 存在时会盖掉我们写的 `HKCU\Software\Classes\.md`。
+///
+/// 这个键带一个系统算出来的哈希，**只有系统自己能改**（设置里的「默认应用」或右键
+/// 「打开方式」），第三方进程写它会被 Windows 判为篡改并弹回。所以这里只负责看清楚
+/// 现状，把该走的手动路径写进返回值，不去硬碰。
+fn user_choice_progid() -> Option<String> {
+    reg_query_value(
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoice",
+        "ProgId",
+    )
+}
+
+/// 根据 UserChoice 的现状给一句人话提示（`None` 表示不用提示）。
+pub(crate) fn userchoice_hint(current: Option<&str>) -> Option<String> {
+    match current {
+        None | Some(PROG_ID) => None,
+        Some(other) => Some(format!(
+            "注意：系统里 .md 现在固定由 {other} 打开（UserChoice 受系统保护，程序改不了）。\
+             要真正双击打开本程序，请右键任一 .md → 打开方式 → 选择其他应用 → MarkDocs，\
+             或在 设置 → 应用 → 默认应用 里把 .md 改掉。"
+        )),
+    }
+}
+
 pub(crate) fn reg_delete_tree(key: &str) {
     let _ = std::process::Command::new("reg")
         .args(["delete", key, "/f"])
@@ -82,7 +123,38 @@ pub(crate) fn register_extension() -> Result<String, String> {
         "MarkDocs",
     )?;
     reg_add(r"HKCU\Software\Classes\.md", PROG_ID)?;
-    Ok(format!("已把 .md 关联到 {exe_s}（双击即用，卸载找 --unregister）"))
+    // 「打开方式 → 选择其他应用」列表里要能看见本程序，靠的是 Applications 这一支；
+    // 它不是默认程序，只是让用户有地方点。
+    let app_key = r"HKCU\Software\Classes\Applications\MarkDocs.exe";
+    reg_add(&format!("{app_key}\\shell\\open\\command"), &format!("\"{exe_s}\" \"%1\""))?;
+    reg_add(&format!("{app_key}\\DefaultIcon"), &format!("\"{exe_s}\",0"))?;
+    reg_add(app_key, "MarkDocs")?;
+    reg_add(&format!("{app_key}\\FriendlyAppName"), "MarkDocs")?;
+
+    let mut msg = format!("已把 .md 关联到 {exe_s}（当前用户级，卸载找 --unregister）");
+    if let Some(hint) = userchoice_hint(user_choice_progid().as_deref()) {
+        msg.push_str(&format!("\n{hint}"));
+    }
+    Ok(msg)
+}
+
+/// 让 `.md` 真正认我们：删掉系统的 `UserChoice`。
+///
+/// 这个键存着「扩展名 → 默认程序」并带一枚系统算出来的哈希，第三方进程**写**它会被
+/// Windows 判成篡改（还会把用户弹回「选择应用」），但**删**它是允许的：删掉之后系统
+/// 退回按 `HKCU\Software\Classes\.md` 找，也就是我们 `--register` 写的那个 ProgID。
+/// 代价是顶掉原来的默认程序（本机是 Typora），所以只在用户显式加 `--take-over` 时才做。
+pub(crate) fn take_over_extension() -> String {
+    reg_delete_tree(
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoice",
+    );
+    match user_choice_progid() {
+        // 删完还有：系统在别处（组策略/漫游配置）又填回来了，只能请人手动改
+        Some(other) => format!(
+            "没能顶掉原来的默认程序（现在仍是 {other}），请到 设置 → 默认应用 里手动选 MarkDocs"
+        ),
+        None => "已清掉 .md 的默认程序记录，现在双击 .md 会走本程序".to_string(),
+    }
 }
 
 pub(crate) fn unregister_extension() -> Result<String, String> {
@@ -96,9 +168,33 @@ pub(crate) fn unregister_extension() -> Result<String, String> {
         _ => reg_delete_tree(r"HKCU\Software\Classes\.md"),
     }
     reg_delete_tree(&format!(r"HKCU\Software\Classes\{PROG_ID}"));
+    // 「打开方式」列表里那一项也跟着撤掉，否则会留一个点了报错的条目
+    reg_delete_tree(r"HKCU\Software\Classes\Applications\MarkDocs.exe");
     if let Some(f) = assoc_backup_file() {
         let _ = std::fs::remove_file(f);
     }
     Ok("已取消 .md 关联".to_string())
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hint_silent_when_free_or_already_ours() {
+        // 没有 UserChoice：我们写的 HKCU\Software\Classes\.md 就是生效的，不用提示
+        assert!(userchoice_hint(None).is_none());
+        // UserChoice 已经指向我们：也不必提示
+        assert!(userchoice_hint(Some(PROG_ID)).is_none());
+    }
+
+    #[test]
+    fn hint_points_at_manual_switch_when_someone_else_owns_it() {
+        // 真机上 .md 被 Typora 的 UserChoice 占着，这是最常见的落地场景
+        let h = userchoice_hint(Some("Applications\\Typora.exe")).unwrap();
+        assert!(h.contains("Typora"), "{h}");
+        // 必须给出用户能自己走的路径，而不是让我们去硬改哈希
+        assert!(h.contains("打开方式") && h.contains("默认应用"), "{h}");
+    }
+}

@@ -10,6 +10,9 @@ license = "MIT OR Apache-2.0"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# 发布包瘦身：去掉符号表、panic 直接 abort（桌面 app 不靠 backtrace 定位线上问题）
+strip = "symbols"
+panic = "abort"
 
 [profile.dev]
 # 排版热路径在 debug 下也要能反映真实手感

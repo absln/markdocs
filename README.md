@@ -46,6 +46,9 @@ demo-quote.md        功能演示：多层引用竖线 + www/mailto 裸地址
 demo-table-rich.md   功能演示：表格格内的粗体/斜体/行内码/删除线与折行
 demo-outline-long.md 功能演示：40 章长文，大纲跟随滚动与过滤（配 `MARKDOCS_SCROLL`）
 demo-import.html     功能演示：HTML 导入（标题/列表/代码块/表格/引用/图片）
+demo-pangu.md        功能演示：中西文间距对拍（该有空隙 / 不该有空隙 / 光标对拍 / 表格不参与）
+demo-pangu-lines.md  功能演示：中西文间距的短版对拍照（一屏内看全四行混排）
+demo-punct.md        功能演示：标点挤压对拍（正文压、表格与行内代码不压）
 demo-icon.png         72×24 的小图标，专为演示"和文字同一行"准备
 make-demo-office.ps1  用本机 Word 生成 demo-import.docx / .pdf（中文正文、列表、表格、图片）
 shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知）
@@ -150,7 +153,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 `MARKDOCS_EXPORT_PANEL=1` 启动即把导出面板摆出来（截图用）；`MARKDOCS_ABOUT=1` 摆出「关于」面板（版本 + 快捷键一览）；`MARKDOCS_MENU="file|edit|view|export"` 启动即展开对应菜单下拉；`MARKDOCS_NAV=0` 启动即收起左侧项目导航（默认展开）。
 `MARKDOCS_INSTANCE_PORT=<端口>` 改单实例回环端口（默认 47823）：同一个 worktree 里另跑实例截图、或两个 worktree 同时调试时不会互相转发文件而退出。
 
-`MARKDOCS_BACKLINKS=1` 启动即打开反链面板（`Ctrl+Shift+I` 的物理按键路径抢不到前台）；`MARKDOCS_RENAME=1` 启动即摆出改名浮层（`Ctrl+Shift+M` 同理，且浮层里那行「会改写 N 处引用」需要索引已就绪，钩子会先同步建索引）；`MARKDOCS_PANGU=0` 关掉中西文自动间距（对照截图用：开/关各拍一张就能看出空隙差别，仓库根的 `demo-pangu-lines.md` 就是为此准备的短稿）。
+`MARKDOCS_BACKLINKS=1` 启动即打开反链面板（`Ctrl+Shift+I` 的物理按键路径抢不到前台）；`MARKDOCS_RENAME=1` 启动即摆出改名浮层（`Ctrl+Shift+M` 同理，且浮层里那行「会改写 N 处引用」需要索引已就绪，钩子会先同步建索引）；`MARKDOCS_PANGU=0` 关掉中西文自动间距（对照截图用：开/关各拍一张就能看出空隙差别，仓库根的 `demo-pangu-lines.md` 就是为此准备的短稿）；`MARKDOCS_PUNCT=0` 关掉全角标点挤压（`demo-punct.md` 是它的对拍稿）。
 
 `MARKDOCS_FONT=21` 指定启动字号、`MARKDOCS_ZOOM="+4"` 启动后走一遍缩放动作（`Ctrl+=` 在本机抢不到前台）、`MARKDOCS_UI_FILE=<路径>` 把主题/字号那份状态指到别处（单测就靠它不碰用户真实的那份）。
 
@@ -225,6 +228,10 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 折行续行悬挂缩进：`Metrics.continuation_indent` 是排版参数而不是绘制偏移——续行缩进会吃掉可用宽度、影响断行位置，所以必须在 `layout_block` 里算，视图层只是把这一行的绘制起点右移同样的量。代码块不缩进。
 - **块级图片**：`![alt](path)` 独占一行时解析成 `BlockKind::Image`，`text` 存 URL、原始行留在 `source` 里。核心只认"原始像素尺寸"这一个数字（由宿主读文件头填进 `Block.image`），据此算保持比例的显示尺寸：宽度取 `min(版心, 原宽)`，高度如实计入块高。核心不认识图片格式，换任何解码器都不用改排版代码。
 - **图片是一个字符**：段落中间出现的 `![alt](url)` 不单独成块，而是把 `U+FFFC`（对象替换字符）写进 `text`，URL 和尺寸挂在旁表 `Block.images` 里。偏移量（UTF-8/UTF-16/字素簇）、光标、选区、撤销因此全部沿用原有逻辑——图片在文本里始终"占一个字符"，不需要第二套坐标系统。序列化时把 `U+FFFC` 还原成 `![alt](url)`（alt 暂未存模型，还原成空 alt）。
+- **中文排版微调**（两项，都可以关）：中西文之间自动留 0.16em 空隙（盘古之白），全角收尾标点（`，。、；：！？）》」`）压掉 0.25em。
+  两者都不是"画的时候缩一下"，而是**改推进宽度**：`Metrics::advance` 把字宽 + 空隙 − 挤压一次算清，量宽、折行、光标、选区、命中测试全部走它，才不会出现"字在这里、光标在那里"。
+  真正的视觉落地靠**断开文本片段**：空隙断在后一个字之前、挤压断在标点之后，新片段在自己的 x 处起画，x 已经含了这笔账。只用 `char_width` 加减而不切片段是没用的——`shape_line` 会按字体自带的全角推进把后一个字摆回原位。
+  0.25em 这个数是实拍定的：先按"压到半宽"写，截图里标点几乎贴住下一个字，收到 0.25em 才既看得出来又不挤。表格单元格与行内代码一律不参与（整格一次成形 / 代码要按原样对齐），`Metrics::without_pangu()` 同时关掉这两项。
 - **行内对象与文字同 baseline 混排**：一行由若干 `Piece` 组成——`Piece::Text { start, end, x }` 和 `Piece::Image { pos, x, w, h }`，每段自带自己的 x 偏移。排版时图片的显示宽高算好后参与行宽累计：小图（放得下、且高度不超过 1.6 倍行高）跟文字挤在同一行、按行底对齐；放不下或太高的图退回"独占一行"，和浏览器遇到大图的行为一致。绘制时逐段 `shape_line` 再各自 `paint` 到自己的 x 上——`shape_line` 不能把 `U+FFFC` 当字形排（GPUI 遇到未知码点会画豆腐块），所以一行必须切成多段来 shape。光标、选区、命中测试都按片段找位置：落在文本段里就 `x_for_index`，落在图片上就取图片左右沿。
   排版上的代价是 `Line` 不再等高：多了 `h` 和 `pieces` 两个字段，块高改成逐行累加，命中测试也从"除法找行"改成"累计高度找行"。这是 inline object 真正的成本所在，比"把图画上去"难的那部分。
 - **图片位置跟着编辑走**：图片在模型里只是一个 `U+FFFC`，位置不会自己漂移，所以每次编辑都要维护 `Block.images` 的偏移——插入文本后续图片右移、删除区间内的图片随之丢弃、回车切块时后半段图片整体迁到新块、退格并块时图片按前块长度平移。不维护的后果是"在图片前面打一个字，保存后文件里图片变成一个裸控制字符"（这条有单测兜着：`typing_before_inline_image_keeps_it_serializable`）。

@@ -42,6 +42,8 @@ pub struct Metrics {
     pub measure: Option<MeasureFn>,
     /// 中西文之间自动留空隙（盘古之白），默认开
     pub pangu: bool,
+    /// 全角收尾标点（，。、；：！？）》」等）压掉一半宽度，默认开
+    pub punct: bool,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -54,6 +56,7 @@ impl std::fmt::Debug for Metrics {
             .field("continuation_indent", &self.continuation_indent)
             .field("measure", &self.measure.is_some())
             .field("pangu", &self.pangu)
+            .field("punct", &self.punct)
             .finish()
     }
 }
@@ -68,6 +71,7 @@ impl Default for Metrics {
             continuation_indent: 0.0,
             measure: None,
             pangu: true,
+            punct: true,
         }
     }
 }
@@ -127,19 +131,38 @@ impl Metrics {
         }
     }
 
+    /// 全角收尾标点要压掉的宽度（返回**负值**，0 表示不压）。
+    ///
+    /// 中文正文里「，。、：；」这类标点的墨迹只占左半边，右边那半格是空白；
+    /// 后面紧跟文字时压掉这半格，整段才不显得字距发虚。开引号/开括号不压
+    /// （它们压的是左侧，需要移动字形本身，不是改推进宽度能解决的）。
+    pub fn squeeze(&self, c: char, style: Style) -> f32 {
+        if !self.punct || style.code {
+            return 0.0;
+        }
+        if squeezable(c) {
+            -self.font_size * PUNCT_SQUEEZE
+        } else {
+            0.0
+        }
+    }
+
     /// 带间距的推进宽度：**所有**量字宽、量光标位置的地方都必须用这一个，
     /// 否则光标会和字画在不同的位置（见 `layout.rs` 里 x_of / wrap / 表格量宽）。
     pub fn advance(&self, prev: Option<char>, c: char, style: Style, scale: f32) -> f32 {
-        self.char_width(c, style, scale) + self.gap(prev, c, style) * scale
+        self.char_width(c, style, scale)
+            + self.gap(prev, c, style) * scale
+            + self.squeeze(c, style) * scale
     }
 
-    /// 关掉中西文间距的副本。
+    /// 关掉中文排版微调的副本（中西文间距 + 标点挤压都关）。
     ///
-    /// 表格单元格是**整格一次成形**再画的（不是一段段拼），加了空隙就会
-    /// 让字形和按 metrics 算出来的光标位置对不上，所以表格里一律不加。
+    /// 表格单元格是**整格一次成形**再画的（不是一段段拼），加了空隙或挤压就会
+    /// 让字形和按 metrics 算出来的光标位置对不上，所以表格里一律不做。
     pub fn without_pangu(&self) -> Metrics {
         Metrics {
             pangu: false,
+            punct: false,
             ..self.clone()
         }
     }
@@ -161,6 +184,28 @@ impl Metrics {
 /// 盘古之白的空隙大小（em 的多少）。0.16em 在 17px 字号下约 2.7px：
 /// 看得出来「分开了」，又不至于像多了个空格。
 const PANGU_GAP: f32 = 0.16;
+
+/// 标点挤压的幅度：全角标点压掉 0.25em（压掉四分之一格）。
+///
+/// 一开始按「压到半宽」写（0.5em），实拍发现字身本来就只用到左边的六成左右，
+/// 压半格后标点几乎贴到下一个字上；0.25em 既看得出收紧，又不会挤。
+const PUNCT_SQUEEZE: f32 = 0.25;
+
+/// 收尾类全角标点：墨迹落在字身左侧，右边那半格压掉不会碰到下一个字。
+fn squeezable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3001}' | '\u{3002}'      // 、。
+        | '\u{FF0C}' | '\u{FF0E}'    // ，．
+        | '\u{FF1A}' | '\u{FF1B}'    // ：；
+        | '\u{FF01}' | '\u{FF1F}'    // ！？
+        | '\u{3009}' | '\u{300B}'    // 〉》
+        | '\u{300D}' | '\u{300F}'    // 」』
+        | '\u{3011}' | '\u{3015}'    // 】〕
+        | '\u{3017}' | '\u{3019}'    // 〗〙
+        | '\u{FF09}' | '\u{FF3D}' | '\u{FF5D}' // ）］｝
+    )
+}
 
 /// 汉字/假名/谚文：这些字和拉丁字母挨着时，中间该有半个空格的距离
 fn is_ideograph(c: char) -> bool {
@@ -1281,11 +1326,16 @@ pub fn layout_block_ex(
         }
 
         let gap = metrics.gap(prev_c, c, style) * scale;
-        let w = metrics.char_width(c, style, scale) + gap;
+        // 挤压和空隙都靠「断开文本片段」落到实处：片段在自己的 x 处起画。
+        // 空隙断在**后一个字之前**；挤压要断在**标点之后**，所以看的是 prev。
+        let squeeze_prev = prev_c
+            .map(|p| metrics.squeeze(p, style) < 0.0)
+            .unwrap_or(false);
+        let w = metrics.advance(prev_c, c, style, scale);
         let next = i + c.len_utf8();
-        // 空隙靠「断开文本片段」落到实处：各片段在自己的 x 处起画，
-        // 片段的 x 已经把空隙算进去了，画出来就是一段空白。不断开的话字形会紧挨着。
-        if gap > 0.0 && text_from < i {
+        if (gap > 0.0 || squeeze_prev) && text_from < i {
+            // 空隙/挤压靠「断开文本片段」落到实处：各片段在自己的 x 处起画，
+            // 片段的 x 已经把空隙与挤压算进去了，画出来就是真的空白/真的收紧。
             close_text(&mut pieces, text_from, i, text_x);
             text_from = i;
             text_x = x;
@@ -1962,6 +2012,111 @@ mod tests {
                 b = next;
             }
         }
+    }
+
+    #[test]
+    fn punct_squeeze_only_closing_punctuation() {
+        let m = Metrics::default();
+        let p = Style::PLAIN;
+        let em = m.font_size;
+        // 收尾标点压掉半格
+        for c in ['，', '。', '、', '：', '；', '！', '？', '）', '》', '」'] {
+            assert!(
+                (m.squeeze(c, p) + em * PUNCT_SQUEEZE).abs() < 0.01,
+                "{c} 应当压半格"
+            );
+        }
+        // 开引号/开括号、普通汉字、西文标点都不压（压左侧要移动字形，不是改推进宽度）
+        for c in ['「', '『', '（', '《', '中', 'A', ',', '.', ' '] {
+            assert_eq!(m.squeeze(c, p), 0.0, "{c} 不该压");
+        }
+        // 代码样式里不压
+        let code = Style {
+            code: true,
+            ..Style::PLAIN
+        };
+        assert_eq!(m.squeeze('，', code), 0.0);
+        // 关掉开关就一律不压
+        let off = Metrics {
+            punct: false,
+            ..Metrics::default()
+        };
+        assert_eq!(off.squeeze('，', p), 0.0);
+    }
+
+    #[test]
+    fn punct_squeeze_shortens_line_and_keeps_caret_aligned() {
+        // 挤压改的是推进宽度，所以行宽要真的变短，而且「算 x / 按 x 找字节」仍然对得上
+        let on = Metrics {
+            max_width: 2000.0,
+            ..Metrics::default()
+        };
+        let off = Metrics {
+            max_width: 2000.0,
+            punct: false,
+            ..Metrics::default()
+        };
+        let text = "排版、断行、避头尾，这三件事都得照顾到。";
+        let block = Block::new(1, BlockKind::Paragraph, text);
+        let a = layout_block(&block, &on, &[]);
+        let b = layout_block(&block, &off, &[]);
+        // 一段话只排一行（宽度给足），直接比这一行的宽度：挤压后必须更短
+        let wa: f32 = a.lines.iter().map(|l| l.width).fold(0.0, f32::max);
+        let wb: f32 = b.lines.iter().map(|l| l.width).fold(0.0, f32::max);
+        assert!(wa < wb - 1.0, "开了挤压应当更短：{wa} vs {wb}");
+        // 4 个收尾标点（、、，。）× 半格
+        assert!((wb - wa - 4.0 * on.font_size * PUNCT_SQUEEZE).abs() < 0.5);
+
+        for (li, line) in a.lines.iter().enumerate() {
+            let mut pos = line.start;
+            while pos < line.end {
+                let next = pos + block.text[pos..].chars().next().unwrap().len_utf8();
+                let base = a.x_of(line.start, &block, &on);
+                let mid = a.x_of(pos, &block, &on) * 0.7 + a.x_of(next, &block, &on) * 0.3;
+                let hit = a.byte_at_x(li, mid - base, &block, &on);
+                assert_eq!(hit, pos, "行 {li} 第 {pos} 字节处点中 {hit}");
+                pos = next;
+            }
+        }
+    }
+
+    #[test]
+    fn punct_squeeze_splits_after_the_mark() {
+        // 挤压要求「标点单独成片、后一个字另起一片」，否则字形仍按字体自带的全角推进画
+        let m = Metrics {
+            max_width: 900.0,
+            ..Metrics::default()
+        };
+        let block = Block::new(1, BlockKind::Paragraph, "断行、避头尾");
+        let l = layout_block(&block, &m, &[]);
+        let texts: Vec<(usize, usize)> = l.lines[0]
+            .pieces
+            .iter()
+            .filter_map(|p| match *p {
+                Piece::Text { start, end, .. } => Some((start, end)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 2, "实际 {texts:?}");
+        // 「断行、」一片（6 字节：断 3 + 行 3 + 、 3 = 9），后半从「避」起
+        assert_eq!(texts[0].0, 0);
+        assert_eq!(block.text[texts[1].0..].chars().next().unwrap(), '避');
+    }
+
+    #[test]
+    fn table_cells_never_get_punct_squeeze() {
+        let m = Metrics::default();
+        let cell = "情况、说明";
+        let plain = cell
+            .chars()
+            .map(|c| m.char_width(c, Style::PLAIN, 1.0))
+            .sum::<f32>();
+        let squeezed = cell
+            .chars()
+            .map(|c| m.advance(None, c, Style::PLAIN, 1.0))
+            .sum::<f32>();
+        assert!(squeezed < plain);
+        assert_eq!(m.without_pangu().squeeze('、', Style::PLAIN), 0.0);
     }
 
     #[test]

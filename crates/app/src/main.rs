@@ -5487,6 +5487,8 @@ fn build_editor(
         measure: None,
         // 中西文自动间距默认开；`MARKDOCS_PANGU=0` 可关（对拍照时更容易看差别）
         pangu: std::env::var("MARKDOCS_PANGU").map(|v| v != "0").unwrap_or(true),
+        // 全角收尾标点压半宽，同样可关：`MARKDOCS_PUNCT=0`
+        punct: std::env::var("MARKDOCS_PUNCT").map(|v| v != "0").unwrap_or(true),
     }
     .with_measure(move |c| {
         // 字宽只在 FONT_SIZE 下量过一次，之后按当前字号线性缩放：
@@ -5576,10 +5578,19 @@ fn build_doc_from_source(
 
 fn main() {
     // 两个只动注册表的开关：做完就退，不用起窗口
+    // `--take-over` 额外做一件事：删掉 UserChoice（系统用它记「.md 默认给谁」）。
+    // 那个键带系统哈希、写不进去，但**删掉**是允许的——删了之后系统就退回看
+    // HKCU\Software\Classes\.md，也就是我们的 ProgID。代价是会顶掉原来那个默认程序，
+    // 所以不放在 --register 里默认干，得用户自己点名要。
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.iter().any(|a| a == "--register" || a == "--unregister") {
         let result = if argv.iter().any(|a| a == "--register") {
-            register_extension()
+            let r = register_extension();
+            if r.is_ok() && argv.iter().any(|a| a == "--take-over") {
+                r.map(|msg| format!("{msg}\n{}", take_over_extension()))
+            } else {
+                r
+            }
         } else {
             unregister_extension()
         };

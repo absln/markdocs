@@ -45,8 +45,10 @@ function Type-Ascii([string]$s) {
   }
 }
 
-$proc = Get-Process -Name markdocs-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$here*" } | Select-Object -First 1
-if (-not $proc) { $proc = Get-Process -Name markdocs-app -ErrorAction SilentlyContinue | Select-Object -First 1 }
+# 进程名：debug 构建是 markdocs-app，release 包里的 exe 改名叫 MarkDocs.exe
+$names = @('markdocs-app', 'MarkDocs')
+$proc = Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$here*" } | Select-Object -First 1
+if (-not $proc) { $proc = Get-Process -Name $names -ErrorAction SilentlyContinue | Select-Object -First 1 }
 if (-not $proc) { throw "app not running" }
 $hwnd = $proc.MainWindowHandle
 [W]::SetForegroundWindow($hwnd) | Out-Null
