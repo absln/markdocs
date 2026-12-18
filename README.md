@@ -70,6 +70,7 @@ make-demo-office.ps1  用本机 Word 生成 demo-import.docx / .pdf（中文正�
 shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知，debug 与 release 包都能抓）
 shot-browser.ps1      抓任意进程主窗口（给"导出的 HTML 在浏览器里长什么样"取证）
 package.ps1           打 Windows 发布包：release 构建 → dist\MarkDocs-<版本>-win64\ → zip
+markdocs-*.png        验证截图：一张对应一个功能点，README / ROADMAP / DEV_SYNC 里按文件名点名引用
 ```
 
 源码仓库：`D:\dev\MarkDocs`。
@@ -144,13 +145,19 @@ cargo test -p markdocs-core
 cargo run --release --example bench -p markdocs-core
 cargo run --release --example cachebench -p markdocs-core   # 解析缓存实测（不给参数就自己造百万字文档）
 
-# 六个验证用的小工具
+# 验证用的小工具（example，都在 crates/core/examples/）
 cargo run -p markdocs-core --example roundtrip -- README.md   # 改一块再写回，看哪些行变了
 cargo run -p markdocs-core --example lines -- "一段文字" 604    # 看这段在给定宽度下怎么断行
 cargo run -p markdocs-core --example pieces -- demo-inline.md 2 # 看某块每行的片段（文本/图片）和 x 偏移
 cargo run -p markdocs-core --example blocks -- demo-ime.md      # 打出每一块的序号（MARKDOCS_CARET 该填几）
 cargo run -p markdocs-core --example mathdump                  # 把公式排版的每个字形/横线坐标打出来
 cargo run -p markdocs-core --example diagram -- demo-mermaid.md # 把流程图的节点/边/标签坐标打出来
+cargo run -p markdocs-core --example tables -- demo-table.md     # 表格：网格是否解析出来 + 二维几何
+cargo run -p markdocs-core --example links -- demo-links.md      # 行内/引用式链接与脚注的解析结果
+cargo run -p markdocs-core --example pangu -- demo-pangu.md      # 中西文间距：每处空隙的宽度
+cargo run -p markdocs-core --example import -- demo-import.docx  # 导入管线：中间 Markdown 与素材清单
+cargo run -p markdocs-core --example indexbench -- D:\dev\mdwiki-demo  # 建索引耗时（快速打开/双链）
+cargo run -p markdocs-core --example export_demo -- out.html demo.md   # 直接看导出 HTML 的样子
 ```
 
 调试光标位置（用来给"图片后面的光标"这类抢不到前台的场景截图取证）：
