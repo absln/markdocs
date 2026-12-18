@@ -33,6 +33,7 @@ New-Item -ItemType Directory -Path $out -Force | Out-Null
 
 Copy-Item $exe (Join-Path $out 'MarkDocs.exe')
 Copy-Item (Join-Path $root 'README.md') $out
+Copy-Item (Join-Path $root 'CHANGELOG.md') $out
 # 附一份简短的使用说明（随包分发，不指向仓库里的相对路径）
 @"
 MarkDocs $ver（Windows x64 绿色版）

@@ -1,0 +1,5 @@
+# 二进制文件别让 git 猜（否则每次改动都会在 diff 里显示 "Bin"）
+*.png  binary
+*.pdf  binary
+*.docx binary
+*.zip  binary
