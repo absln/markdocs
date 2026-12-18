@@ -12,3 +12,7 @@ gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 # 和 gpui 用同一个 image 版本，Frame 类型才能互通
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+
+[build-dependencies]
+# build.rs 用 windres 把 assets/logo.ico 与 VERSIONINFO 嵌进 exe（Windows 专用，见 build.rs）
+embed-resource = "3"

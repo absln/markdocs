@@ -2,6 +2,9 @@
 // 表示：拆成 struct 只会多一层字段名、少一点"就地改"的便利；参数多的几个函数同理（都在一个
 // 绘制流程里，抽 context 结构体反而要来回传可变引用）。
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
+// 发布版是 Windows GUI 子系统：双击 MarkDocs.exe 不再弹控制台黑框。
+// 带命令行开关（--register 等）从终端启动时由 `console` 挂回父控制台输出结果。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 //! MarkDocs 的 GPUI 视图层。
 //!
@@ -35,6 +38,7 @@ use markdocs_core::offsets;
 
 mod assoc;
 mod book_export;
+mod console;
 mod drafts;
 mod draw;
 mod fonts;
@@ -2475,6 +2479,7 @@ fn main() {
     // HKCU\Software\Classes\.md，也就是我们的 ProgID。代价是会顶掉原来那个默认程序，
     // 所以不放在 --register 里默认干，得用户自己点名要。
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    console::attach_parent_for_cli(&argv);
     if argv
         .iter()
         .any(|a| a == "--register" || a == "--unregister")
