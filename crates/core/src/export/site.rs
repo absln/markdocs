@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 
 use super::book::{bundle_images, WikiTable};
-use super::{body_html_ctx, escape, Book, Chapter, ExportBundle, RenderCtx};
 use super::CSS;
+use super::{body_html_ctx, escape, Book, Chapter, ExportBundle, RenderCtx};
 
 fn lang_of(book: &Book) -> &str {
     let l = book.language.trim();
@@ -57,7 +57,10 @@ pub(crate) fn build(book: &Book) -> ExportBundle {
     // 章节在 chapters/ 下，图片在 assets/ 下
     let mut src_map: HashMap<String, String> = HashMap::new();
     for (url, idx) in &images.by_url {
-        src_map.insert(url.clone(), format!("../assets/{}", images.assets[*idx].asset));
+        src_map.insert(
+            url.clone(),
+            format!("../assets/{}", images.assets[*idx].asset),
+        );
     }
     let href_of = |i: usize| format!("ch-{:02}.html", i + 1);
     let ctx = RenderCtx {
@@ -176,7 +179,9 @@ mod tests {
     use crate::export::{build_bundle, Target};
 
     fn sample_book() -> Book {
-        let mut book = Book::new("仙坪谷").with_author("测试作者").with_meta("简介", "一本样书。");
+        let mut book = Book::new("仙坪谷")
+            .with_author("测试作者")
+            .with_meta("简介", "一本样书。");
         book.push_chapter(
             "第一章 山雾",
             "01-山雾.md",
@@ -226,14 +231,21 @@ mod tests {
         let bundle = build_bundle(Target::Site, &book);
         let ch = bundle.get_text("chapters/ch-01.html").unwrap();
         assert!(ch.contains("src=\"./nope.png\""), "{ch}");
-        assert!(bundle.warnings.iter().any(|w| w.contains("缺图")), "{:?}", bundle.warnings);
+        assert!(
+            bundle.warnings.iter().any(|w| w.contains("缺图")),
+            "{:?}",
+            bundle.warnings
+        );
     }
 
     #[test]
     fn empty_book_still_generates_index() {
         let book = Book::new("空");
         let bundle = build_bundle(Target::Site, &book);
-        assert!(bundle.get_text("index.html").unwrap().contains("<h1>空</h1>"));
+        assert!(bundle
+            .get_text("index.html")
+            .unwrap()
+            .contains("<h1>空</h1>"));
         assert!(bundle.warnings.iter().any(|w| w.contains("空书")));
     }
 }

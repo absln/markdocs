@@ -36,4 +36,3 @@ pub(crate) fn urlencode(s: &str) -> String {
     }
     out
 }
-

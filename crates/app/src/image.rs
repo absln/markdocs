@@ -19,7 +19,10 @@ fn doc_root() -> Option<std::path::PathBuf> {
     DOC_ROOT.lock().ok().and_then(|g| g.clone())
 }
 
-pub(crate) fn resolve_image_path(url: &str, base_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+pub(crate) fn resolve_image_path(
+    url: &str,
+    base_dir: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
     if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("data:") {
         return None;
     }
@@ -60,7 +63,10 @@ pub(crate) fn image_size(
 ///
 /// 注意 `RenderImage` 要的是 **BGRA**，而 `image` 解出来是 RGBA，
 /// 得手动交换 R/B 通道 —— 漏了这一步整张图会红蓝互换。
-pub(crate) fn load_image(url: &str, base_dir: Option<&std::path::Path>) -> Option<Arc<RenderImage>> {
+pub(crate) fn load_image(
+    url: &str,
+    base_dir: Option<&std::path::Path>,
+) -> Option<Arc<RenderImage>> {
     let path = resolve_image_path(url, base_dir)?;
     let bytes = std::fs::read(&path).ok()?;
     let img = image::load_from_memory(&bytes).ok()?;
@@ -73,4 +79,3 @@ pub(crate) fn load_image(url: &str, base_dir: Option<&std::path::Path>) -> Optio
     let frame = image::Frame::new(rgba);
     Some(Arc::new(RenderImage::new([frame])))
 }
-

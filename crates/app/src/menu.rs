@@ -189,6 +189,9 @@ mod tests {
     fn dropdown_offsets_align_with_buttons() {
         assert_eq!(dropdown_left(0), TITLE_W);
         assert_eq!(dropdown_left(1), TITLE_W + BUTTON_W);
-        assert!(dropdown_left(3) + 240.0 < 700.0, "700 宽窗口里下拉框不能出界");
+        assert!(
+            dropdown_left(3) + 240.0 < 700.0,
+            "700 宽窗口里下拉框不能出界"
+        );
     }
 }

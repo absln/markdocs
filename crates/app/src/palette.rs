@@ -92,7 +92,9 @@ impl Palette {
     pub fn load_backlinks(&mut self, doc: &Path) {
         self.backlinks.clear();
         self.backlink_cur = 0;
-        let Some(idx) = self.index.as_ref() else { return };
+        let Some(idx) = self.index.as_ref() else {
+            return;
+        };
         let Some(stem) = doc.file_stem().map(|s| s.to_string_lossy().to_string()) else {
             return;
         };
@@ -100,7 +102,9 @@ impl Palette {
             .index_of(doc)
             .or_else(|| idx.index_of(&std::path::PathBuf::from(doc)));
         for b in idx.backlinks(&stem, skip) {
-            let Some(f) = idx.files.get(b.file) else { continue };
+            let Some(f) = idx.files.get(b.file) else {
+                continue;
+            };
             self.backlinks.push((f.path.clone(), b.line, b.text));
         }
     }
@@ -137,8 +141,8 @@ impl Palette {
 
     pub fn backlink_prev(&mut self) {
         if !self.backlinks.is_empty() {
-            self.backlink_cur = (self.backlink_cur + self.backlinks.len() - 1)
-                % self.backlinks.len();
+            self.backlink_cur =
+                (self.backlink_cur + self.backlinks.len() - 1) % self.backlinks.len();
         }
     }
 
@@ -147,10 +151,7 @@ impl Palette {
         if self.index.is_none() {
             return WikiState::Unknown;
         }
-        let key = name
-            .trim()
-            .trim_end_matches(".md")
-            .to_lowercase();
+        let key = name.trim().trim_end_matches(".md").to_lowercase();
         match self.stems.get(&key) {
             None | Some(0) => WikiState::Missing,
             Some(1) => WikiState::Ok,
@@ -263,12 +264,7 @@ impl Palette {
                 let dir = f
                     .path
                     .parent()
-                    .map(|d| {
-                        d.strip_prefix(&root)
-                            .unwrap_or(d)
-                            .display()
-                            .to_string()
-                    })
+                    .map(|d| d.strip_prefix(&root).unwrap_or(d).display().to_string())
                     .unwrap_or_default();
                 Some((name, dir, h.snippet.clone(), i == self.cur))
             })
@@ -281,7 +277,11 @@ impl Palette {
         if self.open {
             format!(
                 "快速打开：{}　({}/{} 项，Enter 打开 · ↑↓ 选 · Esc 取消)",
-                if self.query.is_empty() { "输入文件名或标题" } else { self.query.as_str() },
+                if self.query.is_empty() {
+                    "输入文件名或标题"
+                } else {
+                    self.query.as_str()
+                },
                 self.hits.len().min(PALETTE_ROWS).min(self.hits.len()),
                 total
             )
@@ -321,7 +321,9 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<FileEntry>, budget: &mut usize) 
     if depth > MAX_DEPTH || *budget == 0 || out.len() >= MAX_FILES {
         return;
     }
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     // 排一下序，保证两次扫描顺序一致（面板列表不会跳）
     let mut items: Vec<PathBuf> = Vec::new();
     for e in rd.flatten() {
@@ -350,7 +352,9 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<FileEntry>, budget: &mut usize) 
             if !(lower.ends_with(".md") || lower.ends_with(".markdown")) {
                 continue;
             }
-            let Ok(src) = std::fs::read_to_string(&p) else { continue };
+            let Ok(src) = std::fs::read_to_string(&p) else {
+                continue;
+            };
             out.push(parse_entry(&p, &src));
         }
     }
@@ -409,7 +413,11 @@ mod tests {
         std::fs::write(d.join("b/重复.md"), "# 乙\n").unwrap();
 
         let mut p = Palette::default();
-        assert_eq!(p.wiki_state("01-旧桥"), WikiState::Unknown, "没索引时不判对错");
+        assert_eq!(
+            p.wiki_state("01-旧桥"),
+            WikiState::Unknown,
+            "没索引时不判对错"
+        );
 
         p.rebuild(&d);
         assert_eq!(p.wiki_state("01-旧桥"), WikiState::Ok);

@@ -183,7 +183,13 @@ mod tests {
         let rels: Vec<&str> = list.iter().map(|e| e.rel.as_str()).collect();
         assert_eq!(
             rels,
-            vec!["chapters/", "chapters/part1/", "chapters/part1/deep.md", "chapters/01.md", "preface.md"],
+            vec![
+                "chapters/",
+                "chapters/part1/",
+                "chapters/part1/deep.md",
+                "chapters/01.md",
+                "preface.md"
+            ],
             "目录在前、空目录/隐藏目录/非 md/项目标记都不出现：{rels:?}"
         );
         assert!(list[0].is_dir && list[3].depth == 1 && list[3].path.ends_with("01.md"));

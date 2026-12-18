@@ -15,9 +15,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use super::book::{bundle_images, ext_for, safe_stem, wiki_spans, BundledImages};
-use super::{
-    alt_of, escape, segments_of, Book, Chapter, ExportBundle, SegmentKind,
-};
+use super::{alt_of, escape, segments_of, Book, Chapter, ExportBundle, SegmentKind};
 use crate::model::{Block, BlockKind, Style, Table};
 
 const REL_BASE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -86,12 +84,8 @@ pub(crate) fn build(book: &Book) -> ExportBundle {
             .doc
             .blocks
             .iter()
-            .find(|blk| {
-                !blk.text.trim().is_empty() || !matches!(blk.kind, BlockKind::LinkDef)
-            })
-            .map(|blk| {
-                matches!(blk.kind, BlockKind::Heading(_)) && blk.text.trim() == title.trim()
-            })
+            .find(|blk| !blk.text.trim().is_empty() || !matches!(blk.kind, BlockKind::LinkDef))
+            .map(|blk| matches!(blk.kind, BlockKind::Heading(_)) && blk.text.trim() == title.trim())
             .unwrap_or(false);
         if !starts_with_title {
             let run = b.run_xml(&title, Style::PLAIN, None, false);
@@ -172,11 +166,17 @@ xmlns:dcmitype=\"http://purl.org/dc/dcmitype/\" xmlns:xsi=\"http://www.w3.org/20
     let numbering = numbering_xml(&b.ordered_nums);
 
     let mut entries: Vec<(String, Vec<u8>)> = vec![
-        ("[Content_Types].xml".to_string(), content_types.into_bytes()),
+        (
+            "[Content_Types].xml".to_string(),
+            content_types.into_bytes(),
+        ),
         ("_rels/.rels".to_string(), root_rels.as_bytes().to_vec()),
         ("docProps/core.xml".to_string(), core.into_bytes()),
         ("word/document.xml".to_string(), document.into_bytes()),
-        ("word/styles.xml".to_string(), DOCX_STYLES.as_bytes().to_vec()),
+        (
+            "word/styles.xml".to_string(),
+            DOCX_STYLES.as_bytes().to_vec(),
+        ),
         ("word/numbering.xml".to_string(), numbering.into_bytes()),
         (
             "word/_rels/document.xml.rels".to_string(),
@@ -233,7 +233,11 @@ impl<'a> Builder<'a> {
             return rid.clone();
         }
         let asset = self.images.assets[asset_idx].asset.clone();
-        let rid = self.add_rel(&format!("{REL_BASE}/image"), &format!("media/{asset}"), false);
+        let rid = self.add_rel(
+            &format!("{REL_BASE}/image"),
+            &format!("media/{asset}"),
+            false,
+        );
         self.image_rids.insert(asset_idx, rid.clone());
         rid
     }
@@ -356,7 +360,9 @@ impl<'a> Builder<'a> {
                     if let Some((t, s, h)) = pending.take() {
                         out.push_str(&self.run_xml(&t, s, h.as_deref(), false));
                     }
-                    let Some(img) = b.images.get(*i) else { continue };
+                    let Some(img) = b.images.get(*i) else {
+                        continue;
+                    };
                     let Some(asset_idx) = self.images.by_url.get(&img.url).copied() else {
                         continue;
                     };
@@ -410,8 +416,7 @@ impl<'a> Builder<'a> {
             }
             BlockKind::Paragraph => {
                 let runs = self.inline_runs_xml(b, false);
-                self.blocks_xml
-                    .push_str(&format!("<w:p>{runs}</w:p>\n"));
+                self.blocks_xml.push_str(&format!("<w:p>{runs}</w:p>\n"));
                 self.prev_was_ordered = false;
             }
             BlockKind::Quote => {
@@ -436,16 +441,13 @@ impl<'a> Builder<'a> {
                 } else {
                     1
                 };
-                let mut ppr =
-                    String::from("<w:pPr><w:pStyle w:val=\"ListParagraph\"/>");
+                let mut ppr = String::from("<w:pPr><w:pStyle w:val=\"ListParagraph\"/>");
                 ppr.push_str(&format!(
                     "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"{num_id}\"/></w:numPr>"
                 ));
                 if b.indent > 0 {
                     let left = 720 + (b.indent as i64) * 360;
-                    ppr.push_str(&format!(
-                        "<w:ind w:left=\"{left}\" w:hanging=\"360\"/>"
-                    ));
+                    ppr.push_str(&format!("<w:ind w:left=\"{left}\" w:hanging=\"360\"/>"));
                 }
                 ppr.push_str("</w:pPr>");
                 let mut runs = String::new();
@@ -534,9 +536,8 @@ impl<'a> Builder<'a> {
         if cols == 0 {
             return String::new();
         }
-        let mut out = String::from(
-            "<w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblBorders>",
-        );
+        let mut out =
+            String::from("<w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblBorders>");
         for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
             out.push_str(&format!(
                 "<w:{side} w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/>"
@@ -692,7 +693,12 @@ mod tests {
     }
 
     fn text(zip: &BTreeMap<String, Vec<u8>>, name: &str) -> String {
-        String::from_utf8(zip.get(name).unwrap_or_else(|| panic!("缺少 {name}")).clone()).unwrap()
+        String::from_utf8(
+            zip.get(name)
+                .unwrap_or_else(|| panic!("缺少 {name}"))
+                .clone(),
+        )
+        .unwrap()
     }
 
     fn sample_book() -> Book {
@@ -725,7 +731,11 @@ mod tests {
             "word/_rels/document.xml.rels",
             "word/media/a.png",
         ] {
-            assert!(zip.contains_key(part), "缺少部件 {part}，实际：{:?}", zip.keys().collect::<Vec<_>>());
+            assert!(
+                zip.contains_key(part),
+                "缺少部件 {part}，实际：{:?}",
+                zip.keys().collect::<Vec<_>>()
+            );
         }
         let ct = text(&zip, "[Content_Types].xml");
         assert!(ct.contains("Extension=\"png\""), "{ct}");
@@ -742,7 +752,10 @@ mod tests {
         let doc = text(&zip, "word/document.xml");
         // 标题 / 内联样式
         assert!(doc.contains("<w:pStyle w:val=\"Heading1\"/>"), "{doc}");
-        assert!(doc.contains("<w:t xml:space=\"preserve\">第一章 山雾</w:t>"), "{doc}");
+        assert!(
+            doc.contains("<w:t xml:space=\"preserve\">第一章 山雾</w:t>"),
+            "{doc}"
+        );
         assert!(doc.contains("<w:b/>"), "{doc}");
         assert!(doc.contains("<w:i/>"), "{doc}");
         assert!(doc.contains("<w:strike/>"), "{doc}");
@@ -772,7 +785,11 @@ mod tests {
         let numbering = text(&zip, "word/numbering.xml");
         assert!(numbering.contains("<w:num w:numId=\"3\">"), "{numbering}");
         assert!(numbering.contains("<w:num w:numId=\"4\">"), "{numbering}");
-        assert_eq!(numbering.matches("<w:startOverride").count(), 2, "{numbering}");
+        assert_eq!(
+            numbering.matches("<w:startOverride").count(),
+            2,
+            "{numbering}"
+        );
         // 任务框字形
         assert!(doc.contains("☑"), "{doc}");
         assert!(doc.contains("☐"), "{doc}");
@@ -815,7 +832,11 @@ mod tests {
         let doc = text(&zip, "word/document.xml");
         assert!(!doc.contains("<w:drawing>"), "{doc}");
         assert!(!zip.keys().any(|k| k.starts_with("word/media/")));
-        assert!(bundle.warnings.iter().any(|w| w.contains("缺图")), "{:?}", bundle.warnings);
+        assert!(
+            bundle.warnings.iter().any(|w| w.contains("缺图")),
+            "{:?}",
+            bundle.warnings
+        );
     }
 
     #[test]

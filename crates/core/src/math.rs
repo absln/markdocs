@@ -287,16 +287,19 @@ impl P {
                 }
             }
             // 函数名：正体，前面带一个细间距
-            "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "log" | "ln" | "lg" | "exp"
-            | "max" | "min" | "sup" | "inf" | "det" | "gcd" | "mod" => MExpr::Row(vec![
-                MExpr::Text(name),
-                MExpr::Space(0.08),
-            ]),
+            "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "log" | "ln" | "lg" | "exp" | "max"
+            | "min" | "sup" | "inf" | "det" | "gcd" | "mod" => {
+                MExpr::Row(vec![MExpr::Text(name), MExpr::Space(0.08)])
+            }
             _ => {
                 if let Some(c) = greek(&name) {
                     MExpr::Sym {
                         text: c.to_string(),
-                        italic: name.chars().next().map(|c| c.is_lowercase()).unwrap_or(false),
+                        italic: name
+                            .chars()
+                            .next()
+                            .map(|c| c.is_lowercase())
+                            .unwrap_or(false),
                     }
                 } else if let Some(c) = symbol(&name) {
                     MExpr::Sym {
@@ -548,8 +551,8 @@ fn layout_inner(e: &MExpr, ctx: &Ctx, size: f32) -> MBox {
                 // 关系符 / 二元运算符两侧留气口，否则 `E=mc^2` 挤成一坨
                 let side = match it {
                     MExpr::Sym { text, .. } => match text.as_str() {
-                        "=" | "<" | ">" | "≤" | "≥" | "≠" | "≈" | "≡" | "→" | "←"
-                        | "⇒" | "⇔" | "∈" | "⊂" | "⊆" => 0.26,
+                        "=" | "<" | ">" | "≤" | "≥" | "≠" | "≈" | "≡" | "→" | "←" | "⇒" | "⇔"
+                        | "∈" | "⊂" | "⊆" => 0.26,
                         "+" | "−" | "-" | "±" | "∓" | "×" | "÷" | "·" | "⋅" => 0.18,
                         _ => 0.0,
                     },
@@ -689,10 +692,9 @@ fn layout_inner(e: &MExpr, ctx: &Ctx, size: f32) -> MBox {
             let op = ctx.glyph(text, size * 1.35, false);
             let s = sup.as_ref().map(|e| layout_inner(e, ctx, script * 0.92));
             let sb = sub.as_ref().map(|e| layout_inner(e, ctx, script * 0.92));
-            let w = op
-                .w
-                .max(s.as_ref().map(|x| x.w).unwrap_or(0.0))
-                .max(sb.as_ref().map(|x| x.w).unwrap_or(0.0));
+            let w =
+                op.w.max(s.as_ref().map(|x| x.w).unwrap_or(0.0))
+                    .max(sb.as_ref().map(|x| x.w).unwrap_or(0.0));
             let mut out = MBox {
                 w,
                 asc: op.asc,
@@ -732,9 +734,14 @@ mod tests {
         match &e {
             MExpr::Row(items) => {
                 assert!(matches!(items[0], MExpr::Frac(_, _)));
-                assert!(items
-                    .iter()
-                    .any(|i| matches!(i, MExpr::Script { sup: Some(_), sub: Some(_), .. })));
+                assert!(items.iter().any(|i| matches!(
+                    i,
+                    MExpr::Script {
+                        sup: Some(_),
+                        sub: Some(_),
+                        ..
+                    }
+                )));
             }
             other => panic!("应当解析成 Row，实际 {other:?}"),
         }
@@ -769,9 +776,22 @@ mod tests {
     fn superscript_sits_above_the_base() {
         let e = parse("x^2");
         let b = layout(&e, &m(), 20.0);
-        let base = b.items.iter().find(|i| i.glyph.as_ref().map(|g| g.text == "x") == Some(true)).unwrap();
-        let sup = b.items.iter().find(|i| i.glyph.as_ref().map(|g| g.text == "2") == Some(true)).unwrap();
-        assert!(sup.y < base.y, "上标应当在底数上方：{} vs {}", sup.y, base.y);
+        let base = b
+            .items
+            .iter()
+            .find(|i| i.glyph.as_ref().map(|g| g.text == "x") == Some(true))
+            .unwrap();
+        let sup = b
+            .items
+            .iter()
+            .find(|i| i.glyph.as_ref().map(|g| g.text == "2") == Some(true))
+            .unwrap();
+        assert!(
+            sup.y < base.y,
+            "上标应当在底数上方：{} vs {}",
+            sup.y,
+            base.y
+        );
         // 上标字号更小
         assert!(sup.glyph.as_ref().unwrap().size < base.glyph.as_ref().unwrap().size);
         assert!(sup.x > base.x);
@@ -781,10 +801,16 @@ mod tests {
     fn big_operator_puts_limits_above_and_below() {
         let e = parse(r"\sum_{i=1}^{n} x_i");
         let b = layout(&e, &m(), 20.0);
-        let op = b.items.iter().find(|i| i.glyph.as_ref().map(|g| g.text == "∑") == Some(true));
+        let op = b
+            .items
+            .iter()
+            .find(|i| i.glyph.as_ref().map(|g| g.text == "∑") == Some(true));
         let op = op.expect("应当有求和号");
         // 上下限都在求和号的正上下方：y 一负一正，x 居中
-        assert!(b.items.iter().any(|i| i.y < op.y && (i.x - op.x).abs() < 40.0));
+        assert!(b
+            .items
+            .iter()
+            .any(|i| i.y < op.y && (i.x - op.x).abs() < 40.0));
         assert!(b.items.iter().any(|i| i.y > op.y));
     }
 

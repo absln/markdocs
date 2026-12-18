@@ -32,7 +32,10 @@ pub(crate) fn put(path: &Path, md: &str) {
     }
     let k = key_of(path);
     let _ = std::fs::write(dir.join(format!("{k}.md")), md);
-    let _ = std::fs::write(dir.join(format!("{k}.path")), path.to_string_lossy().as_bytes());
+    let _ = std::fs::write(
+        dir.join(format!("{k}.path")),
+        path.to_string_lossy().as_bytes(),
+    );
 }
 
 /// 保存成功后清掉这一份。

@@ -106,7 +106,6 @@ impl WorkspaceIndex {
             .unwrap_or(false)
     }
 
-
     pub fn remove(&mut self, path: &Path) {
         if let Some(pos) = self.files.iter().position(|f| f.path == path) {
             self.files.remove(pos);
@@ -151,7 +150,10 @@ impl WorkspaceIndex {
             if file_stem_lower(&f.path).contains(&ql) {
                 score += 20;
             }
-            if f.headings.iter().any(|(_, h)| h.to_lowercase().contains(&ql)) {
+            if f.headings
+                .iter()
+                .any(|(_, h)| h.to_lowercase().contains(&ql))
+            {
                 score += 15;
             }
             let (line, snippet) = snippet_for(&f.text, &ql);
@@ -314,7 +316,11 @@ impl WorkspaceIndex {
                 if text.chars().count() > 80 {
                     text = text.chars().take(80).collect::<String>() + "…";
                 }
-                out.push(Backlink { file: i, line: *ln, text });
+                out.push(Backlink {
+                    file: i,
+                    line: *ln,
+                    text,
+                });
             }
         }
         out
@@ -393,10 +399,11 @@ impl WorkspaceIndex {
         }
         let mut plan = RenamePlan::default();
         for (i, f) in self.files.iter().enumerate() {
-            let touches = f
-                .wikis
-                .iter()
-                .any(|(_, t)| t.trim().trim_end_matches(".md").eq_ignore_ascii_case(old_stem));
+            let touches = f.wikis.iter().any(|(_, t)| {
+                t.trim()
+                    .trim_end_matches(".md")
+                    .eq_ignore_ascii_case(old_stem)
+            });
             // 正文里可能只有 `[文字](旧名.md)` 这种普通链接，没有双链：仍要扫一遍
             if !touches {
                 continue;
@@ -656,9 +663,9 @@ pub fn wiki_links(src: &str) -> Vec<String> {
     let mut i = 0;
     while i + 1 < bytes.len() {
         if bytes[i] == '[' && bytes[i + 1] == '[' {
-            if let Some(end) = (i + 2..bytes.len().saturating_sub(1)).find(|&j| {
-                bytes[j] == ']' && bytes[j + 1] == ']'
-            }) {
+            if let Some(end) = (i + 2..bytes.len().saturating_sub(1))
+                .find(|&j| bytes[j] == ']' && bytes[j + 1] == ']')
+            {
                 let name: String = bytes[i + 2..end].iter().collect();
                 let name = name.split('|').next().unwrap_or("").trim().to_string();
                 if !name.is_empty() && !out.contains(&name) {
@@ -791,7 +798,11 @@ mod tests {
         assert!(bl[1].text.contains("那座桥"));
         // 自己指自己不算反链：skip 掉当前文件就没有了
         assert_eq!(idx.backlinks("04-自己", Some(3)).len(), 0);
-        assert_eq!(idx.backlinks("04-自己", None).len(), 1, "不 skip 时自己也是引用者");
+        assert_eq!(
+            idx.backlinks("04-自己", None).len(),
+            1,
+            "不 skip 时自己也是引用者"
+        );
         assert_eq!(idx.backlinks("不存在", None).len(), 0);
     }
 
@@ -831,7 +842,10 @@ mod tests {
         let src = "```md\n[[旧桥]] 和 [a](旧桥.md)\n```\n\n行内 `[[旧桥]]` 不动\n\n外链 [e](https://x/旧桥.md) 不动\n\n[[旧桥]] 要改\n";
         let (out, n) = rewrite_links(src, "旧桥", "新桥");
         assert_eq!(n, 1, "只有正文那一处该改");
-        assert!(out.contains("```md\n[[旧桥]] 和 [a](旧桥.md)\n```"), "围栏代码块原样");
+        assert!(
+            out.contains("```md\n[[旧桥]] 和 [a](旧桥.md)\n```"),
+            "围栏代码块原样"
+        );
         assert!(out.contains("`[[旧桥]]` 不动"), "行内代码原样");
         assert!(out.contains("https://x/旧桥.md"), "外链原样");
         assert!(out.contains("[[新桥]] 要改"));
@@ -879,7 +893,11 @@ mod tests {
                 "丙",
                 Some(std::path::Path::new("D:/book/乙.md")),
                 |p| {
-                    let s = if p.to_string_lossy().ends_with("甲.md") { a_src } else { b_src };
+                    let s = if p.to_string_lossy().ends_with("甲.md") {
+                        a_src
+                    } else {
+                        b_src
+                    };
                     Some((s.to_string(), fnv1a(s.as_bytes())))
                 },
             )
@@ -905,7 +923,9 @@ mod tests {
         ]);
         let r = idx.referrers("乙");
         assert_eq!(r.len(), 2);
-        assert!(r[0].to_string_lossy().ends_with("丙.md") || r[0].to_string_lossy().ends_with("甲.md"));
+        assert!(
+            r[0].to_string_lossy().ends_with("丙.md") || r[0].to_string_lossy().ends_with("甲.md")
+        );
     }
 
     #[test]
@@ -917,7 +937,11 @@ mod tests {
         let a = dir.join("notes/旧桥.md");
         let b = dir.join("索引.md");
         std::fs::write(&a, "# 旧桥\n\n正文\n").unwrap();
-        std::fs::write(&b, "# 索引\n\n见 [[旧桥|那座桥]] 与 [链接](notes/旧桥.md#正文)\n").unwrap();
+        std::fs::write(
+            &b,
+            "# 索引\n\n见 [[旧桥|那座桥]] 与 [链接](notes/旧桥.md#正文)\n",
+        )
+        .unwrap();
 
         let mut files = [a.clone(), b.clone()];
         files.sort();
@@ -943,7 +967,10 @@ mod tests {
 
         let after = std::fs::read_to_string(&b).unwrap();
         assert!(after.contains("[[新桥|那座桥]]"), "{after}");
-        assert!(after.contains("notes/%E6%96%B0%E6%A1%A5.md#正文"), "{after}");
+        assert!(
+            after.contains("notes/%E6%96%B0%E6%A1%A5.md#正文"),
+            "{after}"
+        );
         // 改完再建一次索引：新名字能解析到，旧名字断链
         let entries: Vec<FileEntry> = vec![
             parse_entry(&new_a, &std::fs::read_to_string(&new_a).unwrap()),
@@ -957,10 +984,7 @@ mod tests {
 
     #[test]
     fn parse_entry_takes_h1_and_headings() {
-        let e = entry(
-            "01.md",
-            "# 长夜\n\n## 第一节\n\n正文里提到排版缓存。\n",
-        );
+        let e = entry("01.md", "# 长夜\n\n## 第一节\n\n正文里提到排版缓存。\n");
         assert_eq!(e.title, "长夜");
         assert_eq!(e.headings.len(), 2);
         assert!(e.text.contains("正文里提到排版缓存"));

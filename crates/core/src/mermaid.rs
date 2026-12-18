@@ -87,9 +87,18 @@ pub fn parse(src: &str) -> Option<Graph> {
     let mut named: HashMap<String, usize> = HashMap::new();
     for line in lines {
         // 这些是 Mermaid 的装饰性语句，跳过即可
-        if ["subgraph", "end", "classDef", "class ", "style ", "click ", "linkStyle", "direction"]
-            .iter()
-            .any(|k| line.starts_with(k))
+        if [
+            "subgraph",
+            "end",
+            "classDef",
+            "class ",
+            "style ",
+            "click ",
+            "linkStyle",
+            "direction",
+        ]
+        .iter()
+        .any(|k| line.starts_with(k))
         {
             continue;
         }
@@ -112,12 +121,14 @@ fn parse_head(line: &str) -> Option<Dir> {
         "graph" | "flowchart" => {}
         _ => return None,
     }
-    Some(match it.next().unwrap_or("TD").to_ascii_uppercase().as_str() {
-        "BT" => Dir::BT,
-        "LR" => Dir::LR,
-        "RL" => Dir::RL,
-        _ => Dir::TD,
-    })
+    Some(
+        match it.next().unwrap_or("TD").to_ascii_uppercase().as_str() {
+            "BT" => Dir::BT,
+            "LR" => Dir::LR,
+            "RL" => Dir::RL,
+            _ => Dir::TD,
+        },
+    )
 }
 
 /// 一条语句：`A[文字] --> B(文字) -->|标签| C`
@@ -179,7 +190,12 @@ fn skip_ws(c: &[char], mut i: usize) -> usize {
 }
 
 /// 读一个节点（可能只是引用已声明过的 id），返回节点下标
-fn eat_node(c: &[char], i: &mut usize, g: &mut Graph, named: &mut HashMap<String, usize>) -> Option<usize> {
+fn eat_node(
+    c: &[char],
+    i: &mut usize,
+    g: &mut Graph,
+    named: &mut HashMap<String, usize>,
+) -> Option<usize> {
     let start = *i;
     let mut id = String::new();
     while *i < c.len() && (c[*i].is_alphanumeric() || c[*i] == '_' || c[*i] == '-') {
@@ -266,7 +282,10 @@ fn eat_node(c: &[char], i: &mut usize, g: &mut Graph, named: &mut HashMap<String
 
 fn unquote(s: &str) -> String {
     let t = s.trim();
-    let t = t.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(t);
+    let t = t
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .unwrap_or(t);
     t.replace("<br/>", "\n").replace("<br>", "\n")
 }
 
@@ -440,10 +459,7 @@ pub fn layout_graph(g: &Graph, metrics: &Metrics, size: f32) -> DBox {
     let mut a_cursor = 0.0f32;
     let mut total_b = 0.0f32;
     for row in &rows {
-        let thick = row
-            .iter()
-            .map(|&i| dims[i].0)
-            .fold(0.0f32, f32::max);
+        let thick = row.iter().map(|&i| dims[i].0).fold(0.0f32, f32::max);
         let wide = row
             .iter()
             .enumerate()
@@ -716,7 +732,8 @@ mod tests {
 
     #[test]
     fn parses_head_nodes_and_edges() {
-        let g = parse("graph LR\n  A[开始] --> B{判断}\n  B -->|是| C(结束)\n  B -.-> D((圆))").unwrap();
+        let g = parse("graph LR\n  A[开始] --> B{判断}\n  B -->|是| C(结束)\n  B -.-> D((圆))")
+            .unwrap();
         assert_eq!(g.dir, Dir::LR);
         assert_eq!(g.nodes.len(), 4);
         assert_eq!(g.nodes[0].text, "开始");
@@ -798,7 +815,8 @@ mod tests {
 
     #[test]
     fn edge_label_sits_on_the_last_long_segment() {
-        let g = parse("graph LR\n K{检查} -->|失败| R[重试]\n K -->|通过| T[完成]\n R --> T").unwrap();
+        let g =
+            parse("graph LR\n K{检查} -->|失败| R[重试]\n K -->|通过| T[完成]\n R --> T").unwrap();
         let b = layout_graph(&g, &m(), 16.0);
         let find = |t: &str| b.glyphs.iter().find(|g| g.text == t).cloned().unwrap();
         let (fail, pass) = (find("失败"), find("通过"));

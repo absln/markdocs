@@ -188,9 +188,7 @@ fn tokenize_html(html: &str) -> Vec<Tok> {
         i = (j + 1).min(b.len());
         let self_close = raw.trim_end().ends_with('/');
         let raw = raw.trim_end().trim_end_matches('/').to_string();
-        let name_end = raw
-            .find(|c: char| c.is_whitespace())
-            .unwrap_or(raw.len());
+        let name_end = raw.find(|c: char| c.is_whitespace()).unwrap_or(raw.len());
         let name = raw[..name_end].trim().to_ascii_lowercase();
         if name.is_empty() {
             continue;
@@ -305,7 +303,8 @@ fn decode_entities(s: &str) -> String {
                     "rsquo" => Some('’'),
                     _ => {
                         if let Some(num) = name.strip_prefix('#') {
-                            let v = if let Some(hex) = num.strip_prefix('x').or(num.strip_prefix('X'))
+                            let v = if let Some(hex) =
+                                num.strip_prefix('x').or(num.strip_prefix('X'))
                             {
                                 u32::from_str_radix(hex, 16).ok()
                             } else {
@@ -684,7 +683,10 @@ pub fn html_to_md(html: &str, _stem: &str) -> String {
 
 fn lang_from_class(class: &str) -> String {
     for part in class.split_whitespace() {
-        if let Some(l) = part.strip_prefix("language-").or(part.strip_prefix("lang-")) {
+        if let Some(l) = part
+            .strip_prefix("language-")
+            .or(part.strip_prefix("lang-"))
+        {
             return l.to_string();
         }
     }
@@ -728,7 +730,8 @@ fn render_table(rows: &[Vec<String>]) -> String {
 fn docx_to_md(bytes: &[u8], stem: &str) -> Result<Imported, String> {
     use std::io::Read;
     let reader = std::io::Cursor::new(bytes);
-    let mut zip = zip::ZipArchive::new(reader).map_err(|e| format!("不是有效的 docx（zip 解压失败）：{e}"))?;
+    let mut zip = zip::ZipArchive::new(reader)
+        .map_err(|e| format!("不是有效的 docx（zip 解压失败）：{e}"))?;
     if zip.by_name("word/document.xml").is_err() {
         return Err("这个 docx 里没有 word/document.xml，可能不是 Word 文档".to_string());
     }
@@ -740,7 +743,10 @@ fn docx_to_md(bytes: &[u8], stem: &str) -> Result<Imported, String> {
     let rels_xml = {
         let mut s = String::new();
         if zip.by_name("word/_rels/document.xml.rels").is_ok() {
-            let _ = zip.by_name("word/_rels/document.xml.rels").unwrap().read_to_string(&mut s);
+            let _ = zip
+                .by_name("word/_rels/document.xml.rels")
+                .unwrap()
+                .read_to_string(&mut s);
         }
         s
     };
@@ -748,7 +754,10 @@ fn docx_to_md(bytes: &[u8], stem: &str) -> Result<Imported, String> {
     let numbering = {
         let mut s = String::new();
         if zip.by_name("word/numbering.xml").is_ok() {
-            let _ = zip.by_name("word/numbering.xml").unwrap().read_to_string(&mut s);
+            let _ = zip
+                .by_name("word/numbering.xml")
+                .unwrap()
+                .read_to_string(&mut s);
         }
         parse_numbering(&s)
     };
@@ -847,9 +856,7 @@ fn docx_markdown(
         let level = heading_level(style);
         let mut s = String::new();
         // 块与块之间必须空一行；列表项之间只隔一行，所以这里要补齐
-        if (!is_list || heading_level(style).is_some())
-            && !out.is_empty()
-            && !out.ends_with("\n\n")
+        if (!is_list || heading_level(style).is_some()) && !out.is_empty() && !out.ends_with("\n\n")
         {
             out.push('\n');
         }
@@ -1014,14 +1021,18 @@ fn docx_markdown(
             (false, "w:rPr") => in_rpr = true,
             (true, "w:rPr") => in_rpr = false,
             (false, "w:b") | (false, "w:bCs") => {
-                let on = attr("w:val").map(|v| v != "0" && v != "false").unwrap_or(true);
+                let on = attr("w:val")
+                    .map(|v| v != "0" && v != "false")
+                    .unwrap_or(true);
                 if on {
                     bold = true;
                 }
             }
             (true, "w:b") | (true, "w:bCs") => bold = false,
             (false, "w:i") | (false, "w:iCs") => {
-                let on = attr("w:val").map(|v| v != "0" && v != "false").unwrap_or(true);
+                let on = attr("w:val")
+                    .map(|v| v != "0" && v != "false")
+                    .unwrap_or(true);
                 if on {
                     italic = true;
                 }
@@ -1268,7 +1279,9 @@ fn parse_numbering(xml: &str) -> std::collections::HashMap<String, Vec<bool>> {
         match (end, tag.as_str()) {
             (false, "w:abstractNum") => {
                 if let Some(id) = a("w:abstractNumId") {
-                    abstracts.entry(id.clone()).or_insert_with(|| vec![false; 9]);
+                    abstracts
+                        .entry(id.clone())
+                        .or_insert_with(|| vec![false; 9]);
                     cur_abs = Some(id);
                 }
             }
@@ -1421,8 +1434,7 @@ pub fn pdf_text_to_md(text: &str) -> String {
             // 中文之间不插空格，英文/数字之间插
             let need_space = prev.is_ascii_alphanumeric()
                 && (next.is_ascii_alphanumeric() || matches!(next, '"' | '\'' | '('))
-                || matches!(prev, ',' | ';' | ':' | '.')
-                    && next.is_ascii_alphanumeric();
+                || matches!(prev, ',' | ';' | ':' | '.') && next.is_ascii_alphanumeric();
             if need_space {
                 para.push(' ');
             }
@@ -1467,8 +1479,9 @@ fn looks_like_heading(t: &str) -> bool {
     if n == 0 || n > 26 {
         return false;
     }
-    if t.ends_with(['。', '．', '.', '!', '！', '?', '？', '：', ':', '；', ';', '，', ','])
-    {
+    if t.ends_with([
+        '。', '．', '.', '!', '！', '?', '？', '：', ':', '；', ';', '，', ',',
+    ]) {
         return false;
     }
     if t.contains('，') || t.contains(',') {
@@ -1520,7 +1533,8 @@ mod tests {
 
     #[test]
     fn html_entities_and_nesting() {
-        let html = "<div><h2>A &amp; B</h2><ol><li>one</li><li>two<ul><li>sub</li></ul></li></ol></div>";
+        let html =
+            "<div><h2>A &amp; B</h2><ol><li>one</li><li>two<ul><li>sub</li></ul></li></ol></div>";
         let md = html_to_md(html, "x");
         assert!(md.contains("## A & B"), "{md}");
         assert!(md.contains("1. one"), "{md}");
@@ -1557,15 +1571,24 @@ mod tests {
     fn docx_image_asset() {
         let xml = r#"<w:document><w:body><w:p><w:r><w:drawing><a:blip r:embed="rId5"/></w:drawing></w:r></w:p></w:body></w:document>"#;
         let rels = r#"<Relationships><Relationship Id="rId5" Type="image" Target="media/image1.png"/></Relationships>"#;
-        let (md, assets) = docx_markdown(xml, rels, "报告", &Default::default(), |target: &str, out: &mut Vec<Vec<u8>>| {
-            if target == "word/media/image1.png" {
-                out.push(vec![1, 2, 3]);
-                true
-            } else {
-                false
-            }
-        });
-        assert!(md.contains("![图片](报告.assets/image1.png)") || md.contains("报告.assets/image1.png"), "{md}");
+        let (md, assets) = docx_markdown(
+            xml,
+            rels,
+            "报告",
+            &Default::default(),
+            |target: &str, out: &mut Vec<Vec<u8>>| {
+                if target == "word/media/image1.png" {
+                    out.push(vec![1, 2, 3]);
+                    true
+                } else {
+                    false
+                }
+            },
+        );
+        assert!(
+            md.contains("![图片](报告.assets/image1.png)") || md.contains("报告.assets/image1.png"),
+            "{md}"
+        );
         assert_eq!(assets.len(), 1);
         assert_eq!(assets[0].0, "image1.png");
     }
@@ -1601,6 +1624,9 @@ mod tests {
         assert_eq!(SourceKind::of_path(Path::new("a.DOCX")), SourceKind::Docx);
         assert_eq!(SourceKind::of_path(Path::new("a.htm")), SourceKind::Html);
         assert_eq!(SourceKind::of_path(Path::new("a.pdf")), SourceKind::Pdf);
-        assert_eq!(SourceKind::of_path(Path::new("a.txt")), SourceKind::Markdown);
+        assert_eq!(
+            SourceKind::of_path(Path::new("a.txt")),
+            SourceKind::Markdown
+        );
     }
 }

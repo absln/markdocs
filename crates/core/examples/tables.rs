@@ -2,7 +2,9 @@
 use markdocs_core::editor::Editor;
 
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| "demo-table.md".into());
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "demo-table.md".into());
     let src = std::fs::read_to_string(&path).unwrap();
     let mut e = Editor::from_markdown(&src);
     e.layout.set_max_width(760.0, &e.doc.blocks);

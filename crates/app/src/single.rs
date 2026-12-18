@@ -1,7 +1,7 @@
 //! 单实例：第二个实例把文件路径转给已运行的实例后退出。
 
-use std::io::BufRead;
 use crate::persist::instance_port;
+use std::io::BufRead;
 
 /// 把路径转给已在运行的实例。成功（对端收下了）返回 true。
 pub(crate) fn forward_to_running_instance(files: &[String]) -> bool {
@@ -10,7 +10,8 @@ pub(crate) fn forward_to_running_instance(files: &[String]) -> bool {
         return false;
     }
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], instance_port()));
-    let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250))
+    let Ok(mut s) =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250))
     else {
         return false;
     };
@@ -23,7 +24,7 @@ pub(crate) fn forward_to_running_instance(files: &[String]) -> bool {
 ///
 /// 端口被占说明已经有实例在跑，本函数安静返回——那不是错误。
 pub(crate) fn serve_instance_queue(queue: std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-        let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", instance_port())) else {
+    let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", instance_port())) else {
         return;
     };
     std::thread::spawn(move || {
@@ -62,4 +63,3 @@ pub(crate) fn take_incoming() -> Vec<String> {
 pub(crate) fn has_incoming() -> bool {
     !incoming_queue().lock().unwrap().is_empty()
 }
-

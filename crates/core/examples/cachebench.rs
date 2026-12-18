@@ -59,7 +59,11 @@ fn main() {
 
     let t = std::time::Instant::now();
     let a = markdocs_core::Editor::from_markdown(&src);
-    println!("直接解析（无缓存）    : {:8.2} ms  {} 块", ms(t.elapsed()), a.doc.blocks.len());
+    println!(
+        "直接解析（无缓存）    : {:8.2} ms  {} 块",
+        ms(t.elapsed()),
+        a.doc.blocks.len()
+    );
 
     markdocs_core::cache::global().lock().unwrap().clear();
     let t = std::time::Instant::now();
@@ -72,5 +76,9 @@ fn main() {
 
     let (hits, misses) = markdocs_core::cache::global().lock().unwrap().stats();
     println!("缓存统计：命中 {hits} 次 / 未命中 {misses} 次");
-    assert_eq!(b.doc.blocks.len(), c.doc.blocks.len(), "缓存命中后块数必须一致");
+    assert_eq!(
+        b.doc.blocks.len(),
+        c.doc.blocks.len(),
+        "缓存命中后块数必须一致"
+    );
 }

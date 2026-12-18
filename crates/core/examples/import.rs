@@ -14,9 +14,17 @@ fn main() {
     };
     match markdocs_core::import::from_path(&path) {
         Ok(imp) => {
-            println!("=== {} → {} ===", path.display(), markdocs_core::import::target_path(&path).display());
+            println!(
+                "=== {} → {} ===",
+                path.display(),
+                markdocs_core::import::target_path(&path).display()
+            );
             println!("{}", imp.markdown);
-            println!("=== {} 字 / {} 段资源 ===", imp.markdown.chars().count(), imp.assets.len());
+            println!(
+                "=== {} 字 / {} 段资源 ===",
+                imp.markdown.chars().count(),
+                imp.assets.len()
+            );
             for (name, data) in &imp.assets {
                 println!("  {name}  {} bytes", data.len());
             }

@@ -18,8 +18,8 @@ pub use book::{Book, BookImage, Chapter, ExportBundle, Target};
 
 use std::collections::HashMap;
 
-use book::{wiki_spans, WikiLookup, WikiTable};
 use crate::model::{Align, Block, BlockKind, Document, Style, Table};
+use book::{wiki_spans, WikiLookup, WikiTable};
 
 /// 一段「样式与链接都不变」的行内内容：要么是文字区间，要么是一个对象占位。
 ///
@@ -205,11 +205,12 @@ fn block_html(b: &Block, kind: &BlockKind, ctx: &RenderCtx) -> String {
                         escape(&alt)
                     ),
                     None if ctx.drop_missing_images => {
-                        let shown = if alt.trim().is_empty() { url } else { alt.as_str() };
-                        format!(
-                            "<p class=\"missing-image\">[图片：{}]</p>\n",
-                            escape(shown)
-                        )
+                        let shown = if alt.trim().is_empty() {
+                            url
+                        } else {
+                            alt.as_str()
+                        };
+                        format!("<p class=\"missing-image\">[图片：{}]</p>\n", escape(shown))
                     }
                     None => format!(
                         "<figure><img src=\"{}\" alt=\"{}\"{slash}></figure>\n",
@@ -244,10 +245,7 @@ fn block_html(b: &Block, kind: &BlockKind, ctx: &RenderCtx) -> String {
         }
         // 行间公式：导出保留 `$$...$$` 原文，并放进 `.math` 里留给 MathJax/KaTeX
         // 这类前端脚本接手——生成图片会把公式变成位图，字号一改就糊，不值得
-        BlockKind::Math => format!(
-            "<div class=\"math\">\\[{} \\]</div>\n",
-            escape(&b.text)
-        ),
+        BlockKind::Math => format!("<div class=\"math\">\\[{} \\]</div>\n", escape(&b.text)),
         // 定义行本身不该出现在成品里：它只是别处的引用目标
         BlockKind::LinkDef => String::new(),
         // 列表三种已经在上面合并处理
@@ -264,10 +262,7 @@ fn table_html(t: &Table, ctx: &RenderCtx) -> String {
             Some(Align::Right) => " style=\"text-align:right\"",
             _ => "",
         };
-        out.push_str(&format!(
-            "<th{align}>{}</th>",
-            cell_html(t.cell(0, c), ctx)
-        ));
+        out.push_str(&format!("<th{align}>{}</th>", cell_html(t.cell(0, c), ctx)));
     }
     out.push_str("</tr></thead>\n<tbody>\n");
     for r in 0..t.rows.len() {
@@ -312,7 +307,9 @@ fn inline_html(b: &Block, ctx: &RenderCtx) -> String {
         let style = seg.style;
         match &seg.kind {
             SegmentKind::Image(i) => {
-                let Some(img) = b.images.get(*i) else { continue };
+                let Some(img) = b.images.get(*i) else {
+                    continue;
+                };
                 let src = match ctx.images {
                     Some(map) => match map.get(&img.url) {
                         Some(s) => s.clone(),
@@ -372,12 +369,12 @@ fn inline_html(b: &Block, ctx: &RenderCtx) -> String {
                         if matches!(l.kind, crate::model::LinkKind::Wiki) {
                             // 双链：唯一命中就生成章节链接；断链/歧义保留 `[[名字]]` 现形，
                             // 不静默吞掉（告警由 check 另出）
-                            let resolved = ctx.wiki.and_then(|(table, href_of)| {
-                                match table.lookup(&l.href) {
-                                    WikiLookup::Unique(idx) => Some(href_of(idx)),
-                                    _ => None,
-                                }
-                            });
+                            let resolved =
+                                ctx.wiki
+                                    .and_then(|(table, href_of)| match table.lookup(&l.href) {
+                                        WikiLookup::Unique(idx) => Some(href_of(idx)),
+                                        _ => None,
+                                    });
                             piece = match resolved {
                                 Some(href) => format!(
                                     "<a class=\"wiki\" href=\"{}\">{}</a>",
@@ -454,11 +451,7 @@ pub(crate) fn segments_of(b: &Block) -> Vec<Segment> {
         objects.push((*start, *end, SegmentKind::Footnote(i)));
     }
     for (i, (pos, _src)) in b.inline_math.iter().enumerate() {
-        objects.push((
-            *pos,
-            *pos + obj_char_len,
-            SegmentKind::InlineMath(i),
-        ));
+        objects.push((*pos, *pos + obj_char_len, SegmentKind::InlineMath(i)));
     }
     objects.sort_by_key(|(s, _, _)| *s);
 
@@ -525,9 +518,7 @@ fn style_at(b: &Block, pos: usize) -> Style {
 }
 
 fn link_at(b: &Block, pos: usize) -> Option<usize> {
-    b.links
-        .iter()
-        .position(|l| pos >= l.start && pos < l.end)
+    b.links.iter().position(|l| pos >= l.start && pos < l.end)
 }
 
 /// 从 `![alt](url)` 的原始行里抠 alt；抠不到就空串（宁可少个描述，别猜）
@@ -640,7 +631,10 @@ mod tests {
         let d = doc("| a | b |\n| :-- | --: |\n| 1 | 2 |\n");
         let html = body_html(&d);
         assert!(html.contains("<th>a</th>"), "{html}");
-        assert!(html.contains("<td style=\"text-align:right\">2</td>"), "{html}");
+        assert!(
+            html.contains("<td style=\"text-align:right\">2</td>"),
+            "{html}"
+        );
         assert!(html.contains("<td>1</td>"), "{html}");
     }
 
@@ -667,7 +661,10 @@ mod tests {
     fn links_and_images_become_tags() {
         let d = doc("[文字](https://example.com) 与 ![图](./a.png)\n\n![块图](./b.png)\n");
         let html = body_html(&d);
-        assert!(html.contains("<a href=\"https://example.com\">文字</a>"), "{html}");
+        assert!(
+            html.contains("<a href=\"https://example.com\">文字</a>"),
+            "{html}"
+        );
         assert!(html.contains("src=\"./a.png\""), "{html}");
         assert!(html.contains("alt=\"块图\""), "{html}");
         // 图片原来的 `![]()` 写法不该残留
@@ -695,7 +692,10 @@ mod tests {
     fn link_definitions_do_not_leak_into_output() {
         let d = doc("[a][ref]\n\n[ref]: https://example.com\n");
         let html = body_html(&d);
-        assert!(html.contains("<a href=\"https://example.com\">a</a>"), "{html}");
+        assert!(
+            html.contains("<a href=\"https://example.com\">a</a>"),
+            "{html}"
+        );
         assert!(!html.contains("[ref]:"), "{html}");
     }
 

@@ -12,7 +12,10 @@ use markdocs_core::model::{Block, BlockKind};
 
 fn main() {
     let samples = [
-        ("中英混排", "中文English混排，行内 `code` 不算，标点，。也不加。"),
+        (
+            "中英混排",
+            "中文English混排，行内 `code` 不算，标点，。也不加。",
+        ),
         ("数字", "第 3 章有 12 个表，版本 1.98 之后再说。"),
         ("纯中文", "这一段全是中文，没有任何拉丁字母和数字。"),
         ("纯英文", "This line has no CJK at all, only latin words."),

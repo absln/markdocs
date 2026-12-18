@@ -11,20 +11,20 @@
 //!
 //! 这样拆的意义：排版正确性不依赖窗口，能在 CI 里跑；视图层换掉不影响编辑内核。
 
-use std::sync::atomic::Ordering;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId,
-    KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, PathPromptOptions, RenderImage, ShapedLine, SharedString, Style as GpuiStyle,
-    TextAlign, TextRun, UTF16Selection,
-    StrikethroughStyle, UnderlineStyle, Window, WindowBounds, WindowOptions, actions, div, fill, font, point, px,
-    quad, BorderStyle, PathBuilder, relative, rgba, rgb, size,
+    actions, div, fill, font, point, px, quad, relative, rgb, rgba, size, App, BorderStyle, Bounds,
+    Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, EntityInputHandler,
+    FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, KeyBinding, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, PathBuilder,
+    PathPromptOptions, Pixels, Point, RenderImage, ShapedLine, SharedString, StrikethroughStyle,
+    Style as GpuiStyle, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WindowBounds,
+    WindowOptions,
 };
 use gpui_platform::application;
 
@@ -33,7 +33,6 @@ use markdocs_core::inline;
 use markdocs_core::layout::{Metrics, Piece};
 use markdocs_core::model::{Block, BlockKind, Document, Style as MdStyle};
 use markdocs_core::offsets;
-
 
 mod assoc;
 mod book_export;
@@ -463,7 +462,9 @@ impl MarkDocs {
         if !self.replace_open || self.search_query.is_empty() {
             return;
         }
-        let n = self.editor.replace_all(&self.search_query, &self.replace_with.clone());
+        let n = self
+            .editor
+            .replace_all(&self.search_query, &self.replace_with.clone());
         self.status = Some(if n == 0 {
             format!("没有找到 “{}”", self.search_query)
         } else {
@@ -697,11 +698,13 @@ impl MarkDocs {
         if !self.palette.ready() {
             self.palette.sync_doc(&old);
         }
-        let plan = self.palette.plan_rename(&old_stem, &new_stem, Some(old.as_path()), |p| {
-            let src = std::fs::read_to_string(p).ok()?;
-            let hash = markdocs_core::index::fnv1a(src.as_bytes());
-            Some((src, hash))
-        });
+        let plan = self
+            .palette
+            .plan_rename(&old_stem, &new_stem, Some(old.as_path()), |p| {
+                let src = std::fs::read_to_string(p).ok()?;
+                let hash = markdocs_core::index::fnv1a(src.as_bytes());
+                Some((src, hash))
+            });
         let plan = match plan {
             Ok(p) => p,
             Err(e) => {
@@ -714,7 +717,11 @@ impl MarkDocs {
         let orig: Vec<(std::path::PathBuf, String)> = plan
             .edits
             .iter()
-            .filter_map(|e| std::fs::read_to_string(&e.path).ok().map(|s| (e.path.clone(), s)))
+            .filter_map(|e| {
+                std::fs::read_to_string(&e.path)
+                    .ok()
+                    .map(|s| (e.path.clone(), s))
+            })
             .collect();
         for (i, e) in plan.edits.iter().enumerate() {
             if std::fs::write(&e.path, &e.after).is_err() {
@@ -916,7 +923,8 @@ impl MarkDocs {
                 this.update_in(cx, |v, _, cx| {
                     v.status = Some(match result {
                         Ok(n) => {
-                            let mut s = format!("{} → {}（{n} 个文件）", job.ok_verb(), picked.display());
+                            let mut s =
+                                format!("{} → {}（{n} 个文件）", job.ok_verb(), picked.display());
                             if let Some(w) = notes.first() {
                                 s.push_str(&format!("（{} 处提醒：{w}）", notes.len()));
                             }
@@ -1105,10 +1113,7 @@ impl MarkDocs {
         cx.notify();
     }
     fn toggle_bold(&mut self, _: &ToggleBold, _: &mut Window, cx: &mut Context<Self>) {
-        self.editor.toggle_style(|s| MdStyle {
-            bold: !s.bold,
-            ..s
-        });
+        self.editor.toggle_style(|s| MdStyle { bold: !s.bold, ..s });
         cx.notify();
     }
 
@@ -1133,7 +1138,8 @@ impl MarkDocs {
     /// 第二次按保存才覆盖。二选一是刻意的——自动合并会两边都毁。
     fn save_to(&mut self, path: std::path::PathBuf) -> bool {
         if self.path.as_deref() == Some(path.as_path()) {
-            if let (Some((seen_path, seen_at)), Some(now)) = (self.disk_seen.as_ref(), mtime_of(&path))
+            if let (Some((seen_path, seen_at)), Some(now)) =
+                (self.disk_seen.as_ref(), mtime_of(&path))
             {
                 if seen_path == &path && *seen_at != now && !self.confirm_overwrite {
                     self.confirm_overwrite = true;
@@ -1202,10 +1208,10 @@ impl MarkDocs {
             .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let suggested = self.path.as_ref().and_then(|p| {
-            p.file_name()
-                .map(|n| n.to_string_lossy().to_string())
-        });
+        let suggested = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
         let rx = cx.prompt_for_new_path(&dir, suggested.as_deref().or(Some("untitled.md")));
         cx.spawn_in(window, async move |this, cx| {
             let picked = match rx.await {
@@ -1304,7 +1310,7 @@ impl MarkDocs {
             self.path = new_doc.path;
             self.base_dir = new_doc.base_dir;
             self.images.clear();
-        self.image_pending.clear();
+            self.image_pending.clear();
         }
         // 导入来的文档在硬盘上还不存在，要先当成「有未保存改动」，
         // 否则标签不显示 ● 、关窗也不提醒，用户会以为已经落盘了
@@ -1400,7 +1406,10 @@ impl MarkDocs {
                 continue;
             }
             let Some(path) = d.path.clone() else {
-                self.status = Some(format!("第 {} 个标签还没保存过（无路径），先切过去另存为", i + 1));
+                self.status = Some(format!(
+                    "第 {} 个标签还没保存过（无路径），先切过去另存为",
+                    i + 1
+                ));
                 return false;
             };
             match std::fs::write(&path, d.editor.markdown()) {
@@ -1552,7 +1561,7 @@ impl MarkDocs {
     }
 
     /// Ctrl+Shift+E：导出一份独立 HTML。先弹保存框再问，避免用户挑完路径才被告知没内容；
-/// 生成逻辑在 core（`markdocs_core::export::to_html`），这里只负责路径和状态提示。
+    /// 生成逻辑在 core（`markdocs_core::export::to_html`），这里只负责路径和状态提示。
     fn export_html(&mut self, _: &ExportHtml, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self
             .base_dir
@@ -1638,7 +1647,7 @@ impl MarkDocs {
             self.base_dir = None;
             self.saved_rev = self.editor.revision;
             self.images.clear();
-        self.image_pending.clear();
+            self.image_pending.clear();
             self.status = None;
             self.search_open = false;
             self.sync_project();
@@ -1681,18 +1690,18 @@ impl MarkDocs {
             return;
         }
         // 后台那格：脏的就先不关（和 Ctrl+W 的策略一致），免得悄悄丢改动
-        if self.tabs[idx].as_ref().map(|d| d.is_dirty()).unwrap_or(false) {
+        if self.tabs[idx]
+            .as_ref()
+            .map(|d| d.is_dirty())
+            .unwrap_or(false)
+        {
             self.status = Some("该标签有未保存修改，先切过去保存或 Ctrl+W".to_string());
             cx.notify();
             return;
         }
         self.tabs.remove(idx);
         // 活动格是唯一那个 None，重排后按位置重新认领它，索引自然跟着走
-        self.active_tab = self
-            .tabs
-            .iter()
-            .position(|t| t.is_none())
-            .unwrap_or(0);
+        self.active_tab = self.tabs.iter().position(|t| t.is_none()).unwrap_or(0);
         self.sync_project();
         self.save_session();
         cx.notify();
@@ -1706,11 +1715,7 @@ impl MarkDocs {
         let v = self.tabs.remove(from);
         self.tabs.insert(to, v);
         // 同上：None 那一格挪到哪，活动索引就跟到哪
-        self.active_tab = self
-            .tabs
-            .iter()
-            .position(|t| t.is_none())
-            .unwrap_or(0);
+        self.active_tab = self.tabs.iter().position(|t| t.is_none()).unwrap_or(0);
         cx.notify();
     }
 
@@ -1882,7 +1887,7 @@ impl MarkDocs {
     }
 
     /// 折叠/展开一块代码块。光标在块里时不让折（字会打进看不见的地方），
-/// 和 `Editor::set_caret` 的自动展开是同一个理由。
+    /// 和 `Editor::set_caret` 的自动展开是同一个理由。
     fn toggle_fold_at(&mut self, idx: usize, cx: &mut Context<Self>) {
         if self.editor.caret.block == idx && !self.editor.is_folded(idx) {
             self.status = Some("光标在这个块里，先移开再折叠".to_string());
@@ -2026,11 +2031,13 @@ impl MarkDocs {
             .layout
             .cache_peek(idx)
             .cloned()
-            .unwrap_or_else(|| Arc::new(markdocs_core::layout::layout_block(
-                block,
-                self.editor.layout.metrics(),
-                &[],
-            )));
+            .unwrap_or_else(|| {
+                Arc::new(markdocs_core::layout::layout_block(
+                    block,
+                    self.editor.layout.metrics(),
+                    &[],
+                ))
+            });
         let rel_y = doc_y.as_f32() - block_top;
         // 表格是二维的：先按 y 定行，再按 x 定列，最后单元格内按字宽定字节
         if let Some(t) = &layout.table {
@@ -2039,7 +2046,13 @@ impl MarkDocs {
             let inner = (x - bounds.left() - plan_content_left(bounds, self.outline)).as_f32();
             return Some((
                 idx,
-                t.byte_at(&block.text, row, y_in_row, inner, self.editor.layout.metrics()),
+                t.byte_at(
+                    &block.text,
+                    row,
+                    y_in_row,
+                    inner,
+                    self.editor.layout.metrics(),
+                ),
             ));
         }
         // 行高不再统一（图片行按图片高），所以按累计高度找行，而不是除法
@@ -2074,11 +2087,11 @@ impl MarkDocs {
                     let end = end.min(block.text.len());
                     let mut acc = px0;
                     for (b, c) in block.text[start.min(end)..end].char_indices() {
-                        let w = self
-                            .editor
-                            .layout
-                            .metrics()
-                            .char_width(c, block.style_at(start + b), 1.0);
+                        let w = self.editor.layout.metrics().char_width(
+                            c,
+                            block.style_at(start + b),
+                            1.0,
+                        );
                         let d = (acc - target).abs();
                         if d < best_d {
                             best_d = d;
@@ -2097,15 +2110,18 @@ impl MarkDocs {
                     let d = (l - target).abs().min((r - target).abs());
                     if d < best_d {
                         best_d = d;
-                        best = if target > l + (r - l) * 0.5 { pos + 3 } else { pos };
+                        best = if target > l + (r - l) * 0.5 {
+                            pos + 3
+                        } else {
+                            pos
+                        };
                     }
                 }
             }
         }
         Some((idx, best))
     }
-
-    }
+}
 
 /// 把文档里的图片 URL 解析成本机路径。网络图暂不支持（返回 None）。
 /// 视图层准备一帧所需的数据：可见块 + 每行的字节区间。
@@ -2299,11 +2315,9 @@ impl Element for DocElement {
                 };
                 // 脚注定义行：永久显示一个灰色上标标签，读起来就是「¹  说明」
                 if block.kind == BlockKind::FootnoteDef {
-                    if let Some(sup) = block
-                        .footnotes
-                        .first()
-                        .and_then(|(_, _, label)| markdocs_core::inline::footnote_superscript(label))
-                    {
+                    if let Some(sup) = block.footnotes.first().and_then(|(_, _, label)| {
+                        markdocs_core::inline::footnote_superscript(label)
+                    }) {
                         if !ghost.iter().any(|(p, _)| *p == 0) {
                             ghost.push((0usize, format!("{sup}  ")));
                             ghost.sort_by_key(|(p, _)| *p);
@@ -2339,17 +2353,13 @@ impl Element for DocElement {
                         false,
                     ))
                 } else {
-                    v.editor
-                        .layout
-                        .cache_peek(idx)
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            Arc::new(markdocs_core::layout::layout_block(
-                                &block,
-                                v.editor.layout.metrics(),
-                                &[],
-                            ))
-                        })
+                    v.editor.layout.cache_peek(idx).cloned().unwrap_or_else(|| {
+                        Arc::new(markdocs_core::layout::layout_block(
+                            &block,
+                            v.editor.layout.metrics(),
+                            &[],
+                        ))
+                    })
                 };
                 let mut dy = layout.header;
                 let lines: Vec<LineRef> = layout
@@ -2392,7 +2402,9 @@ impl Element for DocElement {
                                     block_top + lr.dy + (lr.h - h).max(0.0)
                                 };
                                 images.push((x, top, w, h, im.url.clone()));
-                            } else if let Some((_, src)) = block.inline_math.iter().find(|(p2, _)| *p2 == pos) {
+                            } else if let Some((_, src)) =
+                                block.inline_math.iter().find(|(p2, _)| *p2 == pos)
+                            {
                                 // 行内公式：垂直居中在这条行里，绘制时按源码现算字形
                                 let top = if obj_line {
                                     block_top + lr.dy + markdocs_core::layout::OBJ_VGAP * 0.5
@@ -2418,7 +2430,8 @@ impl Element for DocElement {
                     ime,
                     lh,
                     header: layout.header,
-                    folded: matches!(block.kind, BlockKind::CodeFence(_)) && layout.lines.is_empty(),
+                    folded: matches!(block.kind, BlockKind::CodeFence(_))
+                        && layout.lines.is_empty(),
                     fence_info: block.fence_info.clone(),
                     math: layout.math.clone(),
                     diagram: layout.diagram.clone(),
@@ -2511,10 +2524,7 @@ impl Element for DocElement {
         let mut outline_rows: Vec<(Pixels, Pixels, ShapedLine, Pixels)> = Vec::new();
         if outline_open {
             bgs.push(fill(
-                Bounds::new(
-                    bounds.origin,
-                    size(px(OUTLINE_W), bounds.size.height),
-                ),
+                Bounds::new(bounds.origin, size(px(OUTLINE_W), bounds.size.height)),
                 rgb(th().outline_bg),
             ));
             bgs.push(fill(
@@ -2535,16 +2545,13 @@ impl Element for DocElement {
             let visible = ((bounds.size.height.as_f32() - OUTLINE_TOP) / OUTLINE_ROW_H)
                 .floor()
                 .max(1.0);
-            let filter_active =
-                view.update(cx, |v, _| !v.outline_filter.is_empty() || v.outline_filter_on);
+            let filter_active = view.update(cx, |v, _| {
+                !v.outline_filter.is_empty() || v.outline_filter_on
+            });
             let target_scroll = view.update(cx, |v, _| {
                 outline_follow(active_row, headings.len(), visible, v.outline_scroll_rows)
             });
-            if (target_scroll
-                - view.update(cx, |v, _| v.outline_scroll_rows))
-            .abs()
-                > 0.01
-            {
+            if (target_scroll - view.update(cx, |v, _| v.outline_scroll_rows)).abs() > 0.01 {
                 view.update(cx, |v, cx| {
                     v.outline_scroll_rows = target_scroll;
                     cx.notify();
@@ -2578,10 +2585,12 @@ impl Element for DocElement {
                     underline: None,
                     strikethrough: None,
                 };
-                let shaped =
-                    window
-                        .text_system()
-                        .shape_line(SharedString::from(label), px_size, &[run], None);
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(label),
+                    px_size,
+                    &[run],
+                    None,
+                );
                 outline_rows.push((
                     bounds.top() + px(6.0),
                     bounds.left() + px(12.0),
@@ -2590,12 +2599,10 @@ impl Element for DocElement {
                 ));
             }
             for (row, (idx, level, text)) in headings.iter().enumerate() {
-                let top = bounds.top()
-                    + px(OUTLINE_TOP + (row as f32 - scroll_rows) * OUTLINE_ROW_H);
+                let top =
+                    bounds.top() + px(OUTLINE_TOP + (row as f32 - scroll_rows) * OUTLINE_ROW_H);
                 // 完全落在侧栏可视区外的行不用画（自绘不走 overflow 裁剪）
-                if top < bounds.top() + px(OUTLINE_TOP - OUTLINE_ROW_H)
-                    || top > bounds.bottom()
-                {
+                if top < bounds.top() + px(OUTLINE_TOP - OUTLINE_ROW_H) || top > bounds.bottom() {
                     continue;
                 }
                 // 字号按级别递减，缩进按级别递增：三级以内够用，更深的按三级算
@@ -2652,7 +2659,10 @@ impl Element for DocElement {
                     ));
                     // 头部和代码之间的分隔线：折叠时也留着，看着才是一条「标签条」
                     bgs.push(fill(
-                        Bounds::new(point(left, top + px(br.header) - px(1.0)), size(box_w, px(1.0))),
+                        Bounds::new(
+                            point(left, top + px(br.header) - px(1.0)),
+                            size(box_w, px(1.0)),
+                        ),
                         rgb(th().status_sep),
                     ));
                 }
@@ -2703,18 +2713,10 @@ impl Element for DocElement {
                     None,
                 );
                 let chev_x = col_right - px(18.0) - chev_shaped.width();
-                cells.push((
-                    bounds.top() + px(label_y),
-                    chev_x,
-                    chev_shaped,
-                    label_h,
-                ));
+                cells.push((bounds.top() + px(label_y), chev_x, chev_shaped, label_h));
                 // 命中区：整条头部 = 折叠/展开，左侧标签那一小片 = 换语言
                 // （`lang_at` 先查，所以点标签不会顺带折叠）
-                let head_rect = Bounds::new(
-                    point(left, top),
-                    size(box_w, px(br.header.max(1.0))),
-                );
+                let head_rect = Bounds::new(point(left, top), size(box_w, px(br.header.max(1.0))));
                 fold_boxes.push((br.idx, head_rect));
                 lang_boxes.push((
                     br.idx,
@@ -2735,7 +2737,10 @@ impl Element for DocElement {
                 bgs.push(fill(
                     Bounds::new(
                         point(content_x, bounds.top() + px(br.top)),
-                        size(px(table_w), px(t.geo.row_hs.first().copied().unwrap_or(t.geo.row_h))),
+                        size(
+                            px(table_w),
+                            px(t.geo.row_hs.first().copied().unwrap_or(t.geo.row_h)),
+                        ),
                     ),
                     rgb(th().table_header_bg),
                 ));
@@ -2777,8 +2782,7 @@ impl Element for DocElement {
                             if line.spans.is_empty() {
                                 continue;
                             }
-                            let text: String =
-                                line.spans.iter().map(|s| s.text.as_str()).collect();
+                            let text: String = line.spans.iter().map(|s| s.text.as_str()).collect();
                             if text.is_empty() {
                                 continue;
                             }
@@ -2835,11 +2839,15 @@ impl Element for DocElement {
                                     },
                                 });
                             }
-                            let shaped = window
-                                .text_system()
-                                .shape_line(SharedString::from(text), font_px, &runs, None);
+                            let shaped = window.text_system().shape_line(
+                                SharedString::from(text),
+                                font_px,
+                                &runs,
+                                None,
+                            );
                             let x = t.geo.text_x(c, align, line.w);
-                            let y = br.top + t.geo.row_top(r) + t.geo.vpad + li as f32 * t.geo.cell_lh;
+                            let y =
+                                br.top + t.geo.row_top(r) + t.geo.vpad + li as f32 * t.geo.cell_lh;
                             cells.push((
                                 bounds.top() + px(y),
                                 content_x + px(x),
@@ -2874,21 +2882,19 @@ impl Element for DocElement {
                 if let Some(sel) = plan.selection.iter().find(|s| s.block == br.idx) {
                     let start = sel.range.start.min(br.text.len());
                     let end = sel.range.end.min(br.text.len());
-                    let (r0, c0, o0) =
-                        markdocs_core::layout::TableLayout::cell_at(&br.text, start);
+                    let (r0, c0, o0) = markdocs_core::layout::TableLayout::cell_at(&br.text, start);
                     let (r1, c1, o1) = markdocs_core::layout::TableLayout::cell_at(&br.text, end);
                     let (dy0, x0) =
-                        t.geo.caret_in_cell(r0, c0, o0, &layout_metrics, t.grid.align_of(c0));
+                        t.geo
+                            .caret_in_cell(r0, c0, o0, &layout_metrics, t.grid.align_of(c0));
                     let (dy1, x1) =
-                        t.geo.caret_in_cell(r1, c1, o1, &layout_metrics, t.grid.align_of(c1));
+                        t.geo
+                            .caret_in_cell(r1, c1, o1, &layout_metrics, t.grid.align_of(c1));
                     let top = br.top + dy0;
                     let bottom = br.top + dy1 + t.geo.cell_lh;
                     bgs.push(fill(
                         Bounds::new(
-                            point(
-                                content_x + px(x0.min(x1)),
-                                bounds.top() + px(top),
-                            ),
+                            point(content_x + px(x0.min(x1)), bounds.top() + px(top)),
                             size(px((x1 - x0).abs().max(2.0)), px((bottom - top).max(2.0))),
                         ),
                         rgb(th().selection),
@@ -3026,7 +3032,7 @@ impl Element for DocElement {
             let disp = build_display(br);
             // 链接区间换算到显示坐标：两端都取 before（不含插在该位置的幽灵标记），
             // 这样 `[` 和 `](url)` 在光标块里显示成灰标记，不会被染成蓝色下划线
-let link_spans: Vec<(usize, usize, u8)> = br
+            let link_spans: Vec<(usize, usize, u8)> = br
                 .links
                 .iter()
                 .map(|l| {
@@ -3050,11 +3056,7 @@ let link_spans: Vec<(usize, usize, u8)> = br
                 .chain(br.footnotes.iter().map(|(s, e, _)| {
                     // 脚注也一样用链接蓝：它是「可以点过去的引用」
                     let last = disp.before.len().saturating_sub(1);
-                    (
-                        disp.before[(*s).min(last)],
-                        disp.before[(*e).min(last)],
-                        0,
-                    )
+                    (disp.before[(*s).min(last)], disp.before[(*e).min(last)], 0)
                 }))
                 .collect();
             // 代码块只做一次词法扫描，逐行切出着色区间
@@ -3112,9 +3114,12 @@ let link_spans: Vec<(usize, usize, u8)> = br
                                     matches!(br.kind, BlockKind::Heading(_)),
                                 )
                             };
-                            let shaped = window
-                                .text_system()
-                                .shape_line(SharedString::from(slice.to_string()), font_px, &runs, None);
+                            let shaped = window.text_system().shape_line(
+                                SharedString::from(slice.to_string()),
+                                font_px,
+                                &runs,
+                                None,
+                            );
                             shaped_pieces.push((*p, d0, d1, shaped));
                         }
                     }
@@ -3238,9 +3243,12 @@ let link_spans: Vec<(usize, usize, u8)> = br
                             underline: None,
                             strikethrough: None,
                         };
-                        let sm = window
-                            .text_system()
-                            .shape_line(SharedString::from(m), font_px, &[run], None);
+                        let sm = window.text_system().shape_line(
+                            SharedString::from(m),
+                            font_px,
+                            &[run],
+                            None,
+                        );
                         // 多层引用的竖线比一个符号宽，得往左退，否则会压到正文
                         // 多层竖线：左缘固定，每层往右长一条，右端正好停在正文起点左侧
                         let shift = if br.kind == BlockKind::Quote {
@@ -3329,15 +3337,7 @@ let link_spans: Vec<(usize, usize, u8)> = br
             inline_maths: plan
                 .inline_maths
                 .into_iter()
-                .map(|(x, top, w, h, src)| {
-                    (
-                        content_x + px(x),
-                        bounds.top() + px(top),
-                        w,
-                        h,
-                        src,
-                    )
-                })
+                .map(|(x, top, w, h, src)| (content_x + px(x), bounds.top() + px(top), w, h, src))
                 .collect(),
             caret_bounds,
             images,
@@ -3439,14 +3439,7 @@ let link_spans: Vec<(usize, usize, u8)> = br
         }
         let check_marks = std::mem::take(&mut prepaint.check_marks);
         for (at, line) in check_marks {
-            let _ = line.paint(
-                at,
-                px(CHECK_SIZE - 1.0),
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
+            let _ = line.paint(at, px(CHECK_SIZE - 1.0), TextAlign::Left, None, window, cx);
         }
 
         for q in prepaint.hits.drain(..) {
@@ -3467,8 +3460,7 @@ let link_spans: Vec<(usize, usize, u8)> = br
             );
             match data {
                 Some(img) => {
-                    let _ =
-                        window.paint_image(rect, rect, gpui::Corners::default(), img, 0, false);
+                    let _ = window.paint_image(rect, rect, gpui::Corners::default(), img, 0, false);
                 }
                 // 加载失败也要占位，否则整块空白看起来像排版错乱
                 None => window.paint_quad(fill(rect, rgb(th().code_bg))),
@@ -3491,7 +3483,10 @@ let link_spans: Vec<(usize, usize, u8)> = br
         for (top, marker, nest) in prepaint.markers.drain(..) {
             let lh = px(fs() * LINE_RATIO);
             let _ = marker.paint(
-                point(content_x - px(fs() * 1.5) + px(nest), bounds.top() + px(top)),
+                point(
+                    content_x - px(fs() * 1.5) + px(nest),
+                    bounds.top() + px(top),
+                ),
                 lh,
                 TextAlign::Left,
                 None,
@@ -3525,7 +3520,7 @@ fn build_runs(
     base_font: &gpui::Font,
     color: gpui::Hsla,
     font_px: Pixels,
-// 链接的显示区间（已由源区间换算过）；第三项 0 普通链接 / 1 双链 / 2 双链断链
+    // 链接的显示区间（已由源区间换算过）；第三项 0 普通链接 / 1 双链 / 2 双链断链
     links: &[(usize, usize, u8)],
     // 标题块：整块按粗体排，行内 `**` 只是让它还是粗体
     heading: bool,
@@ -3579,7 +3574,7 @@ fn build_runs(
                 .unwrap_or(next_start)
                 .max(p + 1)
                 .min(e);
-let lc: gpui::Hsla = match link.map(|(_, _, t)| t) {
+            let lc: gpui::Hsla = match link.map(|(_, _, t)| t) {
                 // 双链用强调紫，和外部 URL 的蓝区分开；断链标红，一眼看出要修
                 Some(1) => rgb(th().wiki_link).into(),
                 Some(2) => rgb(th().danger).into(),
@@ -3863,7 +3858,11 @@ impl EntityInputHandler for MarkDocs {
         cx.notify();
     }
 
-    fn text_length_utf16(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
         let text = &self.editor.doc.blocks[self.editor.caret.block].text;
         Some(text.encode_utf16().count())
     }
@@ -3876,7 +3875,8 @@ impl EntityInputHandler for MarkDocs {
         self.editor.composition.as_ref().map(|c| {
             let text = &self.editor.doc.blocks[self.editor.caret.block].text;
             let start = self.editor.caret.byte;
-            offsets::byte_to_utf16(text, start)..offsets::byte_to_utf16(text, start) + c.encode_utf16().count()
+            offsets::byte_to_utf16(text, start)
+                ..offsets::byte_to_utf16(text, start) + c.encode_utf16().count()
         })
     }
 
@@ -3896,7 +3896,10 @@ impl EntityInputHandler for MarkDocs {
         self.editor.composition = None;
         // 改名浮层：字符写进新名字，不碰文档
         if self.rename_open {
-            let t: String = new_text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            let t: String = new_text
+                .chars()
+                .filter(|c| *c != '\n' && *c != '\r')
+                .collect();
             if !t.is_empty() {
                 self.rename_buf.push_str(&t);
                 cx.notify();
@@ -3905,7 +3908,10 @@ impl EntityInputHandler for MarkDocs {
         }
         // 大纲过滤输入态：字符写进过滤词，不碰文档
         if self.outline_filter_on {
-            let t: String = new_text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            let t: String = new_text
+                .chars()
+                .filter(|c| *c != '\n' && *c != '\r')
+                .collect();
             if !t.is_empty() {
                 self.outline_filter.push_str(&t);
                 self.outline_scroll_rows = 0.0;
@@ -3915,7 +3921,10 @@ impl EntityInputHandler for MarkDocs {
         }
         // 快速打开面板开着：所有文本输入进过滤串
         if self.palette.open {
-            let t: String = new_text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            let t: String = new_text
+                .chars()
+                .filter(|c| *c != '\n' && *c != '\r')
+                .collect();
             if !t.is_empty() {
                 self.palette.push(&t);
             }
@@ -3984,9 +3993,8 @@ impl EntityInputHandler for MarkDocs {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         // 候选窗贴着光标左沿（宽度只给 2px），别让它按整行盒子居中跑到一边去
-        self.last_caret.map(|b| {
-            Bounds::new(b.origin, size(px(2.0), b.size.height))
-        })
+        self.last_caret
+            .map(|b| Bounds::new(b.origin, size(px(2.0), b.size.height)))
     }
 
     fn character_index_for_point(
@@ -4028,16 +4036,16 @@ impl Render for MarkDocs {
                     .iter()
                     .find(|l| self.editor.caret.byte >= l.start && self.editor.caret.byte <= l.end)
                     .map(|l| {
-                    if matches!(l.kind, markdocs_core::model::LinkKind::Wiki) {
-                        return format!("双链 → {}（Ctrl+点击跳转）", l.href);
-                    }
-                    // 长地址截一下，状态栏不该被一条 URL 撑满
-                    let mut h: String = l.href.chars().take(52).collect();
-                    if h.len() < l.href.len() {
-                        h.push('…');
-                    }
-                    format!("链接 → {h}")
-                })
+                        if matches!(l.kind, markdocs_core::model::LinkKind::Wiki) {
+                            return format!("双链 → {}（Ctrl+点击跳转）", l.href);
+                        }
+                        // 长地址截一下，状态栏不该被一条 URL 撑满
+                        let mut h: String = l.href.chars().take(52).collect();
+                        if h.len() < l.href.len() {
+                            h.push('…');
+                        }
+                        format!("链接 → {h}")
+                    })
             });
         // 字数缓存：只在 revision 变化时重算。100 万字每帧全量数一遍足以把输入延迟拉起来。
         let words = if self.word_cache.0 == self.editor.revision {
@@ -4095,7 +4103,9 @@ impl Render for MarkDocs {
         } else if let Some(h) = link_hint {
             h
         } else {
-            self.status.clone().unwrap_or_else(|| "Ctrl+S 保存".to_string())
+            self.status
+                .clone()
+                .unwrap_or_else(|| "Ctrl+S 保存".to_string())
         };
         let status_color = if self.search_open || self.replace_open {
             rgb(th().accent)
@@ -5456,10 +5466,7 @@ fn write_assets(target: &std::path::Path, assets: &[(String, Vec<u8>)]) -> Strin
     if assets.is_empty() {
         return String::new();
     }
-    let dir = target
-        .parent()
-        .map(|d| d.to_path_buf())
-        .unwrap_or_default();
+    let dir = target.parent().map(|d| d.to_path_buf()).unwrap_or_default();
     for (rel, data) in assets {
         let full = dir.join(rel);
         if let Some(parent) = full.parent() {
@@ -5491,9 +5498,13 @@ fn build_editor(
         continuation_indent: CONT_INDENT,
         measure: None,
         // 中西文自动间距默认开；`MARKDOCS_PANGU=0` 可关（对拍照时更容易看差别）
-        pangu: std::env::var("MARKDOCS_PANGU").map(|v| v != "0").unwrap_or(true),
+        pangu: std::env::var("MARKDOCS_PANGU")
+            .map(|v| v != "0")
+            .unwrap_or(true),
         // 全角收尾标点压半宽，同样可关：`MARKDOCS_PUNCT=0`
-        punct: std::env::var("MARKDOCS_PUNCT").map(|v| v != "0").unwrap_or(true),
+        punct: std::env::var("MARKDOCS_PUNCT")
+            .map(|v| v != "0")
+            .unwrap_or(true),
     }
     .with_measure(move |c| {
         // 字宽只在 FONT_SIZE 下量过一次，之后按当前字号线性缩放：
@@ -5513,7 +5524,10 @@ fn build_editor(
             let doc = build_doc_from_source(source, base_dir, scale);
             if let Some(k) = cache_key.and_then(markdocs_core::cache::FileKey::of) {
                 let blocks = doc.blocks.clone();
-                markdocs_core::cache::global().lock().unwrap().put(k, blocks);
+                markdocs_core::cache::global()
+                    .lock()
+                    .unwrap()
+                    .put(k, blocks);
             }
             doc
         }
@@ -5525,11 +5539,7 @@ fn build_editor(
 ///
 /// 视图层不走 `Editor::from_markdown`，因为还要多做三件事：图片要按真实文件头
 /// 和当前 DPI 折算尺寸、围栏语言名要留给标签栏、嵌套层数要就位。
-fn build_doc_from_source(
-    source: &str,
-    base_dir: Option<&std::path::Path>,
-    scale: f32,
-) -> Document {
+fn build_doc_from_source(source: &str, base_dir: Option<&std::path::Path>, scale: f32) -> Document {
     let mut doc = Document::default();
     for (kind, inl, raw) in inline::parse_document(source) {
         let id = doc.alloc_id();
@@ -5579,8 +5589,6 @@ fn build_doc_from_source(
     doc
 }
 
-
-
 fn main() {
     // 两个只动注册表的开关：做完就退，不用起窗口
     // `--take-over` 额外做一件事：删掉 UserChoice（系统用它记「.md 默认给谁」）。
@@ -5588,7 +5596,10 @@ fn main() {
     // HKCU\Software\Classes\.md，也就是我们的 ProgID。代价是会顶掉原来那个默认程序，
     // 所以不放在 --register 里默认干，得用户自己点名要。
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    if argv.iter().any(|a| a == "--register" || a == "--unregister") {
+    if argv
+        .iter()
+        .any(|a| a == "--register" || a == "--unregister")
+    {
         let result = if argv.iter().any(|a| a == "--register") {
             let r = register_extension();
             if r.is_ok() && argv.iter().any(|a| a == "--take-over") {
@@ -5687,7 +5698,13 @@ fn main() {
                 let note = if note.is_empty() {
                     None
                 } else {
-                    Some(format!("{note}{extra}：按 Ctrl+S 保存为 {}", target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()))
+                    Some(format!(
+                        "{note}{extra}：按 Ctrl+S 保存为 {}",
+                        target
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default()
+                    ))
                 };
                 (src, Some(target), note)
             }
@@ -5737,22 +5754,22 @@ fn main() {
             KeyBinding::new("home", LineStart, None),
             KeyBinding::new("end", LineEnd, None),
             KeyBinding::new("ctrl-shift-o", ToggleOutline, None),
-        KeyBinding::new("ctrl-shift-l", OutlineFilter, None),
+            KeyBinding::new("ctrl-shift-l", OutlineFilter, None),
             KeyBinding::new("ctrl-t", ToggleTheme, None),
             KeyBinding::new("ctrl-shift-r", ToggleRecent, None),
-        KeyBinding::new("ctrl-shift-e", ExportHtml, None),
-        KeyBinding::new("ctrl-=", ZoomIn, None),
-        KeyBinding::new("ctrl--", ZoomOut, None),
-        KeyBinding::new("ctrl-0", ZoomReset, None),
-        KeyBinding::new("ctrl-n", NewTab, None),
-        KeyBinding::new("ctrl-w", CloseTab, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-        KeyBinding::new("ctrl-p", TogglePalette, None),
-        KeyBinding::new("ctrl-shift-b", ToggleExportPanel, None),
-        KeyBinding::new("ctrl-shift-n", ToggleNav, None),
-        KeyBinding::new("ctrl-shift-i", ToggleBacklinks, None),
-        KeyBinding::new("ctrl-shift-m", RenameFile, None),
+            KeyBinding::new("ctrl-shift-e", ExportHtml, None),
+            KeyBinding::new("ctrl-=", ZoomIn, None),
+            KeyBinding::new("ctrl--", ZoomOut, None),
+            KeyBinding::new("ctrl-0", ZoomReset, None),
+            KeyBinding::new("ctrl-n", NewTab, None),
+            KeyBinding::new("ctrl-w", CloseTab, None),
+            KeyBinding::new("ctrl-tab", NextTab, None),
+            KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+            KeyBinding::new("ctrl-p", TogglePalette, None),
+            KeyBinding::new("ctrl-shift-b", ToggleExportPanel, None),
+            KeyBinding::new("ctrl-shift-n", ToggleNav, None),
+            KeyBinding::new("ctrl-shift-i", ToggleBacklinks, None),
+            KeyBinding::new("ctrl-shift-m", RenameFile, None),
         ]);
 
         let bounds = Bounds::centered(None, size(px(700.0), px(462.0)), cx);
@@ -5770,7 +5787,8 @@ fn main() {
                     .as_ref()
                     .and_then(|p| p.parent().map(|d| d.to_path_buf()))
                     .or_else(|| std::env::current_dir().ok());
-                let mut editor = build_editor(window, &source, base_dir.as_deref(), path.as_deref());
+                let mut editor =
+                    build_editor(window, &source, base_dir.as_deref(), path.as_deref());
                 // 调试入口：MARKDOCS_DIRTY=1 让文档一启动就是「已改动」状态，
                 // 用来验证关窗确认层（正常路径要真敲键盘才会变脏）。
                 if std::env::var("MARKDOCS_DIRTY").is_ok() {
@@ -5781,7 +5799,9 @@ fn main() {
                 // 用它就能截图取证。
                 if let Ok(spec) = std::env::var("MARKDOCS_CARET") {
                     if let Some((b, o)) = spec.split_once(':') {
-                        if let (Ok(b), Ok(o)) = (b.trim().parse::<usize>(), o.trim().parse::<usize>()) {
+                        if let (Ok(b), Ok(o)) =
+                            (b.trim().parse::<usize>(), o.trim().parse::<usize>())
+                        {
                             if let Some(blk) = editor.doc.blocks.get(b) {
                                 let at = o.min(blk.text.len());
                                 editor.set_caret(b, at);
@@ -5823,10 +5843,12 @@ fn main() {
                     rename_buf: String::new(),
                     replace_focus: 0,
                     task_boxes: Vec::new(),
-                        fold_boxes: Vec::new(),
-                        lang_boxes: Vec::new(),
-                        lang_menu: None,
-                    outline: std::env::var("MARKDOCS_OUTLINE").map(|v| v != "0").unwrap_or(false),
+                    fold_boxes: Vec::new(),
+                    lang_boxes: Vec::new(),
+                    lang_menu: None,
+                    outline: std::env::var("MARKDOCS_OUTLINE")
+                        .map(|v| v != "0")
+                        .unwrap_or(false),
                     // MARKDOCS_OUTLINE_FILTER="词"：直接带着过滤词把侧栏摆出来
                     outline_filter: std::env::var("MARKDOCS_OUTLINE_FILTER").unwrap_or_default(),
                     outline_filter_on: false,
@@ -5836,11 +5858,15 @@ fn main() {
                     // 打开旧稿走 `Ctrl+Shift+R`（不再一启动就把浮层糊在正文上）。
                     // `MARKDOCS_RECENT=1` 可把浮层拉回来，方便截最近列表。
                     show_recent: path.is_none()
-                        && std::env::var("MARKDOCS_RECENT").map(|v| v == "1").unwrap_or(false)
+                        && std::env::var("MARKDOCS_RECENT")
+                            .map(|v| v == "1")
+                            .unwrap_or(false)
                         && !recent_load().is_empty(),
                     tabs: vec![None],
                     active_tab: 0,
-                    disk_seen: path.as_ref().and_then(|p| mtime_of(p).map(|m| (p.clone(), m))),
+                    disk_seen: path
+                        .as_ref()
+                        .and_then(|p| mtime_of(p).map(|m| (p.clone(), m))),
                     confirm_overwrite: false,
                     draft_last: None,
                     word_cache: (u64::MAX, 0),
@@ -5851,7 +5877,9 @@ fn main() {
                     about_open: std::env::var("MARKDOCS_ABOUT")
                         .map(|v| v == "1")
                         .unwrap_or(false),
-                    nav_open: std::env::var("MARKDOCS_NAV").map(|v| v != "0").unwrap_or(true),
+                    nav_open: std::env::var("MARKDOCS_NAV")
+                        .map(|v| v != "0")
+                        .unwrap_or(true),
                     project_root: None,
                     project_title: String::new(),
                     nav_nodes: Vec::new(),
@@ -5950,7 +5978,10 @@ fn main() {
                     }
                 }
                 // 调试入口：MARKDOCS_CLOSE=1 启动后关掉当前标签（对应 Ctrl+W）
-                if std::env::var("MARKDOCS_CLOSE").map(|v| v == "1").unwrap_or(false) {
+                if std::env::var("MARKDOCS_CLOSE")
+                    .map(|v| v == "1")
+                    .unwrap_or(false)
+                {
                     view.update(cx, |v, cx| v.close_tab(window, cx));
                 }
                 // 单实例：起一个后台监听线程，收别的实例递过来的文件路径。
@@ -5961,21 +5992,22 @@ fn main() {
                 // 只靠 render 消费会让「双击第二个文件」看起来像没反应。
                 {
                     let wake_view = view.clone();
-                    cx.spawn(async move |cx: &mut gpui::AsyncApp| {
-                        loop {
-                            cx.background_executor()
-                                .timer(std::time::Duration::from_millis(200))
-                                .await;
-                            if has_incoming() {
-                                wake_view.update(cx, |_v, cx| cx.notify());
-                            }
+                    cx.spawn(async move |cx: &mut gpui::AsyncApp| loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(200))
+                            .await;
+                        if has_incoming() {
+                            wake_view.update(cx, |_v, cx| cx.notify());
                         }
                     })
                     .detach();
                 }
                 // 调试入口：MARKDOCS_SAVE=1 启动后立刻保存一次（对应 Ctrl+S）。
                 // Ctrl+S 的物理按键路径在本机抢不到前台，验证「导入后落成同名 .md」只能走这里。
-                if std::env::var("MARKDOCS_SAVE").map(|v| v == "1").unwrap_or(false) {
+                if std::env::var("MARKDOCS_SAVE")
+                    .map(|v| v == "1")
+                    .unwrap_or(false)
+                {
                     view.update(cx, |v, cx| {
                         if let Some(p) = v.path.clone() {
                             v.save_to(p);
@@ -5996,7 +6028,10 @@ fn main() {
                 }
                 // 调试入口：MARKDOCS_ESC=1 启动后按一次 Esc。
                 // 抢不到前台就没法真按键，组合态的「Esc 只取消拼音」只能这样验。
-                if std::env::var("MARKDOCS_ESC").map(|v| v == "1").unwrap_or(false) {
+                if std::env::var("MARKDOCS_ESC")
+                    .map(|v| v == "1")
+                    .unwrap_or(false)
+                {
                     view.update(cx, |v, cx| v.escape(&Escape, window, cx));
                 }
                 // 调试入口：MARKDOCS_ZOOM="+3" / "-2" / "0" 启动后就走一遍缩放动作
@@ -6013,7 +6048,7 @@ fn main() {
                     }
                 }
                 // 调试入口：MARKDOCS_FOLD="0,3" 启动即折叠这些代码块（鼠标点击注入不进来，
-// 折叠态只能这样截图）；MARKDOCS_LANG="0=rust,2=sql" 启动即给这些块换语言
+                // 折叠态只能这样截图）；MARKDOCS_LANG="0=rust,2=sql" 启动即给这些块换语言
                 if let Ok(spec) = std::env::var("MARKDOCS_FOLD") {
                     view.update(cx, |v, cx| {
                         for part in spec.split(',') {
@@ -6062,11 +6097,10 @@ fn main() {
                             .map(|s| s.to_string_lossy().to_string())
                             .unwrap_or_else(|| "未命名".to_string());
                         let html = markdocs_core::export::to_html(&v.editor.doc, &stem);
-                        v.status =
-                            Some(match std::fs::write(&target, html) {
-                                Ok(_) => format!("已导出 HTML → {target}"),
-                                Err(e) => format!("导出失败：{e}"),
-                            });
+                        v.status = Some(match std::fs::write(&target, html) {
+                            Ok(_) => format!("已导出 HTML → {target}"),
+                            Err(e) => format!("导出失败：{e}"),
+                        });
                         cx.notify();
                     });
                 }
@@ -6080,9 +6114,7 @@ fn main() {
                 // 截图和自动化都能验，也不会让平台线程阻塞在我们的回调里。
                 window.on_window_should_close(cx, {
                     let view = view.clone();
-                    move |window, cx| {
-                        view.update(cx, |v, cx| v.should_close(window, cx))
-                    }
+                    move |window, cx| view.update(cx, |v, cx| v.should_close(window, cx))
                 });
                 // 首屏：把光标放进第一段
                 window.focus(&view.read(cx).focus_handle.clone(), cx);
@@ -6174,21 +6206,23 @@ fn main() {
                     let out = std::path::PathBuf::from(dir);
                     view.update(cx, |v, cx| {
                         let title = v.export_title();
-                        v.status = Some(match book_export::export_all(
-                            v.project_root.as_deref(),
-                            &v.editor.doc,
-                            v.path.as_deref(),
-                            &title,
-                            &out,
-                        ) {
-                            Ok(s) => format!(
-                                "已导出 {} 个文件 → {}（{} 处提醒）",
-                                s.files,
-                                s.dir.display(),
-                                s.warnings.len()
-                            ),
-                            Err(e) => format!("导出失败：{e}"),
-                        });
+                        v.status = Some(
+                            match book_export::export_all(
+                                v.project_root.as_deref(),
+                                &v.editor.doc,
+                                v.path.as_deref(),
+                                &title,
+                                &out,
+                            ) {
+                                Ok(s) => format!(
+                                    "已导出 {} 个文件 → {}（{} 处提醒）",
+                                    s.files,
+                                    s.dir.display(),
+                                    s.warnings.len()
+                                ),
+                                Err(e) => format!("导出失败：{e}"),
+                            },
+                        );
                         cx.notify();
                     });
                 }
@@ -6342,10 +6376,19 @@ mod tests {
         assert_eq!(outline_row_index(OUTLINE_TOP - 1.0, 3), None);
         // 第一行的上下边界
         assert_eq!(outline_row_index(OUTLINE_TOP + 1.0, 3), Some(0));
-        assert_eq!(outline_row_index(OUTLINE_TOP + OUTLINE_ROW_H - 1.0, 3), Some(0));
-        assert_eq!(outline_row_index(OUTLINE_TOP + OUTLINE_ROW_H + 1.0, 3), Some(1));
+        assert_eq!(
+            outline_row_index(OUTLINE_TOP + OUTLINE_ROW_H - 1.0, 3),
+            Some(0)
+        );
+        assert_eq!(
+            outline_row_index(OUTLINE_TOP + OUTLINE_ROW_H + 1.0, 3),
+            Some(1)
+        );
         // 超出最后一行
-        assert_eq!(outline_row_index(OUTLINE_TOP + OUTLINE_ROW_H * 5.0, 3), None);
+        assert_eq!(
+            outline_row_index(OUTLINE_TOP + OUTLINE_ROW_H * 5.0, 3),
+            None
+        );
     }
 
     /// 回归：链接落在普通样式段中间时，必须被切出一道独立的 run。
@@ -6384,12 +6427,16 @@ mod tests {
             table: None,
         };
         let disp = build_display(&br);
-let spans: Vec<(usize, usize, u8)> = br
+        let spans: Vec<(usize, usize, u8)> = br
             .links
             .iter()
             .map(|l| {
                 let last = disp.before.len().saturating_sub(1);
-                (disp.before[l.start.min(last)], disp.before[l.end.min(last)], 0)
+                (
+                    disp.before[l.start.min(last)],
+                    disp.before[l.end.min(last)],
+                    0,
+                )
             })
             .collect();
         let font = font("Microsoft YaHei");
@@ -6469,5 +6516,3 @@ let spans: Vec<(usize, usize, u8)> = br
         assert_eq!(ime_run.color, rgb(th().accent).into());
     }
 }
-
-

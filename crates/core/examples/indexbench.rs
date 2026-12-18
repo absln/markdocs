@@ -25,7 +25,8 @@ fn main() {
     let dir: PathBuf = std::env::temp_dir().join(format!("markdocs-indexbench-{n}"));
     if !dir.exists() {
         std::fs::create_dir_all(&dir).expect("建目录");
-        let para = "中文写作里最烦的是排版自己动。这一段用来模拟正文，包含数字 12345 与英文 Markdown 词。";
+        let para =
+            "中文写作里最烦的是排版自己动。这一段用来模拟正文，包含数字 12345 与英文 Markdown 词。";
         for i in 0..n {
             let mut s = format!("# 第{i}章 标题\n\n");
             let mut len = 0;
@@ -58,10 +59,7 @@ fn main() {
 
     // 2) 解析 + 建条目
     let t1 = Instant::now();
-    let entries: Vec<_> = texts
-        .iter()
-        .map(|(p, s)| parse_entry(p, s))
-        .collect();
+    let entries: Vec<_> = texts.iter().map(|(p, s)| parse_entry(p, s)).collect();
     let parse_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
     // 3) 建倒排
@@ -74,7 +72,10 @@ fn main() {
     let hits = idx.search("排版");
     let search_ms = t3.elapsed().as_secs_f64() * 1000.0;
 
-    println!("篇数 {n}，每篇约 {chars} 字，合计 {:.1} MB", total as f64 / 1e6);
+    println!(
+        "篇数 {n}，每篇约 {chars} 字，合计 {:.1} MB",
+        total as f64 / 1e6
+    );
     println!("  读盘      {read_ms:8.2} ms");
     println!("  解析      {parse_ms:8.2} ms（{} 条）", idx.len());
     println!("  建倒排    {build_ms:8.2} ms");
@@ -82,7 +83,9 @@ fn main() {
     println!("  一次查询  {search_ms:8.3} ms（命中 {}）", hits.len());
     println!();
     if read_ms + parse_ms + build_ms > 300.0 {
-        println!("结论：超过 300 ms 红线 → 需要落一份内存快照到 %APPDATA%，启动先读快照再后台校准。");
+        println!(
+            "结论：超过 300 ms 红线 → 需要落一份内存快照到 %APPDATA%，启动先读快照再后台校准。"
+        );
     } else {
         println!("结论：低于 300 ms，可以每次启动重建、不落盘。");
     }

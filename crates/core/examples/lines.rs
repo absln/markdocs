@@ -21,6 +21,10 @@ fn main() {
     let l = layout_block(&b, &m, &[]);
     println!("行数={} 高度={:.1}", l.lines.len(), l.height);
     for (i, line) in l.lines.iter().enumerate() {
-        println!("L{i}: w={:.1} {:?}", line.width, &b.text[line.start..line.end]);
+        println!(
+            "L{i}: w={:.1} {:?}",
+            line.width,
+            &b.text[line.start..line.end]
+        );
     }
 }

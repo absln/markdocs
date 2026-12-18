@@ -93,11 +93,7 @@ fn scan_ref_link(s: &str) -> Option<(String, String, usize)> {
     if visible.is_empty() {
         return None;
     }
-    Some((
-        visible.to_string(),
-        label.to_string(),
-        close + 2 + end + 1,
-    ))
+    Some((visible.to_string(), label.to_string(), close + 2 + end + 1))
 }
 
 /// 裸链接：`https://…`，吃到空白或中文标点为止。
@@ -118,7 +114,10 @@ fn scan_bare_url(s: &str) -> Option<(String, String, usize)> {
     let mut len = 0usize;
     for ch in s.chars() {
         let stop = ch.is_whitespace()
-            || matches!(ch, '，' | '。' | '、' | '；' | '）' | '】' | '」' | '》' | '”' | '\u{3000}');
+            || matches!(
+                ch,
+                '，' | '。' | '、' | '；' | '）' | '】' | '」' | '》' | '”' | '\u{3000}'
+            );
         if stop {
             break;
         }
@@ -698,7 +697,9 @@ fn consume_indented_code<'a, I: Iterator<Item = &'a str>>(
         raw.push_str(l);
         raw.push('\n');
         cur = match lines.peek() {
-            Some(next) if next.starts_with("    ") && !next.trim().is_empty() => Some(lines.next().unwrap()),
+            Some(next) if next.starts_with("    ") && !next.trim().is_empty() => {
+                Some(lines.next().unwrap())
+            }
             _ => None,
         };
     }
@@ -718,7 +719,8 @@ pub fn serialize_document(doc: &crate::model::Document) -> String {
     let blank = |b: &Block| {
         // 定义行不占视觉空间，写回时也不该在它两侧补空行——否则每读一次写一次
         // 就会往文件里插一堆空行
-        matches!(b.kind, BlockKind::LinkDef | BlockKind::FootnoteDef) || (b.text.is_empty() && !matches!(b.kind, BlockKind::CodeFence(_) | BlockKind::Math))
+        matches!(b.kind, BlockKind::LinkDef | BlockKind::FootnoteDef)
+            || (b.text.is_empty() && !matches!(b.kind, BlockKind::CodeFence(_) | BlockKind::Math))
     };
     for (i, b) in doc.blocks.iter().enumerate() {
         if i > 0 {
@@ -782,7 +784,6 @@ pub fn ghost_markers(block: &Block) -> Vec<(usize, String)> {
     out
 }
 
-
 /// 从 Markdown 源码（整篇）分块解析。
 pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
     let mut out = Vec::new();
@@ -809,8 +810,8 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     },
                     images: vec![],
                     links: vec![],
-footnotes: Vec::new(),
-maths: Vec::new(),
+                    footnotes: Vec::new(),
+                    maths: Vec::new(),
                     table: None,
                 };
                 // 写回时要带上收尾围栏，否则存一次文件就把代码块「打开」了
@@ -842,7 +843,19 @@ maths: Vec::new(),
         }
 
         if line.trim().is_empty() {
-            out.push((BlockKind::Paragraph, Inline { text: String::new(), runs: vec![], images: vec![] , links: Vec::new(), footnotes: Vec::new(), maths: Vec::new(), table: None }, String::new()));
+            out.push((
+                BlockKind::Paragraph,
+                Inline {
+                    text: String::new(),
+                    runs: vec![],
+                    images: vec![],
+                    links: Vec::new(),
+                    footnotes: Vec::new(),
+                    maths: Vec::new(),
+                    table: None,
+                },
+                String::new(),
+            ));
             continue;
         }
 
@@ -952,7 +965,15 @@ maths: Vec::new(),
         if line.trim() == "---" || line.trim() == "***" {
             out.push((
                 BlockKind::ThematicBreak,
-                Inline { text: String::new(), runs: vec![], images: vec![], links: Vec::new(), footnotes: Vec::new(), maths: Vec::new(), table: None },
+                Inline {
+                    text: String::new(),
+                    runs: vec![],
+                    images: vec![],
+                    links: Vec::new(),
+                    footnotes: Vec::new(),
+                    maths: Vec::new(),
+                    table: None,
+                },
                 line.to_string(),
             ));
             continue;
@@ -962,7 +983,15 @@ maths: Vec::new(),
         if let Some(url) = parse_image_line(line.trim()) {
             out.push((
                 BlockKind::Image,
-                Inline { text: url.to_string(), runs: vec![], images: vec![], links: Vec::new(), footnotes: Vec::new(), maths: Vec::new(), table: None },
+                Inline {
+                    text: url.to_string(),
+                    runs: vec![],
+                    images: vec![],
+                    links: Vec::new(),
+                    footnotes: Vec::new(),
+                    maths: Vec::new(),
+                    table: None,
+                },
                 line.to_string(),
             ));
             continue;
@@ -988,8 +1017,8 @@ maths: Vec::new(),
                     },
                     images: vec![],
                     links: Vec::new(),
-            footnotes: Vec::new(),
-            maths: Vec::new(),
+                    footnotes: Vec::new(),
+                    maths: Vec::new(),
                     table: Some(table),
                 },
                 raw,
@@ -1061,8 +1090,8 @@ maths: Vec::new(),
                 },
                 images: vec![],
                 links: vec![],
-footnotes: Vec::new(),
-maths: Vec::new(),
+                footnotes: Vec::new(),
+                maths: Vec::new(),
                 table: None,
             },
             fence_raw,
@@ -1090,14 +1119,22 @@ fn link_def(line: &str) -> Option<(String, String)> {
 
 /// 上标数字：脚注引用在正文里显示成 `¹²`，不用改排版——Unicode 上标字形本身就是小字抬高。
 fn superscript(label: &str) -> Option<String> {
-    const DIGITS: [char; 10] = ['\u{2070}', '\u{00b9}', '\u{00b2}', '\u{00b3}', '\u{2074}', '\u{2075}', '\u{2076}', '\u{2077}', '\u{2078}', '\u{2079}'];
+    const DIGITS: [char; 10] = [
+        '\u{2070}', '\u{00b9}', '\u{00b2}', '\u{00b3}', '\u{2074}', '\u{2075}', '\u{2076}',
+        '\u{2077}', '\u{2078}', '\u{2079}',
+    ];
     if label.is_empty() || !label.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
     // 前导 0 没意义（`[^01]` 按 1 算）
     let trimmed = label.trim_start_matches('0');
     let digits = if trimmed.is_empty() { "0" } else { trimmed };
-    Some(digits.chars().map(|c| DIGITS[c as usize - '0' as usize]).collect())
+    Some(
+        digits
+            .chars()
+            .map(|c| DIGITS[c as usize - '0' as usize])
+            .collect(),
+    )
 }
 
 /// 给 UI 用：标签 → 上标字符（`1` → `¹`）。非数字标签返回 `None`。
@@ -1178,7 +1215,10 @@ fn align_of_cell(cell: &str) -> crate::model::Align {
 ///
 /// 原始源码带上结尾换行，和代码块一致；未编辑时 `serialize_block` 直接原样写回，
 /// 所以用户怎么写（对齐用的空格、有没有首尾竖线）都会保留。
-fn consume_table<'a, I>(header: &str, lines: &mut std::iter::Peekable<I>) -> (crate::model::Table, String)
+fn consume_table<'a, I>(
+    header: &str,
+    lines: &mut std::iter::Peekable<I>,
+) -> (crate::model::Table, String)
 where
     I: Iterator<Item = &'a str>,
 {
@@ -1190,7 +1230,8 @@ where
     let sep = lines.next().unwrap_or("");
     raw.push_str(sep);
     raw.push('\n');
-    let aligns: Vec<crate::model::Align> = split_row(sep).iter().map(|c| align_of_cell(c)).collect();
+    let aligns: Vec<crate::model::Align> =
+        split_row(sep).iter().map(|c| align_of_cell(c)).collect();
 
     let mut rows: Vec<Vec<String>> = Vec::new();
     while let Some(next) = lines.peek() {
@@ -1238,7 +1279,11 @@ fn split_prefix(line: &str) -> (BlockKind, &str) {
             return (BlockKind::Task(done), rest);
         }
     }
-    if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| t.strip_prefix("+ ")) {
+    if let Some(rest) = t
+        .strip_prefix("- ")
+        .or_else(|| t.strip_prefix("* "))
+        .or_else(|| t.strip_prefix("+ "))
+    {
         return (BlockKind::Bullet, rest);
     }
     // 引用可以有层：`> > x` 是两层，全部剥掉，剩下的才是正文
@@ -1404,7 +1449,10 @@ mod tests {
         assert_eq!(i.links.len(), 1);
         assert_eq!(i.links[0].href, "https://example.com/a?b=1");
         assert_eq!(i.links[0].kind, LinkKind::Bare);
-        assert_eq!(&i.text[i.links[0].start..i.links[0].end], "https://example.com/a?b=1");
+        assert_eq!(
+            &i.text[i.links[0].start..i.links[0].end],
+            "https://example.com/a?b=1"
+        );
     }
 
     #[test]
@@ -1493,7 +1541,10 @@ mod tests {
     fn reference_link_serializes_back_in_its_own_shape() {
         // 改过正文之后重新拼行，也不能把 `[t][a]` 改写成 `[t](url)`
         let mut b = Block::new(1, BlockKind::Paragraph, "看文档");
-        b.runs = vec![Run { len: 9, style: Style::PLAIN }];
+        b.runs = vec![Run {
+            len: 9,
+            style: Style::PLAIN,
+        }];
         b.links = vec![InlineLink {
             start: 3,
             end: 9,
@@ -1503,7 +1554,10 @@ mod tests {
         assert_eq!(serialize_block(&b), "看[文档][doc]");
         // 裸地址：文本里本来就有地址，序列化不该再加一层括号
         let mut c = Block::new(2, BlockKind::Paragraph, "见 https://a.dev/x");
-        c.runs = vec![Run { len: 19, style: Style::PLAIN }];
+        c.runs = vec![Run {
+            len: 19,
+            style: Style::PLAIN,
+        }];
         c.links = vec![InlineLink {
             start: 3,
             end: 19,
@@ -1657,7 +1711,8 @@ mod table_tests {
 
     #[test]
     fn table_parses_header_align_and_rows() {
-        let src = "| 名称 | 值 | 备注 |\n| --- | :--: | ---: |\n| a | 1 | 长文本 |\n| b | 2 | x |\n";
+        let src =
+            "| 名称 | 值 | 备注 |\n| --- | :--: | ---: |\n| a | 1 | 长文本 |\n| b | 2 | x |\n";
         let v = parse_document(src);
         assert_eq!(v.len(), 1, "整张表是一个块");
         assert_eq!(v[0].0, BlockKind::Table);
@@ -1867,7 +1922,9 @@ mod table_tests {
     #[test]
     fn nested_list_item_is_not_treated_as_indented_code() {
         let v = parse_document("- a\n    - b\n");
-        assert!(v.iter().all(|(k, _, _)| !matches!(k, BlockKind::CodeFence(_))));
+        assert!(v
+            .iter()
+            .all(|(k, _, _)| !matches!(k, BlockKind::CodeFence(_))));
     }
 
     #[test]
@@ -1966,5 +2023,3 @@ mod table_tests {
         assert_eq!(superscript("0").unwrap(), "\u{2070}");
     }
 }
-
-

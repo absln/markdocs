@@ -93,7 +93,12 @@ pub fn book_from_project(root: &Path) -> Result<(Book, Vec<String>), String> {
     }
 
     // 封面：相对项目根或递归查找（与正文图片同一套规则）
-    if let Some(cover) = book.meta.get("cover").or_else(|| book.meta.get("封面")).cloned() {
+    if let Some(cover) = book
+        .meta
+        .get("cover")
+        .or_else(|| book.meta.get("封面"))
+        .cloned()
+    {
         if !book.images.iter().any(|i| i.url == cover) {
             if let Some(path) = project::resolve_image(root, Some(root), &cover) {
                 if let Ok(bytes) = fs::read(&path) {
@@ -106,11 +111,7 @@ pub fn book_from_project(root: &Path) -> Result<(Book, Vec<String>), String> {
 }
 
 /// 没有项目时：当前文档单独成书（导出仍可用，单章）。
-pub fn book_from_doc(
-    doc: &Document,
-    path: Option<&Path>,
-    title: &str,
-) -> Book {
+pub fn book_from_doc(doc: &Document, path: Option<&Path>, title: &str) -> Book {
     let title = if title.trim().is_empty() {
         "未命名书籍".to_string()
     } else {
@@ -323,8 +324,16 @@ mod tests {
         .unwrap();
         fs::create_dir_all(d.join("images")).unwrap();
         fs::create_dir_all(d.join("notes")).unwrap();
-        fs::write(d.join("01-first.md"), "# 第一章\n\n正文内容 `code`\n\n![](./pic.png)\n".as_bytes()).unwrap();
-        fs::write(d.join("02-late.md"), "# 第二章\n\n另见 [[01-first]]\n".as_bytes()).unwrap();
+        fs::write(
+            d.join("01-first.md"),
+            "# 第一章\n\n正文内容 `code`\n\n![](./pic.png)\n".as_bytes(),
+        )
+        .unwrap();
+        fs::write(
+            d.join("02-late.md"),
+            "# 第二章\n\n另见 [[01-first]]\n".as_bytes(),
+        )
+        .unwrap();
         fs::write(d.join("notes/orphan.md"), "# 未列入清单\n".as_bytes()).unwrap();
         // 平级 images/ 目录里的图片：靠项目根递归找到
         fs::write(d.join("images/pic.png"), b"\x89PNG\r\n\x1a\nfake").unwrap();
@@ -341,7 +350,13 @@ mod tests {
         let names: Vec<String> = book
             .chapters
             .iter()
-            .map(|c| c.source_path.file_name().unwrap().to_string_lossy().to_string())
+            .map(|c| {
+                c.source_path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            })
             .collect();
         assert_eq!(names, vec!["02-late.md", "01-first.md"], "清单顺序优先");
         assert!(notes.is_empty(), "{notes:?}");
@@ -370,14 +385,31 @@ mod tests {
             total += write_bundle_to_dir(&out.join(sub), &bundle).unwrap();
         }
         assert!(out.join("html/index.html").is_file());
-        let docx = fs::read_dir(out.join("docx")).unwrap().next().unwrap().unwrap().path();
+        let docx = fs::read_dir(out.join("docx"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         assert_eq!(docx.extension().unwrap(), "docx");
-        let epub = fs::read_dir(out.join("epub")).unwrap().next().unwrap().unwrap().path();
+        let epub = fs::read_dir(out.join("epub"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         assert_eq!(epub.extension().unwrap(), "epub");
         assert!(out.join("site/index.html").is_file());
         assert!(out.join("site/chapters").is_dir());
-        assert!(total >= 6, "应写出 html/docx/epub + 站点多文件，实际 {total}");
-        assert_eq!(fs::read_to_string(d.join("01-first.md")).unwrap(), before, "源 md 不被改写");
+        assert!(
+            total >= 6,
+            "应写出 html/docx/epub + 站点多文件，实际 {total}"
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("01-first.md")).unwrap(),
+            before,
+            "源 md 不被改写"
+        );
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(&out);
     }
@@ -391,7 +423,11 @@ mod tests {
         let book = book_from_project(&d).unwrap().0;
         let bundle = export::build_bundle(Target::Epub, &book);
         let _ = write_bundle_to_dir(&out, &bundle).unwrap();
-        assert!(bundle.warnings.iter().any(|w| w.contains("断链")), "{:?}", bundle.warnings);
+        assert!(
+            bundle.warnings.iter().any(|w| w.contains("断链")),
+            "{:?}",
+            bundle.warnings
+        );
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(&out);
     }
@@ -430,7 +466,14 @@ mod tests {
         let out = tmpdir("entry-out");
         let (book, _) = book_from_project(&d).unwrap();
         let doc = book.chapters[0].doc.clone();
-        let summary = export_all(Some(&d), &doc, Some(&book.chapters[0].source_path), "测试书", &out).unwrap();
+        let summary = export_all(
+            Some(&d),
+            &doc,
+            Some(&book.chapters[0].source_path),
+            "测试书",
+            &out,
+        )
+        .unwrap();
         assert!(summary.files >= 6);
         assert_eq!(summary.dir, out);
         assert!(out.join("epub").is_dir() && out.join("site/index.html").is_file());

@@ -132,12 +132,7 @@ pub(crate) fn build(book: &Book) -> ExportBundle {
 
     let title = book.effective_title();
     let author = book.effective_author();
-    let seed = format!(
-        "{}|{}|{}",
-        title,
-        author,
-        titles.join("|")
-    );
+    let seed = format!("{}|{}|{}", title, author, titles.join("|"));
     let identifier = format!("urn:markdocs:{:016x}", fnv1a(&seed));
     let creator = if author.is_empty() {
         String::new()
@@ -198,7 +193,11 @@ fn lang_of(book: &Book) -> &str {
 }
 
 fn xhtml_page(title: &str, body: &str, css_href: &str, lang: &str) -> String {
-    let lang = if lang.trim().is_empty() { "zh-CN" } else { lang.trim() };
+    let lang = if lang.trim().is_empty() {
+        "zh-CN"
+    } else {
+        lang.trim()
+    };
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
 <!DOCTYPE html>\n\
@@ -354,7 +353,10 @@ mod tests {
                 if rest == "content.opf" {
                     continue;
                 }
-                assert!(opf.contains(&format!("href=\"{rest}\"")), "manifest 漏了 {name}\n{opf}");
+                assert!(
+                    opf.contains(&format!("href=\"{rest}\"")),
+                    "manifest 漏了 {name}\n{opf}"
+                );
             }
         }
     }
@@ -407,8 +409,16 @@ mod tests {
         assert!(ch.contains("[[不存在]]"), "{ch}");
         // 警告来自 check：build() 本身不拼 warnings（build_bundle 统一拼）
         let all = super::super::build_bundle(super::super::Target::Epub, &book);
-        assert!(all.warnings.iter().any(|w| w.contains("缺图")), "{:?}", all.warnings);
-        assert!(all.warnings.iter().any(|w| w.contains("断链")), "{:?}", all.warnings);
+        assert!(
+            all.warnings.iter().any(|w| w.contains("缺图")),
+            "{:?}",
+            all.warnings
+        );
+        assert!(
+            all.warnings.iter().any(|w| w.contains("断链")),
+            "{:?}",
+            all.warnings
+        );
     }
 
     #[test]

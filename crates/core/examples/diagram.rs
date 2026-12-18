@@ -7,7 +7,9 @@ use markdocs_core::layout::Metrics;
 use markdocs_core::mermaid;
 
 fn main() {
-    let path = env::args().nth(1).unwrap_or_else(|| "demo-mermaid.md".into());
+    let path = env::args()
+        .nth(1)
+        .unwrap_or_else(|| "demo-mermaid.md".into());
     let src = std::fs::read_to_string(&path).expect("读不到文件");
     let m = Metrics::default();
     // 只取文件里第一个 ```mermaid 块
@@ -36,11 +38,17 @@ fn main() {
                     "形 {i:2} closed={} fill={} pts={:?}",
                     s.closed,
                     s.fill,
-                    s.pts.iter().map(|p| (p.0 as i32, p.1 as i32)).collect::<Vec<_>>()
+                    s.pts
+                        .iter()
+                        .map(|p| (p.0 as i32, p.1 as i32))
+                        .collect::<Vec<_>>()
                 );
             }
             for g in &d.glyphs {
-                println!("字 {:<6} x={:6.1} y={:6.1} baseline size={:.1}", g.text, g.x, g.y, g.size);
+                println!(
+                    "字 {:<6} x={:6.1} y={:6.1} baseline size={:.1}",
+                    g.text, g.x, g.y, g.size
+                );
             }
         }
         None => println!("解析不了"),

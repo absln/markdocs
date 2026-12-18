@@ -24,9 +24,35 @@ pub fn keywords(lang: Lang) -> &'static [&'static str] {
             "continue", "in", "as", "extern", "true", "false",
         ],
         Lang::Js => &[
-            "function", "const", "let", "var", "if", "else", "for", "while", "return", "import",
-            "export", "from", "class", "new", "await", "async", "try", "catch", "finally", "throw",
-            "typeof", "instanceof", "this", "null", "undefined", "true", "false", "of", "in",
+            "function",
+            "const",
+            "let",
+            "var",
+            "if",
+            "else",
+            "for",
+            "while",
+            "return",
+            "import",
+            "export",
+            "from",
+            "class",
+            "new",
+            "await",
+            "async",
+            "try",
+            "catch",
+            "finally",
+            "throw",
+            "typeof",
+            "instanceof",
+            "this",
+            "null",
+            "undefined",
+            "true",
+            "false",
+            "of",
+            "in",
         ],
         Lang::Python => &[
             "def", "class", "if", "elif", "else", "for", "while", "return", "import", "from", "as",
@@ -42,7 +68,10 @@ pub fn keywords(lang: Lang) -> &'static [&'static str] {
 }
 
 fn hash_is_comment(lang: Option<Lang>) -> bool {
-    matches!(lang, Some(Lang::Python) | Some(Lang::Shell) | Some(Lang::Other))
+    matches!(
+        lang,
+        Some(Lang::Python) | Some(Lang::Shell) | Some(Lang::Other)
+    )
 }
 
 fn is_ident_start(c: char) -> bool {

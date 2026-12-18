@@ -14,7 +14,10 @@ fn dump(src: &str) {
                 "  glyph {:<8} x={:7.1} y={:7.1} asc={:5.1} size={:5.1} italic={}",
                 g.text, it.x, it.y, it.asc, g.size, g.italic
             ),
-            None => println!("  line  x={:7.1} y={:7.1} w={:6.1} h={:.1}", it.x, it.y, it.w, it.h),
+            None => println!(
+                "  line  x={:7.1} y={:7.1} w={:6.1} h={:.1}",
+                it.x, it.y, it.w, it.h
+            ),
         }
     }
 }

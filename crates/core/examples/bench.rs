@@ -43,7 +43,11 @@ fn pct(mut v: Vec<f64>, p: f64) -> f64 {
 fn report(name: &str, mut samples: Vec<f64>) -> f64 {
     let p50 = pct(samples.clone(), 0.5);
     let p95 = pct(std::mem::take(&mut samples), 0.95);
-    println!("| {name} | {:.4} ms | {:.4} ms |", p50 / 1000.0, p95 / 1000.0);
+    println!(
+        "| {name} | {:.4} ms | {:.4} ms |",
+        p50 / 1000.0,
+        p95 / 1000.0
+    );
     p50
 }
 
@@ -152,7 +156,10 @@ fn main() {
         std::hint::black_box(acc);
     }
     let naive = t.elapsed().as_secs_f64() * 1e6 / 10.0;
-    println!("| 对照：全量重排一次（不做缓存） | {:.2} ms | — |", naive / 1000.0);
+    println!(
+        "| 对照：全量重排一次（不做缓存） | {:.2} ms | — |",
+        naive / 1000.0
+    );
 
     println!();
     println!(

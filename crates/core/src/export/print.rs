@@ -164,17 +164,29 @@ mod tests {
     #[test]
     fn print_html_concatenates_chapters_embeds_images_and_links() {
         let html = print_html(&sample_book());
-        assert!(html.contains("<h1 class=\"book-title\">仙坪谷</h1>"), "{html}");
+        assert!(
+            html.contains("<h1 class=\"book-title\">仙坪谷</h1>"),
+            "{html}"
+        );
         assert!(html.contains("测试作者"), "{html}");
         assert!(html.contains("id=\"chapter-1\""), "{html}");
         assert!(html.contains("id=\"chapter-2\""), "{html}");
         // 图片 data URI 内嵌，不依赖任何相对路径
-        assert!(html.contains("src=\"data:image/png;base64,TWFu\""), "{html}");
+        assert!(
+            html.contains("src=\"data:image/png;base64,TWFu\""),
+            "{html}"
+        );
         // 站内 wiki 链接变成页内锚点
         assert!(html.contains("href=\"#chapter-2\">02-旧桥</a>"), "{html}");
         // 第一章首块已是同名标题：不重复加；第二章没有标题：补一个
-        assert!(!html.contains("<h2 class=\"chapter-title\">第一章 山雾</h2>"), "{html}");
-        assert!(html.contains("<h2 class=\"chapter-title\">第二章 旧桥</h2>"), "{html}");
+        assert!(
+            !html.contains("<h2 class=\"chapter-title\">第一章 山雾</h2>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<h2 class=\"chapter-title\">第二章 旧桥</h2>"),
+            "{html}"
+        );
         assert!(html.contains("@page"), "{html}");
     }
 

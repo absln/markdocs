@@ -164,7 +164,6 @@ impl Table {
         self.aligns.get(col).copied().unwrap_or(Align::Left)
     }
 
-
     /// 网格 → TSV 文本（单元格 `\t` 分隔、行 `\n` 分隔）。
     ///
     /// 表格块的 `Block.text` 就存这个形式：这样光标、选区、撤销、UTF-16 偏移
@@ -406,8 +405,6 @@ impl Block {
         }
     }
 
-
-
     pub fn with_image(mut self, w: f32, h: f32) -> Self {
         self.image = Some((w, h));
         self
@@ -617,7 +614,10 @@ impl Block {
             let len = r.len.min(total - acc);
             match out.last_mut() {
                 Some(last) if last.style == r.style => last.len += len,
-                _ => out.push(Run { len, style: r.style }),
+                _ => out.push(Run {
+                    len,
+                    style: r.style,
+                }),
             }
             acc += len;
         }
@@ -676,10 +676,7 @@ impl Document {
         self.blocks.len() - 1
     }
 
-
-
     pub fn index_of(&self, id: u64) -> Option<usize> {
         self.blocks.iter().position(|b| b.id == id)
     }
-
 }

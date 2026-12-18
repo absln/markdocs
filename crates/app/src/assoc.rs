@@ -15,7 +15,11 @@ pub(crate) fn reg_query_default(key: &str) -> Option<String> {
     // 输出形如：`    (默认)    REG_SZ    C:\path\app.exe`
     text.lines()
         .find(|l| l.contains("REG_SZ") || l.contains("REG_EXPAND_SZ"))
-        .and_then(|l| l.split("REG_SZ").nth(1).or_else(|| l.split("REG_EXPAND_SZ").nth(1)))
+        .and_then(|l| {
+            l.split("REG_SZ")
+                .nth(1)
+                .or_else(|| l.split("REG_EXPAND_SZ").nth(1))
+        })
         .map(|v| v.trim().to_string())
         // 键存在但没设值，`reg query` 会吐「(value not set)」，别把它当成真的值
         .filter(|v| !v.is_empty() && !v.contains("value not set"))
@@ -45,7 +49,11 @@ pub(crate) fn reg_query_value(key: &str, name: &str) -> Option<String> {
     let text = String::from_utf8_lossy(&out.stdout);
     text.lines()
         .find(|l| l.contains(name))
-        .and_then(|l| l.split("REG_SZ").nth(1).or_else(|| l.split("REG_EXPAND_SZ").nth(1)))
+        .and_then(|l| {
+            l.split("REG_SZ")
+                .nth(1)
+                .or_else(|| l.split("REG_EXPAND_SZ").nth(1))
+        })
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
 }
@@ -108,7 +116,10 @@ pub(crate) fn register_extension() -> Result<String, String> {
         }
     }
 
-    reg_add(&format!(r"HKCU\Software\Classes\{PROG_ID}"), "Markdown 文档")?;
+    reg_add(
+        &format!(r"HKCU\Software\Classes\{PROG_ID}"),
+        "Markdown 文档",
+    )?;
     reg_add(
         &format!(r"HKCU\Software\Classes\{PROG_ID}\DefaultIcon"),
         &format!("\"{exe_s}\",0"),
@@ -126,8 +137,14 @@ pub(crate) fn register_extension() -> Result<String, String> {
     // 「打开方式 → 选择其他应用」列表里要能看见本程序，靠的是 Applications 这一支；
     // 它不是默认程序，只是让用户有地方点。
     let app_key = r"HKCU\Software\Classes\Applications\MarkDocs.exe";
-    reg_add(&format!("{app_key}\\shell\\open\\command"), &format!("\"{exe_s}\" \"%1\""))?;
-    reg_add(&format!("{app_key}\\DefaultIcon"), &format!("\"{exe_s}\",0"))?;
+    reg_add(
+        &format!("{app_key}\\shell\\open\\command"),
+        &format!("\"{exe_s}\" \"%1\""),
+    )?;
+    reg_add(
+        &format!("{app_key}\\DefaultIcon"),
+        &format!("\"{exe_s}\",0"),
+    )?;
     reg_add(app_key, "MarkDocs")?;
     reg_add(&format!("{app_key}\\FriendlyAppName"), "MarkDocs")?;
 
@@ -160,9 +177,7 @@ pub(crate) fn take_over_extension() -> String {
 pub(crate) fn unregister_extension() -> Result<String, String> {
     // 还原 .md 原来的指向；原来没有就删掉这个键，让系统回到「未关联」
     match assoc_backup_file().and_then(|f| std::fs::read_to_string(f).ok()) {
-        Some(prev)
-            if !prev.trim().is_empty() && prev.trim() != PROG_ID =>
-        {
+        Some(prev) if !prev.trim().is_empty() && prev.trim() != PROG_ID => {
             reg_add(r"HKCU\Software\Classes\.md", prev.trim())?;
         }
         _ => reg_delete_tree(r"HKCU\Software\Classes\.md"),
@@ -175,7 +190,6 @@ pub(crate) fn unregister_extension() -> Result<String, String> {
     }
     Ok("已取消 .md 关联".to_string())
 }
-
 
 #[cfg(test)]
 mod tests {

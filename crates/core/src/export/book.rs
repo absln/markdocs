@@ -412,9 +412,7 @@ pub(crate) struct BundledImages {
 impl BundledImages {
     /// 按 markdown 里写的 URL 查打包资源（导出渲染直接用它把 src 换成包内路径）
     pub(crate) fn asset_of(&self, url: &str) -> Option<&BundledAsset> {
-        self.by_url
-            .get(url)
-            .and_then(|i| self.assets.get(*i))
+        self.by_url.get(url).and_then(|i| self.assets.get(*i))
     }
 }
 
@@ -488,11 +486,7 @@ pub(crate) fn url_basename(raw: &str) -> String {
 }
 
 pub(crate) fn mime_for(name: &str) -> &'static str {
-    let ext = name
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",

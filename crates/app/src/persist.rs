@@ -52,10 +52,7 @@ pub(crate) fn recent_save(list: &[std::path::PathBuf]) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let body: String = list
-        .iter()
-        .map(|p| format!("{}\n", p.display()))
-        .collect();
+    let body: String = list.iter().map(|p| format!("{}\n", p.display())).collect();
     let _ = std::fs::write(p, body);
 }
 
@@ -106,7 +103,13 @@ pub(crate) fn ui_load() -> (Option<bool>, Option<f32>) {
         };
         match k.trim() {
             "dark" => dark = Some(v.trim() == "1"),
-            "font" => font = v.trim().parse::<f32>().ok().map(|f| f.clamp(FONT_MIN, FONT_MAX)),
+            "font" => {
+                font = v
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .map(|f| f.clamp(FONT_MIN, FONT_MAX))
+            }
             _ => {}
         }
     }
@@ -147,7 +150,6 @@ pub(crate) fn instance_port() -> u16 {
 /// 文件关联在注册表里的 ProgID。用独立 ProgID 而不是直接改 `.md` 的
 /// `shell\open\command`，卸载时才能干净地还原（用户原来可能关联给别的编辑器）。
 pub(crate) const PROG_ID: &str = "MarkDocs.md";
-
 
 /// 会话文件：上次退出时开着哪些标签。
 pub(crate) fn session_file() -> Option<std::path::PathBuf> {
@@ -279,6 +281,9 @@ mod tests {
         let a = std::path::Path::new("D:/Books/Demo");
         let b = std::path::Path::new("d:/books/demo");
         assert_eq!(path_hash(a), path_hash(b));
-        assert_ne!(path_hash(a), path_hash(std::path::Path::new("D:/Books/Other")));
+        assert_ne!(
+            path_hash(a),
+            path_hash(std::path::Path::new("D:/Books/Other"))
+        );
     }
 }

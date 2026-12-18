@@ -221,8 +221,7 @@ fn is_ideograph(c: char) -> bool {
 
 /// 「词里的字」：字母和数字。标点、符号不算——那些位置不加空隙
 fn is_latin_word(c: char) -> bool {
-    c.is_ascii_alphanumeric()
-        || matches!(c as u32, 0x00C0..=0x024F) // 带音标的拉丁字母
+    c.is_ascii_alphanumeric() || matches!(c as u32, 0x00C0..=0x024F) // 带音标的拉丁字母
 }
 
 fn is_wide(c: char) -> bool {
@@ -246,7 +245,32 @@ fn is_wide(c: char) -> bool {
 
 /// 行首禁则：这些字符不能出现在行首（排版里的「避头尾」）。
 fn no_line_start(c: char) -> bool {
-    matches!(c, '，' | '。' | '、' | '；' | '：' | '！' | '？' | '）' | '」' | '』' | '】' | '》' | '”' | '’' | ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '%')
+    matches!(
+        c,
+        '，' | '。'
+            | '、'
+            | '；'
+            | '：'
+            | '！'
+            | '？'
+            | '）'
+            | '」'
+            | '』'
+            | '】'
+            | '》'
+            | '”'
+            | '’'
+            | ','
+            | '.'
+            | ';'
+            | ':'
+            | '!'
+            | '?'
+            | ')'
+            | ']'
+            | '}'
+            | '%'
+    )
 }
 
 /// 行尾禁则：这些字符不能留在行尾（避头尾的另一半）。
@@ -549,7 +573,6 @@ impl TableLayout {
         let x = self.text_x(col, align, w) + w;
         (self.row_top(row) + dy, x)
     }
-
 }
 
 /// 单元格里某个纯文本字节的落点：(第几行, 这一行里的 x)
@@ -974,11 +997,7 @@ fn wrap_cell(spans: &[CellSpan], avail: f32, metrics: &Metrics) -> Vec<CellLine>
     lines
 }
 
-pub fn layout_block(
-    block: &Block,
-    metrics: &Metrics,
-    ghost: &[(usize, String)],
-) -> ParaLayout {
+pub fn layout_block(block: &Block, metrics: &Metrics, ghost: &[(usize, String)]) -> ParaLayout {
     layout_block_ex(block, metrics, ghost, true)
 }
 
@@ -1058,14 +1077,14 @@ pub fn layout_block_ex(
         .iter()
         .map(|(pos, s)| {
             let w: f32 = {
-            let mut sum = 0.0f32;
-            let mut pv: Option<char> = None;
-            for c in s.chars() {
-                sum += metrics.advance(pv, c, char_style, scale);
-                pv = Some(c);
-            }
-            sum
-        };
+                let mut sum = 0.0f32;
+                let mut pv: Option<char> = None;
+                for c in s.chars() {
+                    sum += metrics.advance(pv, c, char_style, scale);
+                    pv = Some(c);
+                }
+                sum
+            };
             (*pos, w)
         })
         .collect();
@@ -1124,8 +1143,8 @@ pub fn layout_block_ex(
             ghost_width: 0.0,
             table: None,
             header: 0.0,
-        math: None,
-        diagram: None,
+            math: None,
+            diagram: None,
         };
     }
 
@@ -1147,8 +1166,8 @@ pub fn layout_block_ex(
             ghost_width: 0.0,
             table: None,
             header: 0.0,
-        math: None,
-        diagram: None,
+            math: None,
+            diagram: None,
         };
     }
 
@@ -1689,7 +1708,6 @@ impl LayoutCache {
         self.pending_pos = 0;
     }
 
-
     pub fn is_folded(&self, id: u64) -> bool {
         self.folded.contains(&id)
     }
@@ -1731,7 +1749,6 @@ impl LayoutCache {
             false
         }
     }
-
 
     /// 与文档块数对齐。新增的块视为脏。
     pub fn sync_len(&mut self, n: usize) {
@@ -1843,12 +1860,7 @@ impl LayoutCache {
     }
 
     /// 视口内可见的块（按需排版，不遍历全文）。
-    pub fn visible(
-        &mut self,
-        blocks: &[Block],
-        scroll: f64,
-        viewport: f64,
-    ) -> Vec<(usize, f64)> {
+    pub fn visible(&mut self, blocks: &[Block], scroll: f64, viewport: f64) -> Vec<(usize, f64)> {
         let mut out = Vec::new();
         if blocks.is_empty() {
             return out;
@@ -2188,7 +2200,11 @@ mod tests {
         let l = layout_block(&block, &m, &[]);
         let t = l.table.expect("表格要有排版结果");
         let c = t.cell(1, 0).expect("第一格");
-        assert!(c.lines.len() >= 2, "长格应该折行，实际 {} 行", c.lines.len());
+        assert!(
+            c.lines.len() >= 2,
+            "长格应该折行，实际 {} 行",
+            c.lines.len()
+        );
         assert!(
             t.row_hs[1] > t.row_h,
             "折行后行高要撑开：row_hs={:?} row_h={}",
@@ -2485,7 +2501,11 @@ mod tests {
         assert!(c.lines.len() >= a.lines.len());
         assert!(c.width <= indented.max_width + 0.001, "width = {}", c.width);
         // 代码块不受续行缩进影响
-        let code = Block::new(2, BlockKind::CodeFence(Some(crate::model::Lang::Rust)), text);
+        let code = Block::new(
+            2,
+            BlockKind::CodeFence(Some(crate::model::Lang::Rust)),
+            text,
+        );
         let cl = layout_block(&code, &indented, &[]);
         let cp = layout_block(&code, &plain, &[]);
         assert_eq!(cl.lines.len(), cp.lines.len());
@@ -2531,9 +2551,7 @@ mod tests {
         assert!(!l.lines[2].is_object());
         // 总高度 = 两行文字 + 图片高（含留白）+ 块间距
         let lh = m.line_height();
-        assert!(
-            (l.height - (lh * 2.0 + m.max_width * 0.5 + OBJ_VGAP + m.block_gap)).abs() < 0.01
-        );
+        assert!((l.height - (lh * 2.0 + m.max_width * 0.5 + OBJ_VGAP + m.block_gap)).abs() < 0.01);
     }
 
     #[test]
@@ -2635,7 +2653,13 @@ mod tests {
     fn visible_is_proportional_to_viewport_not_doc() {
         let mut cache = LayoutCache::new(Metrics::default());
         let blocks: Vec<Block> = (0..20_000)
-            .map(|i| Block::new(i as u64, BlockKind::Paragraph, "这是一段普通长度的中文内容，用于测试视口查询。"))
+            .map(|i| {
+                Block::new(
+                    i as u64,
+                    BlockKind::Paragraph,
+                    "这是一段普通长度的中文内容，用于测试视口查询。",
+                )
+            })
             .collect();
         cache.sync_len(blocks.len());
         // 高度表必须是真实的（`visible` 靠前缀和定位，这一步测试里手工排全量）

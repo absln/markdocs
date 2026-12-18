@@ -54,7 +54,10 @@ pub(crate) fn normalize_path(p: &Path) -> PathBuf {
 /// 按项目恢复现场：从项目会话里挑出还要补开的文件。
 ///
 /// 当前正要打开的那份（`already_open`）不重复开；已经不存在的文件跳过。
-pub(crate) fn project_restore_plan(session: &[PathBuf], already_open: Option<&Path>) -> Vec<PathBuf> {
+pub(crate) fn project_restore_plan(
+    session: &[PathBuf],
+    already_open: Option<&Path>,
+) -> Vec<PathBuf> {
     let current = already_open.map(normalize_path);
     let mut out: Vec<PathBuf> = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
@@ -115,7 +118,10 @@ mod tests {
     #[test]
     fn label_falls_back_to_untitled() {
         assert_eq!(tab_label(None), "未命名");
-        assert_eq!(tab_label(Some(Path::new("D:/book/01-序章.md"))), "01-序章.md");
+        assert_eq!(
+            tab_label(Some(Path::new("D:/book/01-序章.md"))),
+            "01-序章.md"
+        );
     }
 
     #[test]

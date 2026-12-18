@@ -31,7 +31,11 @@ impl Issue {
     pub fn message(&self) -> String {
         match self.kind {
             IssueKind::EmptyBook => "空书：还没有任何章节".to_string(),
-            IssueKind::EmptyChapter => format!("空章节：第 {} 章「{}」没有内容", self.chapter.unwrap_or(0) + 1, self.target),
+            IssueKind::EmptyChapter => format!(
+                "空章节：第 {} 章「{}」没有内容",
+                self.chapter.unwrap_or(0) + 1,
+                self.target
+            ),
             IssueKind::MissingImage => match self.chapter {
                 Some(i) => format!("第 {} 章缺图：{}", i + 1, self.target),
                 None => format!("缺图：{}", self.target),
@@ -167,7 +171,8 @@ mod tests {
     #[test]
     fn empty_chapter_reports() {
         let mut book = Book::new("t");
-        book.chapters.push(Chapter::new("空章", "01.md", crate::model::Document::new()));
+        book.chapters
+            .push(Chapter::new("空章", "01.md", crate::model::Document::new()));
         let issues = check_book(&book);
         let kinds: Vec<_> = issues.iter().map(|i| i.kind).collect();
         assert!(kinds.contains(&IssueKind::EmptyChapter), "{issues:?}");
@@ -212,9 +217,16 @@ mod tests {
     #[test]
     fn wiki_inside_code_is_ignored() {
         let mut book = Book::new("t");
-        book.push_chapter("一", "01.md", "行内 `[[不存在]]` 示例\n\n```\n[[也不存在]]\n```\n");
+        book.push_chapter(
+            "一",
+            "01.md",
+            "行内 `[[不存在]]` 示例\n\n```\n[[也不存在]]\n```\n",
+        );
         let issues = check_book(&book);
-        assert!(!issues.iter().any(|i| i.kind == IssueKind::BrokenWiki), "{issues:?}");
+        assert!(
+            !issues.iter().any(|i| i.kind == IssueKind::BrokenWiki),
+            "{issues:?}"
+        );
     }
 
     #[test]

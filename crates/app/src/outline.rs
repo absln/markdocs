@@ -24,9 +24,7 @@ pub(crate) fn outline_matches(text: &str, needle: &str) -> bool {
 
 /// 视野顶部块 → 当前小节的标题行下标（块号不超过顶部的最后一个标题）
 pub(crate) fn outline_active(headings: &[(usize, u8, String)], top_block: usize) -> Option<usize> {
-    headings
-        .iter()
-        .rposition(|(idx, _, _)| *idx <= top_block)
+    headings.iter().rposition(|(idx, _, _)| *idx <= top_block)
 }
 
 /// 让高亮行留在视口里所需的滚动行偏移（0 到 total-visible 之间）
@@ -43,4 +41,3 @@ pub(crate) fn outline_follow(active: Option<usize>, total: usize, visible: f32, 
     }
     s.clamp(0.0, max_s)
 }
-

@@ -129,26 +129,26 @@ impl Editor {
     }
 
     /// 从文件打开：命中解析缓存就跳过 `parse_document`，直接复用块树。
-///
-/// 缓存只认「路径 + 大小 + mtime」，所以保存之后再打开一定重解析；
-/// 块 id 是按最大 id 往后接的，不会和新建的块撞号。
-pub fn from_file(src: &str, path: &std::path::Path) -> Self {
-    let key = crate::cache::FileKey::of(path);
-    if let Some(key) = key.clone() {
-        let cached = crate::cache::global().lock().unwrap().get(&key);
-        if let Some(blocks) = cached {
-            return Self::new(Document::from_blocks(blocks), Metrics::default());
+    ///
+    /// 缓存只认「路径 + 大小 + mtime」，所以保存之后再打开一定重解析；
+    /// 块 id 是按最大 id 往后接的，不会和新建的块撞号。
+    pub fn from_file(src: &str, path: &std::path::Path) -> Self {
+        let key = crate::cache::FileKey::of(path);
+        if let Some(key) = key.clone() {
+            let cached = crate::cache::global().lock().unwrap().get(&key);
+            if let Some(blocks) = cached {
+                return Self::new(Document::from_blocks(blocks), Metrics::default());
+            }
         }
+        let editor = Self::from_markdown(src);
+        if let Some(key) = key {
+            let blocks = editor.doc.blocks.clone();
+            crate::cache::global().lock().unwrap().put(key, blocks);
+        }
+        editor
     }
-    let editor = Self::from_markdown(src);
-    if let Some(key) = key {
-        let blocks = editor.doc.blocks.clone();
-        crate::cache::global().lock().unwrap().put(key, blocks);
-    }
-    editor
-}
 
-pub fn markdown(&self) -> String {
+    pub fn markdown(&self) -> String {
         inline::serialize_document(&self.doc)
     }
 
@@ -168,7 +168,6 @@ pub fn markdown(&self) -> String {
             None => Vec::new(),
         }
     }
-
 
     /// 继续补排剩下的块（视图层每帧调一次，给个小预算）。
     /// 返回是否还有没排完的——`true` 就再要一帧。
@@ -229,11 +228,7 @@ pub fn markdown(&self) -> String {
             return;
         }
         self.last_edit = Some((idx, connect, std::time::Instant::now()));
-        self.push_undo(Undo::Text {
-            idx,
-            before,
-            caret,
-        });
+        self.push_undo(Undo::Text { idx, before, caret });
     }
 
     fn touch(&mut self, idx: usize) {
@@ -300,7 +295,6 @@ pub fn markdown(&self) -> String {
         self.layout.relayout(idx, &b);
     }
 
-
     /// 在光标处插入文本。样式继承左邻字符（在加粗里打字保持加粗）。
     pub fn insert_text(&mut self, s: &str) {
         if s.is_empty() {
@@ -308,7 +302,10 @@ pub fn markdown(&self) -> String {
         }
         // 表格块存的就是 TSV 文本，插字就是改文本，网格由排版层现算，无需特判
         self.delete_selection();
-        let idx = self.caret.block.min(self.doc.blocks.len().saturating_sub(1));
+        let idx = self
+            .caret
+            .block
+            .min(self.doc.blocks.len().saturating_sub(1));
         if self.doc.blocks.is_empty() {
             self.doc.push(BlockKind::Paragraph, "");
         }
@@ -338,7 +335,11 @@ pub fn markdown(&self) -> String {
     }
 
     pub fn compose(&mut self, s: &str) {
-        self.composition = if s.is_empty() { None } else { Some(s.to_string()) };
+        self.composition = if s.is_empty() {
+            None
+        } else {
+            Some(s.to_string())
+        };
     }
 
     pub fn commit_composition(&mut self) {
@@ -380,7 +381,10 @@ pub fn markdown(&self) -> String {
             block.runs = runs;
             block.normalize_runs();
             block.touch();
-            self.caret = Caret { block: idx, byte: from };
+            self.caret = Caret {
+                block: idx,
+                byte: from,
+            };
             self.push_text_undo_merged(idx, before, caret_before, from, to, from);
             self.touch(idx);
             return;
@@ -461,10 +465,7 @@ pub fn markdown(&self) -> String {
         let at = self.caret.byte.min(self.doc.blocks[idx].text.len());
         let (head, tail) = {
             let b = &self.doc.blocks[idx];
-            (
-                b.text[..at].to_string(),
-                b.text[at..].to_string(),
-            )
+            (b.text[..at].to_string(), b.text[at..].to_string())
         };
         let head_runs = self.doc.blocks[idx].slice_runs(0, at);
         let tail_runs = self.doc.blocks[idx].slice_runs(at, self.doc.blocks[idx].text.len());
@@ -970,10 +971,7 @@ pub fn markdown(&self) -> String {
         let (line, _, _) = layout.locate(self.caret.byte, &metrics, self.doc.blocks[i].kind);
         let (line_end, text_len) = {
             let l = layout.lines.get(line);
-            (
-                l.map(|l| l.end).unwrap_or(0),
-                self.doc.blocks[i].text.len(),
-            )
+            (l.map(|l| l.end).unwrap_or(0), self.doc.blocks[i].text.len())
         };
         self.caret.byte = if self.caret.byte < line_end {
             line_end
@@ -1012,7 +1010,14 @@ pub fn markdown(&self) -> String {
             block.runs = runs;
             block.normalize_runs();
             block.touch();
-            self.push_text_undo_merged(from.block, before, caret_before, from.byte, to.byte, from.byte);
+            self.push_text_undo_merged(
+                from.block,
+                before,
+                caret_before,
+                from.byte,
+                to.byte,
+                from.byte,
+            );
             self.caret = from;
             self.anchor = None;
             self.touch(from.block);
@@ -1028,8 +1033,11 @@ pub fn markdown(&self) -> String {
                 let after = self.doc.blocks[*idx].clone();
                 self.doc.blocks[*idx] = before.clone();
                 self.caret = *caret;
-                self.redo_stack
-                    .push(Undo::Text { idx: *idx, before: after, caret: *caret });
+                self.redo_stack.push(Undo::Text {
+                    idx: *idx,
+                    before: after,
+                    caret: *caret,
+                });
                 self.touch(*idx);
             }
             Undo::Structure {
@@ -1038,8 +1046,12 @@ pub fn markdown(&self) -> String {
                 caret,
             } => {
                 let n = before.len();
-                let after: Vec<Block> = self.doc.blocks[*start..(*start + n).min(self.doc.blocks.len())].to_vec();
-                self.doc.blocks.splice(*start..(*start + n).min(self.doc.blocks.len()), before.clone());
+                let after: Vec<Block> =
+                    self.doc.blocks[*start..(*start + n).min(self.doc.blocks.len())].to_vec();
+                self.doc.blocks.splice(
+                    *start..(*start + n).min(self.doc.blocks.len()),
+                    before.clone(),
+                );
                 self.caret = *caret;
                 self.layout.sync_len(self.doc.blocks.len());
                 self.redo_stack.push(Undo::Structure {
@@ -1064,7 +1076,11 @@ pub fn markdown(&self) -> String {
                 let after = self.doc.blocks[*idx].clone();
                 self.doc.blocks[*idx] = before.clone();
                 self.caret = *caret;
-                self.undo_stack.push(Undo::Text { idx: *idx, before: after, caret: *caret });
+                self.undo_stack.push(Undo::Text {
+                    idx: *idx,
+                    before: after,
+                    caret: *caret,
+                });
                 self.touch(*idx);
             }
             Undo::Structure {
@@ -1073,8 +1089,12 @@ pub fn markdown(&self) -> String {
                 caret,
             } => {
                 let n = before.len();
-                let after: Vec<Block> = self.doc.blocks[*start..(*start + n).min(self.doc.blocks.len())].to_vec();
-                self.doc.blocks.splice(*start..(*start + n).min(self.doc.blocks.len()), before.clone());
+                let after: Vec<Block> =
+                    self.doc.blocks[*start..(*start + n).min(self.doc.blocks.len())].to_vec();
+                self.doc.blocks.splice(
+                    *start..(*start + n).min(self.doc.blocks.len()),
+                    before.clone(),
+                );
                 self.caret = *caret;
                 self.layout.sync_len(self.doc.blocks.len());
                 self.undo_stack.push(Undo::Structure {
@@ -1089,12 +1109,9 @@ pub fn markdown(&self) -> String {
         }
     }
 
-
     /// 给选区套样式（Cmd/Ctrl+B 等）。
     pub fn toggle_style(&mut self, f: impl Fn(Style) -> Style) {
-        let (from, to) = self
-            .selection_range()
-            .unwrap_or((self.caret, self.caret));
+        let (from, to) = self.selection_range().unwrap_or((self.caret, self.caret));
         if from.block != to.block {
             return;
         }
@@ -1116,22 +1133,27 @@ pub fn markdown(&self) -> String {
                 let a = from.byte.max(s);
                 let z = to.byte.max(a + 1).min(e);
                 if a > s {
-                    runs.push(crate::model::Run { len: a - s, style: r.style });
+                    runs.push(crate::model::Run {
+                        len: a - s,
+                        style: r.style,
+                    });
                 }
-                runs.push(crate::model::Run { len: z - a, style: f(r.style) });
+                runs.push(crate::model::Run {
+                    len: z - a,
+                    style: f(r.style),
+                });
                 if z < e {
-                    runs.push(crate::model::Run { len: e - z, style: r.style });
+                    runs.push(crate::model::Run {
+                        len: e - z,
+                        style: r.style,
+                    });
                 }
             }
             b.runs = runs;
             b.normalize_runs();
             b.touch();
         }
-        self.push_undo(Undo::Text {
-            idx,
-            before,
-            caret,
-        });
+        self.push_undo(Undo::Text { idx, before, caret });
         self.touch(idx);
     }
 
@@ -1166,7 +1188,6 @@ pub fn markdown(&self) -> String {
             self.scroll = y + h - self.viewport_height;
         }
     }
-
 }
 
 #[cfg(test)]
@@ -1212,7 +1233,10 @@ mod tests {
         e.set_caret(0, pos);
         e.move_right(false);
         e.backspace();
-        assert!(e.doc.blocks[0].inline_math.is_empty(), "字符没了映射也要清掉");
+        assert!(
+            e.doc.blocks[0].inline_math.is_empty(),
+            "字符没了映射也要清掉"
+        );
         assert!(!e.markdown().contains("x^2"));
     }
 
@@ -1285,10 +1309,7 @@ mod tests {
         e.compose("zhong");
         assert_eq!(e.doc.blocks[0].text, before, "组合串不该写进文档");
         assert_eq!(e.composition.as_deref(), Some("zhong"));
-        assert!(
-            e.active_ghost().is_empty(),
-            "旧接口在组合期间不给标记"
-        );
+        assert!(e.active_ghost().is_empty(), "旧接口在组合期间不给标记");
         assert!(
             !e.caret_ghost().is_empty(),
             "排版用的标记得留着，否则上屏瞬间整行会跳"
@@ -1307,7 +1328,11 @@ mod tests {
         e.commit_composition();
         assert_eq!(e.doc.blocks[0].text, "a中b");
         assert!(e.composition.is_none(), "上屏后不该还留着组合态");
-        assert_eq!(e.caret, Caret { block: 0, byte: 4 }, "光标应停在插入的字后面");
+        assert_eq!(
+            e.caret,
+            Caret { block: 0, byte: 4 },
+            "光标应停在插入的字后面"
+        );
     }
 
     /// 大文档打开时只排首屏，剩下的由 `warm` 补齐；补完的总高度必须和全量排版一致。
@@ -1315,7 +1340,9 @@ mod tests {
     fn big_document_opens_with_first_screen_only() {
         let mut src = String::new();
         for i in 0..2_500 {
-            src.push_str(&format!("第 {i} 段普通文字，用来测试大文档的首屏排版。\n\n"));
+            src.push_str(&format!(
+                "第 {i} 段普通文字，用来测试大文档的首屏排版。\n\n"
+            ));
         }
         let mut e = Editor::from_markdown(&src);
         let n = e.doc.blocks.len();
@@ -1357,10 +1384,7 @@ mod tests {
         }
         assert_eq!(e.doc.blocks[0].text, "abcxyz");
         e.undo();
-        assert_eq!(
-            e.doc.blocks[0].text, "abc",
-            "连打的三个字应该一步撤干净"
-        );
+        assert_eq!(e.doc.blocks[0].text, "abc", "连打的三个字应该一步撤干净");
     }
 
     #[test]
@@ -1577,8 +1601,11 @@ mod tests {
         .with_measure(|_| 10.0);
         let mut doc = Document::default();
         let id = doc.alloc_id();
-        doc.blocks
-            .push(Block::new(id, BlockKind::Paragraph, "abcdefghijklmnopqrstuvwxyz"));
+        doc.blocks.push(Block::new(
+            id,
+            BlockKind::Paragraph,
+            "abcdefghijklmnopqrstuvwxyz",
+        ));
         let mut e = Editor::new(doc, m);
         e.set_caret(0, 8); // 第二行中间
         e.move_line_start(false);
@@ -1610,10 +1637,11 @@ mod tests {
         let x0 = l.x_in_line(3, &e.doc.blocks[0], e.layout.metrics());
 
         e.move_vertical(1, false);
-        let x1 = e
-            .layout
-            .get(0, &e.doc.blocks[0].clone())
-            .x_in_line(e.caret.byte, &e.doc.blocks[0], e.layout.metrics());
+        let x1 = e.layout.get(0, &e.doc.blocks[0].clone()).x_in_line(
+            e.caret.byte,
+            &e.doc.blocks[0],
+            e.layout.metrics(),
+        );
         assert!(
             (x1 - x0).abs() < 0.01,
             "换行后应保持同一列：x0={x0} x1={x1}"
@@ -1621,10 +1649,11 @@ mod tests {
 
         // 继续往下，goal_x 仍然沿用最初那一列
         e.move_vertical(1, false);
-        let x2 = e
-            .layout
-            .get(0, &e.doc.blocks[0].clone())
-            .x_in_line(e.caret.byte, &e.doc.blocks[0], e.layout.metrics());
+        let x2 = e.layout.get(0, &e.doc.blocks[0].clone()).x_in_line(
+            e.caret.byte,
+            &e.doc.blocks[0],
+            e.layout.metrics(),
+        );
         assert!((x2 - x0).abs() < 0.01, "连续下移不该往行尾漂");
     }
 
@@ -1668,7 +1697,10 @@ mod tests {
     fn unknown_fence_language_is_not_lost() {
         // `sql` 在 `Lang` 里是 Other，靠 fence_info 才留得住
         let mut e = Editor::from_markdown("```sql\nselect 1;\n```\n");
-        assert!(matches!(e.doc.blocks[0].kind, BlockKind::CodeFence(Some(Lang::Other))));
+        assert!(matches!(
+            e.doc.blocks[0].kind,
+            BlockKind::CodeFence(Some(Lang::Other))
+        ));
         e.insert_text("x");
         let md = e.markdown();
         assert!(md.starts_with("```sql\n"), "实际写回：{md:?}");
@@ -1725,7 +1757,10 @@ mod tests {
         e.set_caret(0, 0);
         e.insert_text("加");
         let out = e.markdown();
-        assert!(out.contains("![") && out.contains("./a.png"), "图片 URL 不能丢：{out}");
+        assert!(
+            out.contains("![") && out.contains("./a.png"),
+            "图片 URL 不能丢：{out}"
+        );
         assert!(!out.contains('\u{FFFC}'), "序列化后不该残留对象字符：{out}");
         assert!(out.contains("加前文"));
     }
@@ -1749,7 +1784,10 @@ mod tests {
         // 光标停在对象字符前，右移一格再退格 == 删掉这个字符
         e.move_right(false);
         e.backspace();
-        assert!(e.doc.blocks[0].images.is_empty(), "字符没了图片映射也要清掉");
+        assert!(
+            e.doc.blocks[0].images.is_empty(),
+            "字符没了图片映射也要清掉"
+        );
         let out = e.markdown();
         assert!(!out.contains("./a.png"));
     }
@@ -1796,10 +1834,6 @@ mod tests {
         assert_eq!(e.doc.blocks.len(), 2);
         let out = e.markdown();
         // 块之间用空行分隔
-        assert_eq!(
-            out.trim_end(),
-            "[文](https://x.dev)\n\n[档](https://x.dev)"
-        );
+        assert_eq!(out.trim_end(), "[文](https://x.dev)\n\n[档](https://x.dev)");
     }
 }
-

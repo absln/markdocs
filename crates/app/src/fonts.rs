@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
-use gpui::{font, px, rgb, App, SharedString, TextRun, Window};
 use crate::theme::FONT_SIZE;
+use gpui::{font, px, rgb, App, SharedString, TextRun, Window};
 
 pub(crate) fn load_cjk_font(cx: &mut App) -> bool {
     // 依次尝试常见中文字体，第一个能加载的即用
@@ -65,9 +65,12 @@ pub(crate) fn measure_chars(window: &mut Window, text: &str) -> HashMap<char, f3
         underline: None,
         strikethrough: None,
     };
-    let shaped = window
-        .text_system()
-        .shape_line(SharedString::from(sample.clone()), px(FONT_SIZE), &[run], None);
+    let shaped = window.text_system().shape_line(
+        SharedString::from(sample.clone()),
+        px(FONT_SIZE),
+        &[run],
+        None,
+    );
     let mut byte = 0usize;
     for c in &chars {
         let next = byte + c.len_utf8();
@@ -77,4 +80,3 @@ pub(crate) fn measure_chars(window: &mut Window, text: &str) -> HashMap<char, f3
     }
     map
 }
-
