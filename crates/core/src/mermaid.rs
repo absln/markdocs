@@ -761,7 +761,7 @@ mod tests {
         let line = b.shapes.iter().find(|s| !s.closed).expect("没有边");
         assert_eq!(line.pts.len(), 4);
         // 起点应当落在 A 的下边框上：x 在 A 的范围内
-        let a = b.shapes.iter().filter(|s| s.closed).next().unwrap();
+        let a = b.shapes.iter().find(|s| s.closed).unwrap();
         let (ax0, ax1) = (
             a.pts.iter().map(|p| p.0).fold(f32::MAX, f32::min),
             a.pts.iter().map(|p| p.0).fold(f32::MIN, f32::max),
@@ -813,12 +813,7 @@ mod tests {
         let b = layout_graph(&g, &m(), 16.0);
         // K->T 是最后一条边，形状列表末尾剩「线 + 箭头」
         let shapes = &b.shapes;
-        let line = shapes
-            .iter()
-            .rev()
-            .filter(|s| !s.closed)
-            .nth(0)
-            .expect("没有边");
+        let line = shapes.iter().rev().find(|s| !s.closed).expect("没有边");
         // R 的框（第 2 个节点轮廓）
         let r = shapes[1].clone();
         let (ry0, ry1) = (

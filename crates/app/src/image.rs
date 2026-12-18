@@ -65,8 +65,10 @@ pub(crate) fn load_image(url: &str, base_dir: Option<&std::path::Path>) -> Optio
     let bytes = std::fs::read(&path).ok()?;
     let img = image::load_from_memory(&bytes).ok()?;
     let mut rgba = img.into_rgba8();
-    for px in rgba.chunks_exact_mut(4) {
-        px.swap(0, 2);
+    // BGRA：每个像素四个字节，整体换一次 0/2 通道
+    let (px, _) = rgba.as_chunks_mut::<4>();
+    for p in px {
+        p.swap(0, 2);
     }
     let frame = image::Frame::new(rgba);
     Some(Arc::new(RenderImage::new([frame])))

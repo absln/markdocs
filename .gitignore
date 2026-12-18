@@ -12,3 +12,13 @@
 # 发布包
 /dist/
 
+
+# 本地规划/评审文档（不随仓库分发）
+/DESIGN_RESEARCH.md
+/FEATURE_SCOPE.md
+/IMPLEMENTATION_PLAN.md
+/PRODUCT_ADVICE.md
+/PRODUCT_REVIEW.md
+/TEAM_PLAN.md
+/.workbuddy/
+/zoom-*.png

@@ -1,3 +1,8 @@
+// 绘制热路径里 `Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>)>` 这样的元组就是最直接的
+// 表示：拆成 struct 只会多一层字段名、少一点"就地改"的便利；参数多的几个函数同理（都在一个
+// 绘制流程里，抽 context 结构体反而要来回传可变引用）。
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
+
 //! MarkDocs 的 GPUI 视图层。
 //!
 //! 分工：
@@ -4129,7 +4134,7 @@ impl Render for MarkDocs {
             // 所以先攒一个 Entity 句柄，靠 `update` 回到视图里改状态。
             .on_drop::<gpui::ExternalPaths>(move |paths, window, cx| {
                 if let Some(p) = paths.paths().first().cloned() {
-                    let _ = this_entity.update(cx, |v, cx| v.open_path(&p, window, cx));
+                    this_entity.update(cx, |v, cx| v.open_path(&p, window, cx));
                 }
             })
             .text_size(px(fs()))
@@ -5477,7 +5482,7 @@ fn build_editor(
 ) -> Editor {
     let widths = measure_chars(window, source);
     // 图片尺寸按窗口缩放因子折算成逻辑像素，200% 屏上才是 1:1 设备像素
-    let scale = f32::from(window.scale_factor());
+    let scale = window.scale_factor();
     let metrics = Metrics {
         font_size: fs(),
         line_ratio: LINE_RATIO,
@@ -5962,7 +5967,7 @@ fn main() {
                                 .timer(std::time::Duration::from_millis(200))
                                 .await;
                             if has_incoming() {
-                                let _ = wake_view.update(cx, |_v, cx| cx.notify());
+                                wake_view.update(cx, |_v, cx| cx.notify());
                             }
                         }
                     })

@@ -112,3 +112,4 @@ pub enum Target { Html, Docx, Epub, Print, Site }
 | 中西文间距 | `markdocs-pangu-on.png` / `markdocs-pangu-off.png`（短稿 `demo-pangu-lines.md`，同视口） | 开：`中文English 混排`、`第 3 章`、`GPU 渲染的 Rust 排版` 交界处有空隙；关：紧贴。像素级差异 1.86%，差异集中在混排行，纯中文/纯英文行不动 |
 | 反向链接面板 | `markdocs-backlinks.png`（`D:\dev\mdwiki-demo\01-旧桥.md` + `MARKDOCS_BACKLINKS=1`） | 「反链 2 处引用」，两条来自 `02-索引.md` 第 2、3 行，含片段预览 |
 | 改名浮层 | `markdocs-rename.png`（`MARKDOCS_RENAME=1`） | 「重命名 01-旧桥 .md」+ 提示「全库指向这个名字的双链与链接会一起改」；索引未就绪时提示会降级为「只改文件名」，故钩子内先同步建索引 |
+| 标点挤压 | `markdocs-punct-on.png` / `markdocs-punct-off.png`（`demo-punct.md`，同视口） | 开：`排版、断行、避头尾，` 标点右侧收紧；关：标点占满全角。压 0.25em（压半宽实拍会贴字） |

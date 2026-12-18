@@ -828,7 +828,7 @@ fn docx_markdown(
                       cell: &mut String,
                       in_tbl: bool,
                       in_cell: bool| {
-        let t = collapse_inline(&para);
+        let t = collapse_inline(para);
         para.clear();
         if t.is_empty() {
             return;
@@ -1479,7 +1479,7 @@ fn looks_like_heading(t: &str) -> bool {
         return false;
     }
     let numbered = t
-        .split_once(|c: char| matches!(c, '.' | '、' | ')' | '）'))
+        .split_once(['.', '、', ')', '）'])
         .map(|(head, _)| !head.is_empty() && head.chars().all(|c| c.is_ascii_digit()))
         .unwrap_or(false);
     if numbered {

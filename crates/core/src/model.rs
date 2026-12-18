@@ -27,23 +27,8 @@ impl Style {
         }
     }
 
-    pub fn with_bold(self) -> Self {
-        Style { bold: true, ..self }
-    }
-    pub fn with_italic(self) -> Self {
-        Style {
-            italic: true,
-            ..self
-        }
-    }
     pub fn with_code(self) -> Self {
         Style { code: true, ..self }
-    }
-    pub fn with_strike(self) -> Self {
-        Style {
-            strike: true,
-            ..self
-        }
     }
 
     /// 序列化 / 语法显形用的开标记。顺序固定：code → bold → italic → strike。
@@ -179,10 +164,6 @@ impl Table {
         self.aligns.get(col).copied().unwrap_or(Align::Left)
     }
 
-    /// 数据行数（不含表头）
-    pub fn body_rows(&self) -> usize {
-        self.rows.len()
-    }
 
     /// 网格 → TSV 文本（单元格 `\t` 分隔、行 `\n` 分隔）。
     ///
@@ -425,15 +406,7 @@ impl Block {
         }
     }
 
-    pub fn with_table(mut self, table: Table) -> Self {
-        self.table = Some(table);
-        self
-    }
 
-    /// 这一块能不能接受文本编辑。表格第一版只读（单元格内还没有「字节 → 屏幕」的映射）。
-    pub fn is_editable(&self) -> bool {
-        !matches!(self.kind, BlockKind::Table)
-    }
 
     pub fn with_image(mut self, w: f32, h: f32) -> Self {
         self.image = Some((w, h));
@@ -703,24 +676,10 @@ impl Document {
         self.blocks.len() - 1
     }
 
-    pub fn total_bytes(&self) -> usize {
-        self.blocks.iter().map(|b| b.len()).sum()
-    }
 
-    pub fn char_count(&self) -> usize {
-        self.blocks.iter().map(|b| b.text.chars().count()).sum()
-    }
 
     pub fn index_of(&self, id: u64) -> Option<usize> {
         self.blocks.iter().position(|b| b.id == id)
     }
 
-    /// 全文纯文本（求解锚点、导出用）。
-    pub fn plain_text(&self) -> String {
-        self.blocks
-            .iter()
-            .map(|b| b.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
 }

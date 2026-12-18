@@ -106,17 +106,6 @@ impl WorkspaceIndex {
             .unwrap_or(false)
     }
 
-    /// 插入或替换一条。替换时先把旧的倒排项清掉，避免指向已被替换的条目。
-    pub fn upsert(&mut self, entry: FileEntry) {
-        if let Some(pos) = self.files.iter().position(|f| f.path == entry.path) {
-            self.files[pos] = entry;
-            self.rebuild_inverted();
-        } else {
-            self.files.push(entry);
-            let i = self.files.len() - 1;
-            self.index_text(i);
-        }
-    }
 
     pub fn remove(&mut self, path: &Path) {
         if let Some(pos) = self.files.iter().position(|f| f.path == path) {
@@ -930,7 +919,7 @@ mod tests {
         std::fs::write(&a, "# 旧桥\n\n正文\n").unwrap();
         std::fs::write(&b, "# 索引\n\n见 [[旧桥|那座桥]] 与 [链接](notes/旧桥.md#正文)\n").unwrap();
 
-        let mut files = vec![a.clone(), b.clone()];
+        let mut files = [a.clone(), b.clone()];
         files.sort();
         let entries: Vec<FileEntry> = files
             .iter()

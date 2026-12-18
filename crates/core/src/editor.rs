@@ -4,10 +4,9 @@
 //! 让 [`LayoutCache`] 重排它们。不做全文重排 —— 这是延迟能不能压到亚毫秒的分水岭。
 
 use crate::inline;
-use crate::layout::{LayoutCache, Metrics, ParaLayout};
+use crate::layout::{LayoutCache, Metrics};
 use crate::model::{Block, BlockKind, Document, Style};
 use crate::offsets;
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Caret {
@@ -25,6 +24,7 @@ pub const LAZY_LAYOUT_BLOCKS: usize = 2000;
 pub const WARM_BUDGET_US: u64 = 1000;
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // Text 变体带着整段原文，装箱会把每次 undo 变成一次堆分配
 pub enum Undo {
     Text {
         idx: usize,
@@ -169,12 +169,6 @@ pub fn markdown(&self) -> String {
         }
     }
 
-    /// 光标所在块带幽灵标记时的排版（只算一块，不进缓存）
-    pub fn active_layout(&self) -> Option<ParaLayout> {
-        let b = self.doc.blocks.get(self.caret.block)?;
-        let ghost = self.active_ghost();
-        Some(crate::layout::layout_block(b, self.layout.metrics(), &ghost))
-    }
 
     /// 继续补排剩下的块（视图层每帧调一次，给个小预算）。
     /// 返回是否还有没排完的——`true` 就再要一帧。
@@ -1095,23 +1089,6 @@ pub fn markdown(&self) -> String {
         }
     }
 
-    /// 切换当前块的块类型（`#`、`-`、`>` 等）。
-    pub fn set_block_kind(&mut self, kind: BlockKind) {
-        let idx = self.caret.block;
-        let before = self.doc.blocks[idx].clone();
-        let caret = self.caret;
-        {
-            let b = &mut self.doc.blocks[idx];
-            b.kind = kind;
-            b.touch();
-        }
-        self.push_undo(Undo::Text {
-            idx,
-            before,
-            caret,
-        });
-        self.touch(idx);
-    }
 
     /// 给选区套样式（Cmd/Ctrl+B 等）。
     pub fn toggle_style(&mut self, f: impl Fn(Style) -> Style) {
@@ -1190,14 +1167,6 @@ pub fn markdown(&self) -> String {
         }
     }
 
-    pub fn caret_layout(&self) -> Arc<ParaLayout> {
-        let b = &self.doc.blocks[self.caret.block];
-        Arc::new(crate::layout::layout_block(
-            b,
-            self.layout.metrics(),
-            &self.active_ghost(),
-        ))
-    }
 }
 
 #[cfg(test)]

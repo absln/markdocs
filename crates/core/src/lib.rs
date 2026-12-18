@@ -10,6 +10,10 @@
 //! 3. **段落级排版缓存 + Fenwick 前缀高度**，见 [`layout::LayoutCache`]：
 //!    改一个段落 = 一次段落重排 + O(log n) 高度更新，而不是整页重排。
 
+// 排版/导入里有几处返回 `Vec<(String, Vec<(String, String)>, bool)>` 这类嵌套结构，
+// 抽成 type alias 只是把复杂度换了个名字（读代码时还得跳过去看定义），所以留着并显式放行。
+#![allow(clippy::type_complexity)]
+
 pub mod cache;
 pub mod editor;
 pub mod export;

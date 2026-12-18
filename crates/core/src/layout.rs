@@ -550,14 +550,6 @@ impl TableLayout {
         (self.row_top(row) + dy, x)
     }
 
-    /// 单元格内第 `plain_off` 个纯文本字节落在哪一行、这一行里 x 是多少
-    /// 光标在单元格内的 x（相对版心左沿）。
-    #[allow(dead_code)]
-    pub fn caret_x(&self, tsv: &str, byte: usize, metrics: &crate::layout::Metrics) -> f32 {
-        let (row, col, off) = Self::cell_at(tsv, byte);
-        let (_, x) = self.caret_in_cell(row, col, off, metrics, crate::model::Align::Left);
-        x
-    }
 }
 
 /// 单元格里某个纯文本字节的落点：(第几行, 这一行里的 x)
@@ -769,7 +761,7 @@ fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
         // 超宽时不要等比压：等比会把 3 个字的窄列也压到折行，而宽列还留着大把空白。
         // 改成「水位法」——反复把当前最宽的列压到次宽列的水平，直到总量达标。
         // 这样窄列保持能一行放下，宽列被均匀收紧。
-        let floors: Vec<f32> = widths.iter().map(|w| w.min(120.0).max(48.0)).collect();
+        let floors: Vec<f32> = widths.iter().map(|w| w.clamp(48.0, 120.0)).collect();
         let mut excess = total - metrics.max_width;
         let mut guard = 0;
         while excess > 0.5 && guard < 64 {
@@ -859,7 +851,7 @@ fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
 }
 
 /// 取 TSV 里第 r 行第 c 列的原文（表格排版与绘制共用，避免两处各写一遍切分）
-fn cell_at_rows<'a>(rows: &'a [Vec<String>], r: usize, c: usize) -> &'a str {
+fn cell_at_rows(rows: &[Vec<String>], r: usize, c: usize) -> &str {
     rows.get(r)
         .and_then(|row| row.get(c))
         .map(|s| s.as_str())
@@ -1077,7 +1069,7 @@ pub fn layout_block_ex(
             (*pos, w)
         })
         .collect();
-    ghost_at.sort_by(|a, b| a.0.cmp(&b.0));
+    ghost_at.sort_by_key(|g| g.0);
     let ghost_width: f32 = ghost_at.iter().map(|(_, w)| w).sum();
 
     let mut lines: Vec<Line> = Vec::new();
@@ -1497,12 +1489,17 @@ impl Fenwick {
         self.n
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
     pub fn reset(&mut self, n: usize) {
         self.n = n;
         self.tree.clear();
         self.tree.resize(n + 1, 0.0);
     }
 
+    #[allow(clippy::manual_isolate_lowest_one)] // 手写 `i & -i` 比新 API 更直观，且这里就是教导级代码
     pub fn add(&mut self, idx: usize, delta: f64) {
         let mut i = idx + 1;
         while i <= self.n {
@@ -1512,6 +1509,7 @@ impl Fenwick {
     }
 
     /// `[0, idx)` 的和
+    #[allow(clippy::manual_isolate_lowest_one)]
     pub fn prefix(&self, idx: usize) -> f64 {
         let mut i = idx.min(self.n);
         let mut s = 0.0;
@@ -1691,30 +1689,6 @@ impl LayoutCache {
         self.pending_pos = 0;
     }
 
-    /// 换一批折叠的块：只重排「折叠状态真的变了」的那几块。
-    ///
-    /// 折叠集按 `Block.id` 存，所以前面插字、删块都不影响它；
-    /// 反复点同一个块（集合没变）直接返回，不会白白重排一遍全文。
-    pub fn set_folded(&mut self, folded: &std::collections::HashSet<u64>, blocks: &[Block]) {
-        if self.folded == *folded {
-            return;
-        }
-        let changed: Vec<u64> = self
-            .folded
-            .symmetric_difference(folded)
-            .copied()
-            .collect();
-        self.folded = folded.clone();
-        for (i, b) in blocks.iter().enumerate() {
-            if i >= self.heights.len() {
-                break;
-            }
-            if changed.contains(&b.id) {
-                self.invalidate(i);
-                self.relayout(i, b);
-            }
-        }
-    }
 
     pub fn is_folded(&self, id: u64) -> bool {
         self.folded.contains(&id)
@@ -1758,9 +1732,6 @@ impl LayoutCache {
         }
     }
 
-    pub fn folded_count(&self) -> usize {
-        self.folded.len()
-    }
 
     /// 与文档块数对齐。新增的块视为脏。
     pub fn sync_len(&mut self, n: usize) {
@@ -2385,12 +2356,8 @@ mod tests {
     #[test]
     fn code_block_leaves_room_for_header() {
         // 头部高度必须是额外的：代码行不能压在后来的标签条上
-        let blocks = vec![Block::new(
-            1,
-            BlockKind::CodeFence(None),
-            "fn main() {}\n",
-        )];
-        let l = layout_block(&blocks[0], &Metrics::default(), &[]);
+        let block = Block::new(1, BlockKind::CodeFence(None), "fn main() {}\n");
+        let l = layout_block(&block, &Metrics::default(), &[]);
         assert!(l.header > 0.0);
         let line_h: f32 = l.lines.iter().map(|x| x.h).sum();
         assert!((l.height - (l.header + line_h + Metrics::default().block_gap)).abs() < 0.01);

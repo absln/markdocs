@@ -42,7 +42,7 @@ fn pct(mut v: Vec<f64>, p: f64) -> f64 {
 
 fn report(name: &str, mut samples: Vec<f64>) -> f64 {
     let p50 = pct(samples.clone(), 0.5);
-    let p95 = pct(samples.drain(..).collect(), 0.95);
+    let p95 = pct(std::mem::take(&mut samples), 0.95);
     println!("| {name} | {:.4} ms | {:.4} ms |", p50 / 1000.0, p95 / 1000.0);
     p50
 }

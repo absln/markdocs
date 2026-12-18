@@ -61,8 +61,7 @@ pub fn parse(src: &str) -> MExpr {
         cs: src.chars().collect(),
         i: 0,
     };
-    let e = p.row(false);
-    e
+    p.row(false)
 }
 
 impl P {

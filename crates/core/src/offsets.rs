@@ -43,12 +43,11 @@ fn for_each_cluster(s: &str, mut f: impl FnMut(usize)) {
         let new_cluster = match prev {
             None => true,
             Some(p) => {
-                if p == '\u{200D}' {
-                    false // ZWJ 之后的字符并入同一簇（emoji 家庭等）
-                } else if is_extend(c) {
+                // ZWJ 之后的字符并入同一簇（emoji 家庭等）；组合附加符号同理
+                if p == '\u{200D}' || is_extend(c) {
                     false
                 } else if is_regional_indicator(c) && is_regional_indicator(p) {
-                    ri_run % 2 == 0 // 国旗：两个 RI 一个簇
+                    ri_run.is_multiple_of(2) // 国旗：两个 RI 一个簇
                 } else {
                     true
                 }

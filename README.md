@@ -51,7 +51,9 @@ demo-pangu-lines.md  功能演示：中西文间距的短版对拍照（一屏�
 demo-punct.md        功能演示：标点挤压对拍（正文压、表格与行内代码不压）
 demo-icon.png         72×24 的小图标，专为演示"和文字同一行"准备
 make-demo-office.ps1  用本机 Word 生成 demo-import.docx / .pdf（中文正文、列表、表格、图片）
-shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知）
+shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知，debug 与 release 包都能抓）
+shot-browser.ps1      抓任意进程主窗口（给"导出的 HTML 在浏览器里长什么样"取证）
+package.ps1           打 Windows 发布包：release 构建 → dist\MarkDocs-<版本>-win64\ → zip
 ```
 
 源码仓库：`D:\dev\MarkDocs`。

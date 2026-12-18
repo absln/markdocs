@@ -144,7 +144,7 @@ pub fn resolve_image(base_dir: &Path, root: Option<&Path>, url: &str) -> Option<
     }
     let root = root?;
     let name = p.file_name()?;
-    find_named(root, name).map(|found| found)
+    find_named(root, name)
 }
 
 /// 在 `root` 下广度优先找第一个叫 `name` 的文件。

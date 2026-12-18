@@ -9,6 +9,7 @@
 use crate::model::{Block, BlockKind, InlineImage, InlineLink, Lang, LinkKind, Run, Style};
 
 /// 解析结果：纯文本 + 样式区间 + 行内图片 + 行内链接。
+#[derive(Default)]
 pub struct Inline {
     pub text: String,
     pub runs: Vec<Run>,
@@ -20,20 +21,6 @@ pub struct Inline {
     pub maths: Vec<(usize, String)>,
     /// 表格网格（只有 `BlockKind::Table` 会填）
     pub table: Option<crate::model::Table>,
-}
-
-impl Default for Inline {
-    fn default() -> Self {
-        Inline {
-            text: String::new(),
-            runs: Vec::new(),
-            images: Vec::new(),
-            links: Vec::new(),
-            footnotes: Vec::new(),
-            maths: Vec::new(),
-            table: None,
-        }
-    }
 }
 
 fn push_run(runs: &mut Vec<Run>, style: Style, len: usize) {
@@ -795,22 +782,6 @@ pub fn ghost_markers(block: &Block) -> Vec<(usize, String)> {
     out
 }
 
-/// 行内代码块的语法高亮：只做「语言标记 + 简单状态机」的最小演示。
-/// 真实实现应接 tree-sitter；这里保证接口稳定。
-pub fn code_lines(lang: Option<Lang>, text: &str) -> Vec<(usize, usize, Style)> {
-    let _ = lang;
-    let mut spans = Vec::new();
-    let mut acc = 0usize;
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        let indent = line.len() - trimmed.len();
-        if trimmed.starts_with("//") || trimmed.starts_with('#') {
-            spans.push((acc + indent, line.trim_end().len(), Style::PLAIN));
-        }
-        acc += line.len();
-    }
-    spans
-}
 
 /// 从 Markdown 源码（整篇）分块解析。
 pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
@@ -896,7 +867,7 @@ maths: Vec::new(),
                     raw.push_str(line);
                     raw.push('\n');
                     let mut closed = false;
-                    while let Some(l) = lines.next() {
+                    for l in lines.by_ref() {
                         let t = l.trim();
                         if let Some(body) = t.strip_suffix("$$") {
                             if !body.trim().is_empty() {
@@ -998,7 +969,7 @@ maths: Vec::new(),
         }
 
         // 表格：当前行含 `|`，且下一行是 `| --- |` 这种分隔行
-        if looks_like_table(line, lines.peek().map(|s| *s)) {
+        if looks_like_table(line, lines.peek().copied()) {
             let (table, raw) = consume_table(line, &mut lines);
             // 文本用 TSV 存：光标、选区、撤销直接复用正文那一套坐标系
             let tsv = table.to_tsv();
@@ -1767,7 +1738,7 @@ mod table_tests {
             doc.blocks.push(b);
         }
         let b = &mut doc.blocks[0];
-        b.text.insert_str(0, "改");
+        b.text.insert(0, '改');
         b.source = None;
         let out = serialize_document(&doc);
         assert!(out.starts_with("| 改a | b |"), "写回内容不对：{out}");
@@ -1924,7 +1895,7 @@ mod table_tests {
         let i = super::parse("看 www.example.com 和 mailto:a@b.com 两处");
         assert_eq!(i.links.len(), 2);
         // 显示文字保持原样，打开地址补全
-        assert_eq!(i.text.contains("www.example.com"), true);
+        assert!(i.text.contains("www.example.com"));
         assert_eq!(i.links[0].href, "https://www.example.com");
         assert_eq!(i.links[1].href, "mailto:a@b.com");
         assert_eq!(i.links[0].kind, LinkKind::Bare);
