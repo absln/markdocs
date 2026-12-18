@@ -31,6 +31,21 @@ a.wiki { border-bottom: 1px dotted #1a73e8; text-decoration: none; }
   .chapter + .chapter { page-break-before: always; break-before: page; }
   .book-title { margin-top: 0; }
   a { color: inherit; text-decoration: none; }
+  /* 纸有固定宽度：长代码行必须折行，否则会被页面右边缘切掉（截断比折行难看得多）。
+     同时要关掉屏幕上的 `overflow-x: auto`——滚动容器在打印时会被裁切/错位，
+     折行后的续行会跑到灰底外面去。 */
+  pre {
+    /* 纸宽固定：屏幕上的 `overflow-x: auto` 在打印里会裁切长行，改成折行；
+       `box-sizing: border-box` 保证 16px 内边距算在版心内，灰底不会溢到页边。 */
+    box-sizing: border-box;
+    max-width: 100%;
+    margin: 1em 0;
+    overflow: visible;
+    white-space: pre-wrap;
+  }
+  code { white-space: pre-wrap; }
+  table { max-width: 100%; }
+  img { max-width: 100%; }
 }
 "#;
 

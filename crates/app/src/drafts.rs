@@ -85,7 +85,8 @@ mod tests {
     fn put_list_clear() {
         let dir = std::env::temp_dir().join(format!("markdocs-drafts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::env::set_var("MARKDOCS_DRAFTS_DIR", &dir);
+        // SAFETY: 单线程测试，指到临时目录不影响其他线程
+        unsafe { std::env::set_var("MARKDOCS_DRAFTS_DIR", &dir) };
         let orig = PathBuf::from("D:/book/a.md");
         put(&orig, "# 草稿内容\n");
         let all = list();
@@ -93,7 +94,7 @@ mod tests {
         assert_eq!(all[0].1, "# 草稿内容\n");
         clear(&orig);
         assert!(list().is_empty());
-        std::env::remove_var("MARKDOCS_DRAFTS_DIR");
+        unsafe { std::env::remove_var("MARKDOCS_DRAFTS_DIR") };
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

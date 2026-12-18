@@ -659,8 +659,8 @@ impl Render for MarkDocs {
                     ),
                     (
                         ExportJob::Pdf,
-                        "PDF（打印页）",
-                        "生成打印页后在浏览器打印 / 另存为 PDF",
+                        "PDF",
+                        "A4 分页，借系统里的 Edge / Chrome 直接转成 PDF",
                     ),
                     (
                         ExportJob::Docx,

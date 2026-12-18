@@ -47,6 +47,7 @@ mod menu;
 mod nav;
 mod outline;
 mod palette;
+mod pdf;
 mod persist;
 mod render;
 mod single;
@@ -149,7 +150,7 @@ impl ExportJob {
         let stem = book_export::safe_name_of(&book.effective_title());
         match self {
             ExportJob::Html => format!("{stem}.html"),
-            ExportJob::Pdf => format!("{stem}-打印页.html"),
+            ExportJob::Pdf => format!("{stem}.pdf"),
             ExportJob::Docx => format!("{stem}.docx"),
             ExportJob::Epub => format!("{stem}.epub"),
             ExportJob::Site | ExportJob::Publish => String::new(),
@@ -163,7 +164,7 @@ impl ExportJob {
     fn ok_verb(self) -> &'static str {
         match self {
             ExportJob::Html => "已导出 HTML",
-            ExportJob::Pdf => "已生成打印页（浏览器打印可另存为 PDF）",
+            ExportJob::Pdf => "已导出 PDF",
             ExportJob::Docx => "已导出 Word",
             ExportJob::Epub => "已导出 EPUB",
             ExportJob::Site => "已生成静态网站",
@@ -857,6 +858,30 @@ impl MarkDocs {
         cx.notify();
     }
 
+    /// 整本书的打印版 HTML → PDF（不弹对话框，直接写 `path`）。
+    ///
+    /// 「导出 → PDF」和 `MARKDOCS_EXPORT_PDF` 钩子共用这一条管线：这里只做
+    /// 「组装 book → 取打印版 HTML → 交给浏览器」，分页由打印样式表决定。
+    fn export_pdf_to(&mut self, path: &std::path::Path) -> Result<u64, String> {
+        let (book, notes) = book_export::build_book(
+            self.project_root.as_deref(),
+            &self.editor.doc,
+            self.path.as_deref(),
+            &self.export_title(),
+        )?;
+        let bundle =
+            markdocs_core::export::build_bundle(markdocs_core::export::Target::Html, &book);
+        let (_, html) = bundle
+            .files
+            .first()
+            .ok_or_else(|| "导出没有生成任何文件".to_string())?;
+        let bytes = pdf::html_to_pdf(html, path)?;
+        if let Some(w) = notes.first() {
+            self.status = Some(format!("导出提醒：{w}"));
+        }
+        Ok(bytes)
+    }
+
     /// 成书导出入口：组装当前项目（无项目时为当前文档）→ 让用户选项位置 → 写盘。
     ///
     /// 组装与打包都在 core 纯函数里完成；这里只负责选路径和把结果写进状态栏。
@@ -951,17 +976,37 @@ impl MarkDocs {
                     Err(_) => return,
                 };
                 let Some(path) = picked else { return };
-                let result = bundle
-                    .files
-                    .first()
-                    .ok_or_else(|| "导出没有生成任何文件".to_string())
-                    .and_then(|(_, data)| {
-                        std::fs::write(&path, data).map_err(|e| format!("写入失败：{e}"))
-                    });
+                // Ok 里带的是附加说明（PDF 会回填体积），Errs 是给人看的原因
+                let result: Result<String, String> = match bundle.files.first() {
+                    None => Err("导出没有生成任何文件".to_string()),
+                    Some((_, data)) => match job {
+                        // PDF 不是「写文件」：把打印版 HTML 交给系统浏览器 headless 打出来
+                        ExportJob::Pdf => match pdf::html_to_pdf(data, &path) {
+                            Ok(size) => Ok(format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))),
+                            Err(e) => {
+                                // 退回到旧行为：同名存一份打印页，至少还能手动打印
+                                let fallback = path.with_extension("html");
+                                match std::fs::write(&fallback, data) {
+                                    Ok(_) => Err(format!(
+                                        "{e}；已改存打印页 {}，可用浏览器打印成 PDF",
+                                        fallback.display()
+                                    )),
+                                    Err(_) => Err(e),
+                                }
+                            }
+                        },
+                        _ => std::fs::write(&path, data)
+                            .map(|_| String::new())
+                            .map_err(|e| format!("写入失败：{e}")),
+                    },
+                };
                 this.update_in(cx, |v, _, cx| {
                     v.status = Some(match result {
-                        Ok(_) => {
+                        Ok(extra) => {
                             let mut s = format!("{} → {}", job.ok_verb(), path.display());
+                            if !extra.is_empty() {
+                                s.push_str(&format!("（{extra}）"));
+                            }
                             if let Some(w) = notes.first() {
                                 s.push_str(&format!("（{} 处提醒：{w}）", notes.len()));
                             }
@@ -2988,6 +3033,22 @@ fn main() {
                         cx.notify();
                     });
                 }
+                // 调试入口：MARKDOCS_EXPORT_PDF="out.pdf" 启动就把整本打印版转成 PDF
+                // （导出对话框没法自动确认，验证 PDF 管线只能走这条直写盘的路）
+                if let Ok(target) = std::env::var("MARKDOCS_EXPORT_PDF") {
+                    view.update(cx, |v, cx| {
+                        v.status = Some(
+                            match v.export_pdf_to(std::path::Path::new(&target)) {
+                                Ok(bytes) => format!(
+                                    "已导出 PDF → {target}（{:.1} MB）",
+                                    bytes as f64 / (1024.0 * 1024.0)
+                                ),
+                                Err(e) => format!("导出失败：{e}"),
+                            },
+                        );
+                        cx.notify();
+                    });
+                }
                 // 带文件启动也算「打开过」，记进最近列表
                 view.update(cx, |v, _| {
                     if let Some(p) = v.path.clone() {
@@ -3142,7 +3203,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("markdocs-ui-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("ui.txt");
-        std::env::set_var("MARKDOCS_UI_FILE", &f);
+        // SAFETY: 单线程测试里设一次，之后不再与其他线程并发读写环境
+        unsafe { std::env::set_var("MARKDOCS_UI_FILE", &f) };
 
         DARK_MODE.store(true, Ordering::Relaxed);
         set_fs(21.0);
@@ -3203,7 +3265,8 @@ mod tests {
         std::fs::write(&b, "# b").unwrap();
         // 列表写盘也要指到临时目录，别动用户真实的那份
         let store = dir.join("recent.txt");
-        std::env::set_var("MARKDOCS_RECENT_FILE", &store);
+        // SAFETY: 同上，单线程测试
+        unsafe { std::env::set_var("MARKDOCS_RECENT_FILE", &store) };
 
         let mut list = Vec::new();
         recent_touch(&mut list, &a);

@@ -124,7 +124,7 @@ const EXPORT_ITEMS: &[MenuItem] = &[
     item("导出…", "Ctrl+Shift+B", MenuAction::ExportPanel),
     sep("HTML", "Ctrl+Shift+E", MenuAction::ExportHtml),
     item("Word（.docx）", "", MenuAction::ExportDocx),
-    item("PDF（打印页）", "", MenuAction::ExportPdf),
+    item("PDF", "", MenuAction::ExportPdf),
     item("EPUB 电子书", "", MenuAction::ExportEpub),
     item("静态网站", "", MenuAction::ExportSite),
     sep("发布成网站…", "", MenuAction::PublishSite),
