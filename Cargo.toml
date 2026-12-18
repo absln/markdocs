@@ -20,7 +20,4 @@ opt-level = 2
 
 [workspace.dependencies]
 markdocs-core = { path = "crates/core" }
-[patch.crates-io]
-gpui-macros = { path = "vendor/gpui-macros" }
-gpui = { path = "vendor/gpui" }
 

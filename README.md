@@ -46,8 +46,7 @@ crates/app/           GPUI 视图层（Element + EntityInputHandler）
   status.rs           状态栏文案：本篇字数 · 项目字数 · 已保存/未保存
   book_export.rs      成书组装（Book）与导出写盘（HTML/Word/EPUB/静态站/整书）
   util.rs             零碎工具函数
-vendor/               gpui 0.3.0 / gpui-macros 0.3.0 的本地补丁
-demo.md               功能演示：块级图片与加粗对照
+demo.md             功能演示：块级图片与加粗对照
 demo-inline.md        功能演示：段落内与文字同 baseline 的行内图片
 demo-links.md        功能演示：行内链接、幽灵方括号、Ctrl+点击
 demo-heading.md      功能演示：标题折行不缩进 vs 正文续行缩进
@@ -395,10 +394,11 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - 中文排版微调只压**收尾类**标点（`，。、；：！？）》」`）：开引号/开括号要压左侧，那需要移动字形本身而不是改推进宽度，暂不做；标点挤压在行末也照压（行末半格空白没人看得见，所以没做特例）。
 - 文件关联的最后一公里在系统那边：`.md` 若已有 `UserChoice`（本机是 Typora），`--register` 只能把我们写进「打开方式」列表并给出提示，真要顶掉得用户自己 `--take-over` 或在设置里改——那个键带系统哈希，第三方写会被判篡改。
 
-## GPUI 0.3.0 在本机编译的补丁
+## 工具链与 GPUI
 
-`gpui-macros` 用了未稳定的 `trim_prefix_suffix`，`gpui` 用了未稳定的 `std::mem::DropGuard`，所以
-`vendor/` 下各拷一份打了补丁，走 `[patch.crates-io]`。等上游发版或上 nightly 就能删掉。
+工具链钉在 `rust-toolchain.toml` 的 Rust 1.100.1，`gpui` / `gpui-macros` / `gpui_platform` 直接用 crates.io 上的 0.3.0 原版。
+之前因 1.98 缺 `std::mem::DropGuard` 与 `trim_prefix_suffix` 而放进 `vendor/` 的两份本地补丁已删除。
+（Fast Compare、DbGlass 也已统一到 gpui 0.3.0 + Rust 1.100.1。）
 
 ## 路线图
 
