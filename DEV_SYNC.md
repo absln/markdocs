@@ -9,6 +9,7 @@
 - **基线**：core 231 + app 33 全绿，`cargo clippy --workspace --all-targets` 零告警，app 编译零告警。
 - **发布**：`.\package.ps1` → `dist\MarkDocs-0.1.0-win64.zip`（exe 12.3 MB / zip 5.5 MB）；本机已装到 `%LOCALAPPDATA%\MarkDocs\`。
 - **本文档定位变化**：下面的"多人并行"约定已经用不上了（不再有并行线），留着是为了记清"哪块归谁、哪些接口冻结"，将来再拆并行任务时直接复用。
+- **`main.rs` 拆完了**：0.1.1 起正文绘制在 `app/draw.rs`（`FramePlan` + `DocElement`，1788 行）、窗口组件树在 `app/render.rs`（`impl Render`，1438 行），`main.rs` 从 6316 降到 3115 行。可见性只开了必要的四处（`DocElement`/`PrepaintState`/`task_box_at`/`plan_content_left` + `DocElement.view`），其余仍是模块私有；三个绘制相关单测跟着搬进 `draw.rs`。
 
 ## 1. 现在有几个人在动这个仓库
 
@@ -98,7 +99,7 @@ pub enum Target { Html, Docx, Epub, Print, Site }
 | C | 导出前只读检查（断链/缺图/同名/空章） | **已完成** `ae01c1a` | `export/check.rs` | 只列清单，不自动修 |
 | C | 导出产物真实文件校验（示例书试导 docx/epub/site） | **已完成** `ae01c1a` | `examples/export_demo.rs` | 外部 zip/XML：EPUB mimetype Stored 首条、全 XML 良构、docx 解包/嵌入图、站点相对链接 |
 | C | 导出入口接入 app（Book 组装 + 写盘 + 导出面板/动作） | **已完成** `126db64` | 新建 `app/book_export.rs` + 改 `main.rs` | Book 组装 + 导出面板（Ctrl+Shift+B）+ 菜单六项导出 + `MARKDOCS_EXPORT_BOOK` 钩子；导出不改写源 .md |
-| D | `main.rs` 剩余拆分（tab/render/doc_element/runs/text_input/file 等） | **已完成**（本轮范围）`126db64` | `app/tab.rs`、`app/menu.rs`、`app/status.rs`、`app/nav.rs`、`app/book_export.rs` | 已拆出 Doc/标签/拖拽/恢复计划、菜单数据、状态栏文案、项目文件树、导出接入；`render`/`DocElement` 绘制仍在 `main.rs` |
+| D | `main.rs` 剩余拆分（tab/render/doc_element/runs/text_input/file 等） | **已完成**（本轮范围）`126db64` | `app/tab.rs`、`app/menu.rs`、`app/status.rs`、`app/nav.rs`、`app/book_export.rs` | 已拆出 Doc/标签/拖拽/恢复计划、菜单数据、状态栏文案、项目文件树、导出接入；`render`/`DocElement` 绘制于 0.1.1 拆到 `app/render.rs`、`app/draw.rs` |
 | D | 菜单栏四组下拉 | **已完成** `126db64` | `app/menu.rs` + `main.rs` 渲染/`run_menu` | 文件/编辑/视图/导出；视图→项目导航 Ctrl+Shift+N、导出→导出面板 Ctrl+Shift+B |
 | D | 状态栏升级（本篇字数 / 项目字数 / 保存状态） | **已完成** `126db64` | `app/status.rs` + `main.rs` | 右侧 `本篇 N 字 · 项目 M 字 · 已保存/● 未保存` + 反馈；左侧单行提示带截断 |
 | D | 标签栏按项目恢复 | **已完成** `126db64` | `app/tab.rs` + `persist.rs` | 项目会话 `%APPDATA%\MarkDocs\projects\<hash>.txt`（`MARKDOCS_SESSION_DIR` 可改目录）；启动按项目补开标签 |

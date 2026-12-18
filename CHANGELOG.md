@@ -2,6 +2,22 @@
 
 版本号跟着 `Cargo.toml` 走，按 [SemVer](https://semver.org/lang/zh-CN/)：`0.x` 阶段认为「已能日常使用」才发 `1.0`。
 
+## 0.1.1 — 2026-12-18
+
+同功能、纯内部整理：把 0.1.0 遗留的巨型 `main.rs` 拆开，行为没有任何变化（同一份文档在 0.1.0 与 0.1.1 下渲染像素一致）。
+
+### 结构
+
+- `crates/app/src/main.rs` 6316 → 3115 行：只留状态、输入事件、动作、快捷键接线与启动流程
+- 新增 `crates/app/src/draw.rs`（1788 行）：`FramePlan`（这一帧可见块 + 每行字节区间）、`DocElement` 的 prepaint 量宽与 paint 绘制、行内/代码着色 run 的组装、`BlockDisplay` 的显示串与样式段
+- 新增 `crates/app/src/render.rs`（1438 行）：`impl Render for MarkDocs` 整棵组件树（菜单、标签栏、侧栏、大纲、状态栏、各浮层）
+- 顺手修掉一处错位注释（`/// 把文档里的图片 URL 解析成本机路径` 原本悬在 `FramePlan` 上方，实际描述的是 `image::resolve_image_path`）
+- 可见性只放开必要的几处（`DocElement`、`PrepaintState`、`task_box_at`、`plan_content_left`），其余保持模块私有；三个绘制相关单测（勾选框命中、链接独立 run、IME 组合串）搬进 `draw.rs` 与实现同文件
+
+### 质量
+
+- `cargo test --workspace`：core 231 + app 33 仍全绿；`cargo clippy --workspace --all-targets` 零告警；`cargo fmt --check` 零 diff
+
 ## 0.1.0 — 2026-12-18
 
 首个完整可用的版本。目标不是功能多，而是"打开一篇真实的长文档、写两小时、不别扭"。

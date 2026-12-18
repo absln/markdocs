@@ -29,7 +29,9 @@ crates/core/          编辑器内核库（可单测、可基准，20 万行级�
     docx.rs / epub.rs / site.rs / print.rs   四种成书形态
     check.rs            导出前只读检查（断链 / 缺图 / 同名章 / 空章）
 crates/app/           GPUI 视图层（Element + EntityInputHandler）
-  main.rs             视图主体：输入、绘制、动作、快捷键接线
+  main.rs             视图主体：状态、输入、动作、快捷键接线（约 3100 行）
+  draw.rs             正文绘制：一帧的可见块计划（FramePlan）+ DocElement 的量宽与绘制
+  render.rs           `impl Render`：整个窗口的组件树（菜单/标签/侧栏/状态栏的摆位）
   theme.rs            明暗主题、颜色与尺寸常量
   persist.rs          会话 / 最近打开 / 界面状态的落盘（纯文本行）
   tab.rs / nav.rs     标签状态与项目文件树
@@ -295,7 +297,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - **图片按屏幕缩放因子折算尺寸**：窗口 scale=2.0 时，一张 420px 宽的图按 210 逻辑像素摆放，正好一像素对应一个设备像素，不再被放大到 840 设备像素糊成一片。折算发生在 `image_size()`，核心库仍然只认"逻辑像素"这一个数字，换 100% 屏或改缩放比例都不用动排版代码。
 - **上下方向键按列穿行**：`Editor.goal_x` 记住首次按上下键时的行内 x，之后逐行用 `ParaLayout::byte_at_x` 找回同一列，跨块时也按列还原到上一块的最后一行；横向移动、输入、撤销这些操作会清掉 `goal_x`，所以只有连续上下才会"沿一条竖线走"。
 - 断行规则：中文可以在任意字间断，只有切在拉丁单词中间时才回退到上一个空格。空块只占一个空行，读进来再写出去不会把空行翻倍。
-- **快速打开（`Ctrl+P`）**：核心索引在 `crates/core/src/index.rs`（倒排 + 打分 + 片段），面板状态与扫描在 `crates/app/src/palette.rs`，绘制在 `main.rs`（要复用点击回调）。
+- **快速打开（`Ctrl+P`）**：核心索引在 `crates/core/src/index.rs`（倒排 + 打分 + 片段），面板状态与扫描在 `crates/app/src/palette.rs`，绘制在 `render.rs`（要复用点击回调）。
   - 索引范围：从文档往上找最近的 `project.md` 作为项目根（没有就用文档所在目录），递归收 `.md` / `.markdown`；跳过 `.` 开头的目录、`target`、`node_modules`；预算 3000 个文件 / 20000 个目录项 / 深度 8。
   - 换项目根才重建，同一目录内开新文件不动索引；空查询按路径自然序列出前 9 个。
   - 打分：标题命中 40、文件名 20、小标题 15、正文 5、frontmatter 字段 3；正文命中给一行片段。
