@@ -40,6 +40,8 @@
 | T11 | Callout 块 | `core/src/model.rs`、`core/src/inline.rs`、`app/src/draw.rs` | `> [!note|tip|warning|caution|important]` 解析、渲染（左色条 + 浅底 + 标题行）、写回原文；空 callout 行首退格退化成普通引用 | 1d | B |
 | T12 | 图片两条链 | `app/src/image.rs`、新 `app/src/picgo.rs` | ①远程图失败显示占位框 + 重试，每 URL 最多 2 次、30s 冷却、失败表 256 条 ②PicGo 选项：只接受 `http` + loopback、`localhost` 归一 `127.0.0.1`、先 probe 再上传、失败回退本地保存 | 1d | B |
 
+> **进度**：T6 ✅ 2026-12-19 完成 —— `window_chrome.rs` 新建，`main.rs`/`render.rs` 改造，标题栏与三个窗口按钮在 200% DPI 窗口实拍可见；四边缩放走 `WM_NCHITTEST` 子类化。双击最大化、Snap Layouts、125%/150% DPI 三项与 T7 联调时一并手测。
+
 ### 0.3.0（1.5 周）——工程化
 
 | ID | 任务 | 落点 | 验收 | 估时 | 线 |

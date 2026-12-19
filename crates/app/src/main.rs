@@ -56,6 +56,7 @@ mod tab;
 mod tests_ui;
 mod theme;
 mod util;
+mod window_chrome;
 
 use assoc::*;
 use draw::{plan_content_left, task_box_at};
@@ -2519,6 +2520,9 @@ fn build_doc_from_source(source: &str, base_dir: Option<&std::path::Path>, scale
 }
 
 fn main() {
+    // 第一件事：声明 Per-Monitor V2 DPI 感知。晚于开窗就没用了——
+    // 不声明的话 200% 屏上整个界面会被当成 1.0 缩放画一遍，看起来就是「放大一倍 + 右侧被切」。
+    window_chrome::init_dpi();
     // 两个只动注册表的开关：做完就退，不用起窗口
     // `--take-over` 额外做一件事：删掉 UserChoice（系统用它记「.md 默认给谁」）。
     // 那个键带系统哈希、写不进去，但**删掉**是允许的——删了之后系统就退回看
@@ -2694,17 +2698,25 @@ fn main() {
             KeyBinding::new("ctrl-shift-m", RenameFile, None),
         ]);
 
+        // 初始窗口尺寸要乘显示器缩放：gpui 0.3.0 的 `Bounds::centered` 按**物理像素**开窗，
+        // 而布局是逻辑像素。200% 缩放下直接传 700 会开出一个 700 物理 = 350 逻辑的窗口，
+        // 看着像「整个界面被放大了一倍、右边被切掉」。
+        // 初始窗口尺寸按**逻辑像素**给：gpui 在 Windows 上会把逻辑换算成物理（200% 屏上 700 → 1400）。
         let bounds = Bounds::centered(None, size(px(700.0), px(462.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // 自绘标题栏：系统标题栏与边框整块让给我们画（菜单、标签、窗口按钮共用一行 40px）。
+                // 代价是 Windows 上要自己补四边缩放热区，见 `window_chrome::install_resize`。
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some(title.clone().into()),
-                    ..Default::default()
+                    appears_transparent: true,
+                    traffic_light_position: None,
                 }),
                 ..Default::default()
             },
             move |window, cx| {
+                window_chrome::install_resize(window);
                 let base_dir = path
                     .as_ref()
                     .and_then(|p| p.parent().map(|d| d.to_path_buf()))

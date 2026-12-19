@@ -8,6 +8,13 @@ use crate::draw::*;
 use crate::*;
 impl Render for MarkDocs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 标题栏宽度钉死成「窗口可视宽度」：`w_full()` 会跟着父容器被正文撑宽
+        // （章节按 760 版心排版，窗口一窄父容器就先溢出），右侧的窗口按钮会被推到可视区外。
+        // `viewport_size()` 报的是**物理像素**，布局是逻辑像素，所以这里要除掉缩放比。
+        let bar_w = px(f32::from(window.viewport_size().width) / window.scale_factor().max(1.0));
+        // 窄窗口（< 520 逻辑像素）下先让品牌让位：132 的品牌区一去掉，
+        // 「四组菜单 208 + 三个窗口按钮 120」才装得下，按钮不会被挤到窗口外。
+        let narrow = bar_w < px(520.0);
         // 脏内容节流写草稿（同一版本不写、两版间隔 ≥3 秒），崩溃后能恢复
         self.maybe_write_draft();
         // 别的实例递过来的文件（双击第二个 .md 时走这里）：现在开成新标签。
@@ -195,19 +202,28 @@ impl Render for MarkDocs {
                 let dy = f32::from(e.delta.pixel_delta(px(20.0)).y) as f64;
                 this.scroll_by(-dy, cx);
             }))
-            // 顶部菜单栏：常驻，四组下拉（文件 / 编辑 / 视图 / 导出）+ 项目书名
+            // 整行就是拖拽区（`HTCAPTION`）：菜单、按钮、项目名各自有 hitbox，会盖住它。
             .child(
+                window_chrome::make_draggable(
                 div()
-                    .w_full()
-                    .h(px(30.0))
+                    .w(bar_w)
+                    .h(px(window_chrome::TITLEBAR_H))
                     .flex()
                     .flex_row()
+                    .justify_between()
                     .items_center()
                     .bg(rgb(th().outline_bg))
                     .border_b_1()
                     .border_color(rgb(th().status_sep))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // 左侧一组：品牌 + 四组菜单（固定宽，不参与分配）
                     .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .flex_none()
+                            .when(!narrow, |g| {
+                                g.child(
                         div()
                             .w(px(menu::TITLE_W))
                             .pl_3()
@@ -229,7 +245,8 @@ impl Render for MarkDocs {
                                     .text_color(rgb(th().muted))
                                     .child(env!("CARGO_PKG_VERSION")),
                             ),
-                    )
+                                )
+                            })
                     .children(menu::MENUS.iter().enumerate().map(|(i, (mid, label))| {
                         let mid = *mid;
                         let label = *label;
@@ -259,28 +276,43 @@ impl Render for MarkDocs {
                                 };
                                 cx.notify();
                             }))
-                    }))
-                    .child(div().flex_1())
+                    })),
+                    )
+                    // 右侧一组：项目名（可选）+ 窗口按钮，靠右摆
                     .child(
                         div()
-                            .id("md-project-chip")
-                            .px_2()
-                            .py_1()
-                            .mr_2()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(rgb(th().muted))
-                            .hover(|s| s.bg(rgb(th().code_bg)))
-                            .child(if !self.project_title.is_empty() {
-                                format!("项目 · {}", self.project_title)
-                            } else {
-                                String::new()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .flex_none()
+                            .when(!self.project_title.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .id("md-project-chip")
+                                        .max_w(px(140.0))
+                                        .px_2()
+                                        .py_1()
+                                        .mr_2()
+                                        .rounded(px(4.0))
+                                        .overflow_hidden()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(rgb(th().muted))
+                                        .hover(|s| s.bg(rgb(th().code_bg)))
+                                        .child(format!("项目 · {}", self.project_title))
+                                        .on_click(cx.listener(
+                                            |this, _: &gpui::ClickEvent, window, cx| {
+                                                this.toggle_nav(&ToggleNav, window, cx);
+                                            },
+                                        )),
+                                )
                             })
-                            .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
-                                this.toggle_nav(&ToggleNav, window, cx);
-                            })),
+                            .child(window_chrome::window_buttons(
+                                *th(),
+                                window_chrome::is_maximized(window),
+                            )),
                     )
+                ),
             )
             // 主体是左右分栏：左项目导航（有 project.md 才出现，可折叠）+ 右编辑区
             .child(

@@ -18,6 +18,18 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # 在无窗口环境里点、敲、断言状态（不用再靠截图取证）。
 gpui = { version = "=0.3.0", features = ["test-support"] }
 
+# 自绘标题栏后系统标题栏没了，窗口四边的缩放热区要自己还给系统：
+# 装一个窗口子类化过程拦 WM_NCHITTEST，按系统边框度量算出八方向码。
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [build-dependencies]
 # build.rs 用 windres 把 assets/logo.ico 与 VERSIONINFO 嵌进 exe（Windows 专用，见 build.rs）
 embed-resource = "3"
