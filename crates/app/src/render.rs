@@ -945,6 +945,58 @@ impl Render for MarkDocs {
                                 )),
                         ),
                     );
+                // 外置主题：在「内置 + themes 目录里的每个 .jsonc」之间轮换，旁边给个重载
+                panel = panel.child(
+                    row(
+                        "主题文件",
+                        format!(
+                            "{}（目录：themes/）",
+                            theme_file::active_name().unwrap_or_else(|| "内置".to_string())
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("md-set-theme-next")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .text_color(rgb(th().text))
+                                    .bg(rgb(th().code_bg))
+                                    .hover(|s| s.bg(rgb(th().status_sep)))
+                                    .child("下一个")
+                                    .on_click(cx.listener(
+                                        |this, _: &gpui::ClickEvent, _, cx| {
+                                            this.cycle_theme(cx);
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("md-set-theme-reload")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .text_color(rgb(th().muted))
+                                    .hover(|s| s.bg(rgb(th().status_sep)))
+                                    .child("重载")
+                                    .on_click(cx.listener(
+                                        |this, _: &gpui::ClickEvent, _, cx| {
+                                            this.reload_theme(cx);
+                                        },
+                                    )),
+                            ),
+                    ),
+                );
                 panel = panel.child(
                     div()
                         .pt_1()

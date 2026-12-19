@@ -55,6 +55,7 @@ mod tab;
 #[cfg(test)]
 mod tests_ui;
 mod theme;
+mod theme_file;
 mod util;
 mod window_chrome;
 
@@ -779,12 +780,44 @@ impl MarkDocs {
 
     /// 明暗互换（菜单项和标题栏 `◐` 按钮共用这一条路径）
     fn flip_theme(&mut self, cx: &mut Context<Self>) {
-        let dark = !DARK_MODE.load(Ordering::Relaxed);
-        DARK_MODE.store(dark, Ordering::Relaxed);
+        theme::flip_dark();
+        let dark = DARK_MODE.load(Ordering::Relaxed);
         self.status = Some(if dark { "深色主题" } else { "浅色主题" }.to_string());
         // 记住选择：下次启动不用再切一次
         ui_save();
         cx.notify();
+    }
+
+    /// 切外置主题：`None` 回内置；切换只重算配色，不重建窗口、不重排正文。
+    fn apply_theme(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        match theme_file::set_active(name.as_deref()) {
+            Ok(()) => {
+                self.status = Some(match &name {
+                    Some(n) => format!("主题：{n}"),
+                    None => "主题：内置".to_string(),
+                });
+            }
+            Err(e) => self.status = Some(format!("主题没换上：{e}")),
+        }
+        ui_save();
+        cx.notify();
+    }
+
+    /// 在「内置 + 所有外置主题」之间轮换（设置浮层里那一个按钮）
+    fn cycle_theme(&mut self, cx: &mut Context<Self>) {
+        let mut names: Vec<String> = vec![String::new()];
+        names.extend(theme_file::list());
+        let cur = theme_file::active_name().unwrap_or_default();
+        let idx = names.iter().position(|n| *n == cur).unwrap_or(0);
+        let next = names[(idx + 1) % names.len()].clone();
+        let arg = if next.is_empty() { None } else { Some(next) };
+        self.apply_theme(arg, cx);
+    }
+
+    /// 重新读一遍当前主题文件（改完颜色不用重启）
+    fn reload_theme(&mut self, cx: &mut Context<Self>) {
+        let cur = theme_file::active_name();
+        self.apply_theme(cur, cx);
     }
 
     /// 标题栏 `⚙`：设置浮层开关
@@ -2640,6 +2673,12 @@ fn main() {
     if let Some(m) = saved.markup_always {
         set_markup_always(m);
     }
+    // 外置主题：先把目录和示例备好，再把上次选的那套装回去（都没有就用内置配色）
+    theme_file::seed_example();
+    if let Some(t) = &saved.theme {
+        theme_file::restore(t);
+    }
+    theme::refresh();
     application().run(|cx: &mut App| {
         load_cjk_font(cx);
 

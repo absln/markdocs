@@ -197,11 +197,117 @@ pub(crate) const DARK: Theme = Theme {
 
 pub(crate) static DARK_MODE: AtomicBool = AtomicBool::new(false);
 
+/// 字段名 ↔ `Theme` 字段的映射：外置主题是「按 key 覆盖」，靠它把 JSON 里的名字落到结构体上。
+///
+/// 用一个宏生成而不是手写 30 多个 match 分支：漏一个字段就是「那个颜色改了没反应」，
+/// 而这种 bug 只在外置主题里才现形，很难发现。
+macro_rules! define_field_access {
+    ($($f:ident),* $(,)?) => {
+        /// 按名字取字段的可变引用；不认识的名字返回 `None`（调用方据此报错）。
+        pub(crate) fn field_mut<'a>(t: &'a mut Theme, k: &str) -> Option<&'a mut u32> {
+            Some(match k {
+                $(stringify!($f) => &mut t.$f,)*
+                _ => return None,
+            })
+        }
+
+        /// 全部字段名，用于「示例主题」和错误提示。
+        pub(crate) fn field_names() -> &'static [&'static str] {
+            &[$(stringify!($f)),*]
+        }
+    };
+}
+
+define_field_access!(
+    page,
+    text,
+    ghost,
+    accent,
+    wiki_link,
+    code_bg,
+    code_header,
+    inline_code_bg,
+    code_text,
+    tok_kw,
+    tok_str,
+    tok_comment,
+    tok_number,
+    tok_type,
+    selection,
+    hit,
+    hit_cur,
+    muted,
+    check_border,
+    table_header_bg,
+    table_line,
+    table_line_soft,
+    outline_bg,
+    outline_text,
+    status_sep,
+    dirty,
+    mask,
+    on_accent,
+    accent_hover,
+    danger,
+    diagram_line,
+);
+
+/// 这个名字是不是 `Theme` 的字段（外置主题校验用，不用真的构造一份表）。
+pub(crate) fn field_mut_at(k: &str) -> Option<()> {
+    field_names().contains(&k).then_some(())
+}
+
+pub(crate) fn flip_dark() {
+    let dark = !DARK_MODE.load(Ordering::Relaxed);
+    DARK_MODE.store(dark, Ordering::Relaxed);
+    // 换底色之后要按新的内置表 + 同样的覆盖项重算一遍
+    refresh();
+}
+
+/// 外置主题的覆盖项（字段名 + 颜色值）。空 = 全用内置色。
+static OVERRIDES: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// 当前生效的那张表。切换主题时整体换一份（旧的那份故意不回收：
+/// `th()` 到处在返回 `&'static`，泄漏 130 字节换掉一堆生命周期标注，划算）。
+static CURRENT: std::sync::atomic::AtomicPtr<Theme> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
 /// 当前主题。渲染路径上到处都要取色，用全局开关比把 `Theme` 传进每个函数省事得多。
 pub(crate) fn th() -> &'static Theme {
-    if DARK_MODE.load(Ordering::Relaxed) {
-        &DARK
-    } else {
-        &LIGHT
+    let p = CURRENT.load(Ordering::Relaxed);
+    if p.is_null() {
+        // 还没 `refresh()` 过（极端情况：测试直接调 th()）就先按内置表算一遍
+        return base(DARK_MODE.load(Ordering::Relaxed));
     }
+    // SAFETY: 指针只会被 `refresh()` 换成新泄漏出来的 `Box::into_raw`，永不释放。
+    unsafe { &*p }
+}
+
+pub(crate) fn base(dark: bool) -> &'static Theme {
+    if dark { &DARK } else { &LIGHT }
+}
+
+/// 换一套覆盖项并立即生效（`None` = 回到内置主题）。
+pub(crate) fn set_overrides(items: Vec<(String, u32)>) {
+    if let Ok(mut g) = OVERRIDES.lock() {
+        *g = items;
+    }
+    refresh();
+}
+
+/// 按「内置底色 + 当前覆盖项」重算当前主题。改主题/改覆盖项后都要调。
+pub(crate) fn refresh() {
+    let dark = DARK_MODE.load(Ordering::Relaxed);
+    let mut t = *base(dark);
+    if let Ok(g) = OVERRIDES.lock() {
+        for (k, v) in g.iter() {
+            if let Some(slot) = field_mut(&mut t, k) {
+                *slot = *v;
+            }
+        }
+    }
+    let leaked = Box::into_raw(Box::new(t));
+    let old = CURRENT.swap(leaked, Ordering::Relaxed);
+    // 旧表故意不释放：`th()` 返回的引用可能还活在这一帧的绘制里。
+    let _ = old;
 }

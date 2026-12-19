@@ -12,6 +12,8 @@ gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 # 和 gpui 用同一个 image 版本，Frame 类型才能互通
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+# 外置主题 / 语言包用 JSONC 解析（注释自己剥，见 theme_file.rs）；不引整条 serde 派生链，只要 JSON DOM
+serde_json = "1"
 
 [dev-dependencies]
 # 只有测试需要 `test-support`：拿到 `TestAppContext` / `VisualTestContext`，
