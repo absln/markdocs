@@ -2,6 +2,21 @@
 
 版本号跟着 `Cargo.toml` 走，按 [SemVer](https://semver.org/lang/zh-CN/)：`0.x` 阶段认为「已能日常使用」才发 `1.0`。
 
+## 0.2.1（热修）
+
+修两个在真机上暴露的问题：快捷键整条链路失效、改窗口尺寸后正文空白。
+
+### 快捷键全部失效（Ctrl+F / Ctrl+S / Ctrl+/ …）
+
+- **原因**：gpui 在 Windows 上把「按住 Ctrl 的字母键」判成 `prefer_character_input`；只要输入处理器承认自己收文本，gpui 就优先走字符输入、跳过 key binding。MarkDocs 自己实现了 `EntityInputHandler`，默认 `accepts_text_input` 返回 `true`，于是所有 `ctrl-*` 绑定一个都不触发，也没插进任何字符——表现就是「按了没反应」。
+- **修法**：`accepts_text_input` 改为「Ctrl / Alt / Win 按住时返回 false」，把这些组合键交还给快捷键派发（`crates/app/src/main.rs`）。
+- 影响面：`Ctrl+F` 查找、`Ctrl+S` 保存、`Ctrl+/` 源码模式、`Ctrl+B` 加粗等所有单修饰键绑定恢复。输入法正常输入不受影响（无修饰键时照旧）。
+
+### 改窗口尺寸后正文空白
+
+- **原因**：拖窗口 / 最大化途中会来一两帧 0 尺寸，此时 `viewport_height` 被写成 0，「可见块」算出来是空，这一帧就画成空白；之后再没有脏标记，屏幕就一直空着。
+- **修法**：0 尺寸帧不再更新排版状态，保留上一帧视口高度，并主动 `window.refresh()` 排下一帧；另外加一层兜底——文档非空却一块都画不出来时，就地重排 + 把滚动位置拉回可见范围，最差也画出当前块，绝不留白屏。
+- 附带：`MARKDOCS_NETLOG=1` 时窗口尺寸一变就记一行 `size / avail / max_width / blocks / total / scroll` 到 `%TEMP%\markdocs-size.log`，方便下次现场取证。
 ## 0.2.0 — 未发布
 
 「借 DbGlass / Velotype 的界面手艺」：把标题栏收归自绘，为后面把标签页搬上标题栏腾地方。

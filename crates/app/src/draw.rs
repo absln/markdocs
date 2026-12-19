@@ -16,6 +16,41 @@ use markdocs_core::layout::{Metrics, Piece};
 use markdocs_core::model::{BlockKind, Style as MdStyle};
 
 use crate::*;
+
+/// 排查「改窗口尺寸后正文变空白」：窗口尺寸一变就往日志里记一行排版状态。
+/// 只在 `MARKDOCS_NETLOG=1` 时生效，平时零成本。
+fn log_size_once(
+    w: f32,
+    h: f32,
+    avail: f32,
+    max_width: f32,
+    blocks: usize,
+    total: f64,
+    scroll: f64,
+) {
+    use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+    static LAST: OnceLock<Mutex<(i32, i32)>> = OnceLock::new();
+    let last = LAST.get_or_init(|| Mutex::new((0, 0)));
+    let mut guard = last.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (w.round() as i32, h.round() as i32);
+    if *guard == key {
+        return;
+    }
+    *guard = key;
+    let path = std::env::temp_dir().join("markdocs-size.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(
+            f,
+            "size={w:.1}x{h:.1} avail={avail:.1} max_width={max_width:.1} blocks={blocks} total={total:.1} scroll={scroll:.1}"
+        );
+    }
+}
+
 /// 视图层准备一帧所需的数据：可见块 + 每行的字节区间。
 struct FramePlan {
     blocks: Vec<BlockRef>,
@@ -220,13 +255,52 @@ impl Element for DocElement {
         let outline_open = view.read(cx).outline;
         let plan = view.update(cx, |v, _| {
             v.last_bounds = Some(bounds);
-            v.editor.viewport_height = bounds.size.height.as_f32() as f64;
+            let bw = bounds.size.width.as_f32();
+            let bh = bounds.size.height.as_f32();
+            // 拖窗口/最大化途中会来一两帧 0 尺寸：这种帧不能拿去更新排版状态，
+            // 否则「可见块 = 空」会被当成最终结果画出去，而且之后再没有脏标记，
+            // 屏幕上就一直是空白。这里保留上一帧的视口高度，并排一次下一帧重画。
+            let degenerate = bw < 1.0 || bh < 1.0;
+            if degenerate {
+                window.refresh();
+            } else {
+                v.editor.viewport_height = bh as f64;
+            }
             // 窗口变窄/变宽时按实际可用宽度重排，避免文字溢出窗口
-            let avail = ((bounds.size.width.as_f32() - if v.outline { OUTLINE_W } else { 0.0 })
-                - 2.0 * MARGIN)
+            let avail = ((bw - if v.outline { OUTLINE_W } else { 0.0 }) - 2.0 * MARGIN)
                 .clamp(280.0, CONTENT_WIDTH);
             v.editor.layout.set_max_width(avail, &v.editor.doc.blocks);
-            let visible = v.editor.visible();
+            if std::env::var_os("MARKDOCS_NETLOG").is_some() {
+                log_size_once(
+                    bw,
+                    bh,
+                    avail,
+                    v.editor.layout.metrics().max_width,
+                    v.editor.doc.blocks.len(),
+                    v.editor.layout.total_height(),
+                    v.editor.scroll,
+                );
+            }
+            let mut visible = v.editor.visible();
+            // 兜底：文档非空却一块都画不出来（排版表错位、滚动位置越过排过的底、
+            // 视口高度还是 0），就地重排并把滚动位置拉回可见范围，宁可多排一次
+            // 也不要给用户一片空白。
+            if visible.is_empty() && !v.editor.doc.blocks.is_empty() {
+                let n = v.editor.doc.blocks.len();
+                v.editor.layout.invalidate_all(n);
+                let vh = v.editor.viewport_height.max(1.0);
+                let until = v.editor.scroll + vh;
+                v.editor.layout.warm_until(&v.editor.doc.blocks, until);
+                visible = v.editor.visible();
+                if visible.is_empty() {
+                    v.editor.scroll = 0.0;
+                    visible = v.editor.visible();
+                }
+                if visible.is_empty() {
+                    // 还是空（例如视口高度 0）：至少把当前块画出来，别留白屏
+                    visible.push((0, 0.0));
+                }
+            }
             let active = v.editor.caret.block;
             let mut refs = Vec::new();
             let mut images: Vec<(f32, f32, f32, f32, String)> = Vec::new();

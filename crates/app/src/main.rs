@@ -2489,6 +2489,17 @@ impl MarkDocs {
 }
 
 impl EntityInputHandler for MarkDocs {
+    /// Ctrl / Alt 按住时不要抢键盘事件。
+    ///
+    /// gpui 在 Windows 上把「按住 Ctrl 的字母键」判成 `prefer_character_input`，
+    /// 只要输入处理器说自己收文本，就会优先走字符输入、跳过 key binding——
+    /// 于是 Ctrl+F、Ctrl+S、Ctrl+/ 这些绑定一个都不触发（既没动作，也没字）。
+    /// 这里在按下 Ctrl/Alt/Win 时把它交还给快捷键派发。
+    fn accepts_text_input(&self, window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        let m = window.modifiers();
+        !(m.control || m.alt || m.platform)
+    }
+
     fn text_for_range(
         &mut self,
         range_utf16: Range<usize>,
