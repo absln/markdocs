@@ -57,6 +57,7 @@ pub enum MenuAction {
     Replace,
     SelectAll,
     Bold,
+    UploadImages,
     // 视图
     ToggleNav,
     ToggleBacklinks,
@@ -94,6 +95,7 @@ pub fn label_key(action: MenuAction) -> &'static str {
         MenuAction::Replace => "menu.replace",
         MenuAction::SelectAll => "menu.select_all",
         MenuAction::Bold => "menu.bold",
+        MenuAction::UploadImages => "menu.upload_images",
         MenuAction::ToggleNav => "menu.nav",
         MenuAction::ToggleOutline => "menu.outline",
         MenuAction::ToggleBacklinks => "menu.backlinks",
@@ -135,6 +137,7 @@ const ALL_ACTIONS: &[MenuAction] = &[
     MenuAction::Replace,
     MenuAction::SelectAll,
     MenuAction::Bold,
+    MenuAction::UploadImages,
     MenuAction::ToggleNav,
     MenuAction::ToggleBacklinks,
     MenuAction::ToggleOutline,
@@ -202,6 +205,8 @@ const EDIT_ITEMS: &[MenuItem] = &[
     item("Ctrl+H", MenuAction::Replace),
     sep("Ctrl+A", MenuAction::SelectAll),
     sep("Ctrl+B", MenuAction::Bold),
+    // 本地图 → 图床（PicGo）。放在编辑组尾部：它改的是文档内容
+    item("", MenuAction::UploadImages),
 ];
 
 const VIEW_ITEMS: &[MenuItem] = &[
@@ -261,7 +266,7 @@ mod tests {
                 seen.push(it.action);
             }
         }
-        assert_eq!(seen.len(), 30, "菜单动作总数变化时同步更新这里");
+        assert_eq!(seen.len(), 31, "菜单动作总数变化时同步更新这里");
         assert_eq!(
             seen.len(),
             ALL_ACTIONS.len(),

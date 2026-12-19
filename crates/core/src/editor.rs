@@ -844,6 +844,62 @@ impl Editor {
         hits.len()
     }
 
+    /// 把指向 `old` 的图片地址换成 `new`，返回改了几处。
+    ///
+    /// 为什么不直接用 `replace_all`：查找会**故意跳过**图片块（搜索不该跳进图片 URL），
+    /// 但换图床链接恰恰要改这些地方，所以单开一个入口，同时覆盖：
+    /// - 图片块（整块就是 `![alt](url)`，`text` 存的就是 url）
+    /// - 段落里的行内图片（URL 挂在 `Block.images` 上，正文里只有一个 `U+FFFC` 占位符，
+    ///   所以不能按文本找）
+    ///
+    /// 和 `replace_all` 一样，整篇只压一条撤销。
+    pub fn replace_image_url(&mut self, old: &str, new: &str) -> usize {
+        if old.is_empty() || old == new {
+            return 0;
+        }
+        let before: Vec<Block> = self.doc.blocks.clone();
+        let caret_before = self.caret;
+        let mut hits = 0usize;
+        for i in 0..self.doc.blocks.len() {
+            if matches!(self.doc.blocks[i].kind, BlockKind::Image)
+                && self.doc.blocks[i].text.trim() == old.trim()
+            {
+                // 图片块：整块文本就是地址，改了要清掉原文，写回时才会重新生成
+                self.doc.blocks[i].text = new.to_string();
+                self.doc.blocks[i].source = None;
+                self.touch(i);
+                hits += 1;
+                continue;
+            }
+            // 行内图片：URL 在 `Block.images` 里，正文只有一个 `U+FFFC` 占位符，按文本找不到
+            let mut hit_here = 0usize;
+            for im in self.doc.blocks[i].images.iter_mut() {
+                if im.url.trim() == old.trim() {
+                    im.url = new.to_string();
+                    im.size = None; // 换地址了，尺寸得宿主重新读
+                    hit_here += 1;
+                }
+            }
+            if hit_here > 0 {
+                self.doc.blocks[i].source = None;
+                self.touch(i);
+                hits += hit_here;
+            }
+        }
+        if hits > 0 {
+            self.undo_stack.push(Undo::Structure {
+                start: 0,
+                before,
+                caret: caret_before,
+            });
+            self.redo_stack.clear();
+            for i in 0..self.doc.blocks.len() {
+                self.touch(i);
+            }
+        }
+        hits
+    }
+
     /// Tab：在光标处插 4 个空格。空格进的是文本，所以撤销、序列化都天然一致。
     pub fn indent(&mut self) {
         // 表格里的 Tab 是「跳到下一格」：TSV 里就是插一个 `\t`
@@ -1545,6 +1601,28 @@ mod tests {
         assert_eq!(e.find_all("rust").len(), 3, "撤销一次应全部回来");
         e.redo();
         assert_eq!(e.find_all("rust").len(), 0);
+    }
+
+    #[test]
+    fn replace_image_url_hits_block_and_inline_images() {
+        let mut e = Editor::from_markdown("![标题](cover.png)\n\n正文里的 ![行内](cover.png) 也换\n");
+        // 图片地址根本不进正文文本（行内图只留一个 U+FFFC），所以 replace_all 一处也命不中
+        assert_eq!(e.replace_all("cover.png", "x.png"), 0, "search 看不到图片地址");
+        assert_eq!(e.replace_image_url("cover.png", "https://cdn/a.png"), 2, "块图 + 行内图各一处");
+        let md = e.markdown();
+        assert_eq!(md.matches("https://cdn/a.png").count(), 2, "块图与行内图都换掉：{md}");
+        assert!(!md.contains("cover.png"), "旧地址不该残留：{md}");
+        // 整篇一条撤销
+        e.undo();
+        assert!(e.markdown().contains("cover.png"), "撤销一次应回到原样：{}", e.markdown());
+    }
+
+    #[test]
+    fn replace_image_url_ignores_non_matching_urls() {
+        let mut e = Editor::from_markdown("![a](a.png)\n");
+        assert_eq!(e.replace_image_url("b.png", "https://cdn/b.png"), 0);
+        assert_eq!(e.replace_image_url("a.png", "a.png"), 0, "新旧相同不算改动");
+        assert!(e.markdown().contains("a.png"));
     }
 
     #[test]

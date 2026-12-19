@@ -121,8 +121,10 @@ pub(crate) struct PrepaintState {
     /// 行内公式：(左沿, 盒子顶, 宽, 高, 源码)
     inline_maths: Vec<(Pixels, Pixels, f32, f32, String)>,
     caret_bounds: Option<Bounds<Pixels>>,
-    /// (版心内左偏移, 块顶 y, 显示宽, 显示高, 位图；None 表示加载失败)
-    images: Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>)>,
+    /// (版心内左偏移, 块顶 y, 显示宽, 显示高, 位图；None 表示加载失败, 源 url)
+    images: Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>, String)>,
+    /// 远程图取不到时的占位框：(窗口坐标, 提示文字, url)。点它 = 重试
+    image_fails: Vec<(Bounds<Pixels>, ShapedLine, String)>,
 }
 
 /// 代码块头部显示的语言名：没写语言就叫「纯文本」（对齐 Typora 的说法）
@@ -167,6 +169,17 @@ pub(crate) fn task_box_at(boxes: &[(usize, Bounds<Pixels>)], p: Point<Pixels>) -
         .iter()
         .find(|(_, rect)| rect.contains(&p))
         .map(|(idx, _)| *idx)
+}
+
+/// 远程图占位框点中了哪一个：返回对应 url（点它 = 重试）
+pub(crate) fn image_box_at(
+    boxes: &[(Bounds<Pixels>, String)],
+    p: Point<Pixels>,
+) -> Option<String> {
+    boxes
+        .iter()
+        .find(|(rect, _)| rect.contains(&p))
+        .map(|(_, url)| url.clone())
 }
 
 impl Element for DocElement {
@@ -407,10 +420,34 @@ impl Element for DocElement {
         // 每帧只解 IMAGE_DECODE_PER_FRAME 张，剩下的排到后续帧：
         // 一屏十几张大图时先保证版面出来，再逐帧把图补上。
         view.update(cx, |v, _| v.image_budget = IMAGE_DECODE_PER_FRAME);
-        let mut images: Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>)> = Vec::new();
+        let mut images: Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>, String)> = Vec::new();
+        let mut image_fails: Vec<(Bounds<Pixels>, ShapedLine, String)> = Vec::new();
+        // 占位框的窗口坐标（prepaint 里有 bounds，paint 里没有）
+        let img_x = bounds.left() + plan_content_left(bounds, outline_open);
         for (dx, top, w, h, url) in plan.images {
             let data = view.update(cx, |v, _| v.image_for(&url));
-            images.push((dx, top, w, h, data));
+            if data.is_none() && crate::net::is_remote(&url) && crate::image::remote_failed(&url) {
+                let rect = Bounds::new(
+                    point(img_x + px(dx), bounds.top() + px(top)),
+                    size(px(w), px(h)),
+                );
+                let label = i18n::t("image.retry").to_string();
+                let run = TextRun {
+                    len: label.len(),
+                    font: font("Microsoft YaHei"),
+                    color: rgb(th().muted).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let px_size = px(fs() - 3.0);
+                let shaped =
+                    window
+                        .text_system()
+                        .shape_line(SharedString::from(label), px_size, &[run], None);
+                image_fails.push((rect, shaped, url.clone()));
+            }
+            images.push((dx, top, w, h, data, url));
         }
         // 还有没解完的：清掉待办清单并请求重绘，下一帧继续解一张
         view.update(cx, |v, cx| {
@@ -1245,6 +1282,8 @@ impl Element for DocElement {
             v.task_boxes = task_boxes;
             v.fold_boxes = fold_boxes;
             v.lang_boxes = lang_boxes;
+            // 远程图占位框：点击 = 清掉失败记录重新抓
+            v.image_fail_boxes = image_fails.iter().map(|(b, _, u)| (*b, u.clone())).collect();
             // 大文档打开时只排了首屏，剩下的在这里按帧预算补；
             // 还没排完就再要一帧（排完这一行就再也不进来了）
             let more = v.editor.warm(markdocs_core::editor::WARM_BUDGET_US);
@@ -1274,6 +1313,7 @@ impl Element for DocElement {
                 .collect(),
             caret_bounds,
             images,
+            image_fails,
         }
     }
 
@@ -1386,18 +1426,55 @@ impl Element for DocElement {
         let content_x = bounds.left() + plan_content_left(bounds, outline_open);
 
         // 图片：块级图片与行内图片共用这条路径，区别只在 left/top 由排版给出
-        for (dx, top, w, h, data) in prepaint.images.drain(..) {
+        for (dx, top, w, h, data, url) in prepaint.images.drain(..) {
             let rect = Bounds::new(
                 point(content_x + px(dx), bounds.top() + px(top)),
                 size(px(w), px(h)),
             );
             match data {
                 Some(img) => {
-                    let _ = window.paint_image(rect, rect, gpui::Corners::default(), img, 0, false);
+                    // 预留框是 16:9（远程图没解码前不知道真实比例），
+                    // 图到了按真实比例居中塞进去，绝不拉伸
+                    let (cw, ch) = crate::image::cached_size(&url).unwrap_or((w as u32, h as u32));
+                    let (cw, ch) = (cw as f32, ch as f32);
+                    let s = if cw > 0.0 && ch > 0.0 {
+                        (w / cw).min(h / ch)
+                    } else {
+                        1.0
+                    };
+                    let (dw, dh) = (cw * s, ch * s);
+                    let fitted = Bounds::new(
+                        point(rect.left() + px((w - dw) / 2.0), rect.top() + px((h - dh) / 2.0)),
+                        size(px(dw), px(dh)),
+                    );
+                    let _ = window.paint_image(fitted, fitted, gpui::Corners::default(), img, 0, false);
                 }
                 // 加载失败也要占位，否则整块空白看起来像排版错乱
                 None => window.paint_quad(fill(rect, rgb(th().code_bg))),
             }
+        }
+        // 远程图失败：上下两条细边 + 居中的「点击重试」，点一下重新抓
+        for (rect, line, _url) in prepaint.image_fails.drain(..) {
+            let t = px(1.0);
+            let top_edge = Bounds::new(rect.origin, size(rect.size.width, t));
+            let bottom_edge = Bounds::new(
+                point(rect.origin.x, rect.origin.y + rect.size.height - t),
+                size(rect.size.width, t),
+            );
+            window.paint_quad(fill(top_edge, rgb(th().muted)));
+            window.paint_quad(fill(bottom_edge, rgb(th().muted)));
+            let lw = line.width();
+            // 垂直居中：按行高估（不带基线度量，免得依赖具体 shaping 实现）
+            let lh = px((fs() - 3.0) * 1.4);
+            let ly = rect.origin.y + (rect.size.height - lh) / 2.0;
+            let _ = line.paint(
+                point(rect.origin.x + (rect.size.width - lw) / 2.0, ly),
+                px(fs() - 3.0),
+                gpui::TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
         }
 
         for (top, x, line, kind) in prepaint.lines.drain(..) {

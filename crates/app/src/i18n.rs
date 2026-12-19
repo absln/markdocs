@@ -44,6 +44,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("menu.replace", "查找替换", "Find & Replace"),
     ("menu.select_all", "全选", "Select All"),
     ("menu.bold", "加粗", "Bold"),
+    ("menu.upload_images", "上传图片到图床（PicGo）", "Upload images (PicGo)"),
     // 视图
     ("menu.nav", "项目导航", "Project Files"),
     ("menu.outline", "篇内大纲", "Outline"),
@@ -113,6 +114,12 @@ pub const BASE: &[(&str, &str, &str)] = &[
         "{name} (folder: {dir}/)",
     ),
     ("set.builtin", "内置", "Built-in"),
+    // 远程图取不到时的占位框 / 状态栏
+    ("image.retry", "图片没取到 · 点击重试", "Image failed · Click to retry"),
+    ("image.retrying", "正在重新取图…", "Retrying image…"),
+    ("image.uploaded", "已上传 {n} 张图", "Uploaded {n} image(s)"),
+    ("image.upload_none", "没有可上传的本地图片", "No local images to upload"),
+    ("picgo.hint", "PicGo 未就绪（{e}）", "PicGo not ready ({e})"),
     // 提示块（callout）没写自定义标题时用
     ("callout.note", "注意", "Note"),
     ("callout.tip", "提示", "Tip"),

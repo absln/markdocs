@@ -45,9 +45,11 @@ mod i18n;
 mod image;
 mod menu;
 mod nav;
+mod net;
 mod outline;
 mod palette;
 mod pdf;
+mod picgo;
 mod persist;
 mod render;
 mod single;
@@ -228,6 +230,8 @@ struct MarkDocs {
     lang_boxes: Vec<(usize, Bounds<Pixels>)>,
     /// 语言选择菜单对应的块序号；`None` = 菜单关着
     lang_menu: Option<usize>,
+    /// 远程图失败的占位框（窗口坐标 + 源 url），点它 = 清记录重抓
+    image_fail_boxes: Vec<(Bounds<Pixels>, String)>,
     /// 大纲侧栏是否打开（`Ctrl+Shift+O` 切换）
     outline: bool,
     /// 大纲过滤词（`Ctrl+Shift+L` 进入输入态，Esc 退出；空串 = 不过滤）
@@ -935,6 +939,7 @@ impl MarkDocs {
             menu::MenuAction::Replace => self.replace(&Replace, window, cx),
             menu::MenuAction::SelectAll => self.select_all(&SelectAll, window, cx),
             menu::MenuAction::Bold => self.toggle_bold(&ToggleBold, window, cx),
+            menu::MenuAction::UploadImages => self.upload_images(cx),
             menu::MenuAction::ToggleNav => self.toggle_nav(&ToggleNav, window, cx),
             menu::MenuAction::ToggleBacklinks => {
                 self.toggle_backlinks(&ToggleBacklinks, window, cx)
@@ -1915,11 +1920,102 @@ impl MarkDocs {
             .collect()
     }
 
-    /// 图片走「读到就缓存」的策略：原型阶段同步解码足够，
-    /// 真要处理大图/网络图得挪到后台线程，接口不用变。
+    /// 文档里出现的图片目标（按源码里写的原样，可能是相对路径）
+    fn image_urls(&self) -> Vec<String> {
+        let md = self.editor.markdown();
+        let mut out: Vec<String> = Vec::new();
+        let mut rest = md.as_str();
+        while let Some(i) = rest.find("![") {
+            let after = &rest[i + 2..];
+            let Some(j) = after.find("](") else { break };
+            let after2 = &after[j + 2..];
+            let Some(k) = after2.find(')') else { break };
+            let target = after2[..k].trim();
+            // `![](a.png "标题")`：取第一个空白前的部分，再去掉 <> 包裹
+            let url = target.split_whitespace().next().unwrap_or(target);
+            let url = url.trim_start_matches('<').trim_end_matches('>');
+            if !url.is_empty() && !out.iter().any(|u| u == url) {
+                out.push(url.to_string());
+            }
+            rest = after2;
+        }
+        out
+    }
+
+    /// 把本地图片传到 PicGo 图床，文档里的链接就地换成远程地址。
+    /// 探活失败 / 单张上传失败都保持原样，不留半截状态。
+    fn upload_images(&mut self, cx: &mut Context<Self>) {
+        let ep = picgo::endpoint();
+        let urls = self.image_urls();
+        let mut todo: Vec<(String, std::path::PathBuf)> = Vec::new();
+        for u in &urls {
+            if net::is_remote(u) || u.starts_with("data:") {
+                continue;
+            }
+            if let Some(p) = image::resolve_image_path(u, self.base_dir.as_deref()) {
+                if p.is_file() {
+                    todo.push((u.clone(), p));
+                }
+            }
+        }
+        if todo.is_empty() {
+            self.status = Some(i18n::t("image.upload_none").to_string());
+            cx.notify();
+            return;
+        }
+        if let Err(e) = picgo::probe(&ep) {
+            self.status = Some(i18n::fill(i18n::t("picgo.hint"), "e", &e));
+            cx.notify();
+            return;
+        }
+        let mut ok = 0usize;
+        for (written, path) in todo {
+            match picgo::upload(&ep, &path) {
+                Ok(url) => {
+                    // 源码里的写法可能有多处（正文引用、封面、缩略图），一次全换
+                    let n = self.editor.replace_image_url(&written, &url);
+                    if std::env::var("MARKDOCS_NETLOG").is_ok() {
+                        let line = format!("{written} -> {url} (替换 {n} 处)\n");
+                        let _ = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(std::env::temp_dir().join("markdocs-net.log"))
+                            .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+                    }
+                    // 顺手把解码缓存里的旧 key 也指向新地址，界面不用等下次解码
+                    if let Some(cached) = self.images.remove(&written) {
+                        self.images.insert(url, cached);
+                    }
+                    ok += 1;
+                }
+                Err(e) => {
+                    self.status = Some(format!("第 {} 张没传上去：{e}", ok + 1));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.status = Some(i18n::fill(i18n::t("image.uploaded"), "n", &ok.to_string()));
+        cx.notify();
+    }
+
+    /// 图片走「读到就缓存」的策略：本地图同步解码足够，
+    /// 远程图（http/https）一律丢到后台线程抓，冷却期内只画占位框。
     fn image_for(&mut self, url: &str) -> Option<Arc<RenderImage>> {
         if let Some(hit) = self.images.get(url) {
             return hit.clone();
+        }
+        let remote = net::is_remote(url);
+        if remote {
+            // 冷却期内不再发请求：占位框 + 「点击重试」
+            if image::remote_cooling(url) {
+                return None;
+            }
+            // 后台抓：起线程后这一帧先空着，结果由 200ms 轮询搬进缓存
+            if image::start_remote(url) {
+                self.image_pending.push(url.to_string());
+            }
+            return None;
         }
         // 已经排进队列：这一帧先留空，等下一帧的额度
         if self.image_pending.iter().any(|u| u == url) {
@@ -2018,6 +2114,14 @@ impl MarkDocs {
         // 任务列表勾选框：点方框只切状态，不挪光标
         if let Some(idx) = task_box_at(&self.task_boxes, e.position) {
             self.editor.toggle_task(idx);
+            cx.notify();
+            return;
+        }
+        // 远程图占位框：点一下清掉失败记录，下一帧重新抓
+        if let Some(url) = draw::image_box_at(&self.image_fail_boxes, e.position) {
+            image::clear_remote_fail(&url);
+            self.images.remove(&url);
+            self.status = Some(i18n::t("image.retrying").to_string());
             cx.notify();
             return;
         }
@@ -2902,6 +3006,7 @@ fn main() {
                     fold_boxes: Vec::new(),
                     lang_boxes: Vec::new(),
                     lang_menu: None,
+                    image_fail_boxes: Vec::new(),
                     outline: std::env::var("MARKDOCS_OUTLINE")
                         .map(|v| v != "0")
                         .unwrap_or(false),
@@ -3062,6 +3167,47 @@ fn main() {
                         }
                     })
                     .detach();
+                }
+                // 远程图是后台线程抓的：这里每 200ms 收一次战果，塞进缓存再叫醒窗口。
+                // 为什么不用每帧轮询：没抓完时每帧重绘等于空转，白烧 CPU。
+                {
+                    let img_view = view.clone();
+                    cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                        loop {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(200))
+                                .await;
+                            let done = image::take_remote_done();
+                            let busy = image::remote_busy();
+                            // 冷却到期：主动要一帧，让 image_for 顺手重试
+                            //（没人动键盘鼠标时 GPUI 不会自己重绘，图就永远回不来）
+                            if image::retry_due() && !busy {
+                                img_view.update(cx, |_v, cx| cx.notify());
+                            }
+                            if done.is_empty() && !busy {
+                                continue;
+                            }
+                            img_view.update(cx, |v, cx| {
+                                for (url, got) in done {
+                                    // 失败不写缓存：冷却过去或点了「重试」还要能再抓
+                                    if got.is_some() {
+                                        v.images.insert(url, got);
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                // 调试入口：MARKDOCS_UPLOAD=1 启动后跑一次「本地图 → PicGo」。
+                // 菜单点击在本机不好模拟，验证上传链路只能走这个入口。
+                // 放在 SAVE 之前：这样才能一次跑完「上传 → 落盘」，直接看文件里链接换没换。
+                if std::env::var("MARKDOCS_UPLOAD")
+                    .map(|v| v == "1")
+                    .unwrap_or(false)
+                {
+                    view.update(cx, |v, cx| v.upload_images(cx));
                 }
                 // 调试入口：MARKDOCS_SAVE=1 启动后立刻保存一次（对应 Ctrl+S）。
                 // Ctrl+S 的物理按键路径在本机抢不到前台，验证「导入后落成同名 .md」只能走这里。
