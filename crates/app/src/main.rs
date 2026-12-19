@@ -41,6 +41,7 @@ mod console;
 mod drafts;
 mod draw;
 mod fonts;
+mod i18n;
 mod image;
 mod menu;
 mod nav;
@@ -793,8 +794,8 @@ impl MarkDocs {
         match theme_file::set_active(name.as_deref()) {
             Ok(()) => {
                 self.status = Some(match &name {
-                    Some(n) => format!("主题：{n}"),
-                    None => "主题：内置".to_string(),
+                    Some(n) => i18n::fill(i18n::t("status.theme"), "name", &n),
+                    None => i18n::fill(i18n::t("status.theme"), "name", i18n::t("set.builtin")),
                 });
             }
             Err(e) => self.status = Some(format!("主题没换上：{e}")),
@@ -818,6 +819,26 @@ impl MarkDocs {
     fn reload_theme(&mut self, cx: &mut Context<Self>) {
         let cur = theme_file::active_name();
         self.apply_theme(cur, cx);
+    }
+
+    /// 切语言：`None` / `"zh"` / `"en"` 走内置，否则读 `langs\<id>.jsonc`。
+    /// 文案是按帧查表的，所以切完只需要重画一次，标题栏宽度会随文字自然变化。
+    fn apply_lang(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        match i18n::set_lang(id.as_deref()) {
+            Ok(()) => self.status = Some(format!("语言：{}", i18n::current_name())),
+            Err(e) => self.status = Some(format!("语言没换上：{e}")),
+        }
+        ui_save();
+        cx.notify();
+    }
+
+    /// 「内置中/英 + langs 目录里每个文件」之间轮换
+    fn cycle_lang(&mut self, cx: &mut Context<Self>) {
+        let all = i18n::all();
+        let cur = i18n::current();
+        let idx = all.iter().position(|(id, _)| *id == cur).unwrap_or(0);
+        let next = all[(idx + 1) % all.len()].0.clone();
+        self.apply_lang(Some(next), cx);
     }
 
     /// 标题栏 `⚙`：设置浮层开关
@@ -2679,6 +2700,9 @@ fn main() {
         theme_file::restore(t);
     }
     theme::refresh();
+    // 语言包：目录和示例先备好，再把上次选的语言装回去（默认中文）
+    i18n::seed_example();
+    let _ = i18n::set_lang(saved.lang.as_deref());
     application().run(|cx: &mut App| {
         load_cjk_font(cx);
 

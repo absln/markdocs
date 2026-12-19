@@ -10,10 +10,22 @@ use std::path::Path;
 /// - `project_words` 为 `Some` 只在探测到 `project.md` 时出现；
 /// - 脏状态用 ● 标出来，和标签栏的 ● 一致。
 pub fn word_summary(words: usize, project_words: Option<usize>, dirty: bool) -> String {
-    let state = if dirty { "● 未保存" } else { "已保存" };
+    // 文案走 `i18n`：切到英文时这里立刻变 "12 words · Saved"
+    let state = if dirty {
+        format!("● {}", crate::i18n::t("status.dirty"))
+    } else {
+        crate::i18n::t("status.saved").to_string()
+    };
+    let n = words.to_string();
     match project_words {
-        Some(p) => format!("本篇 {} 字 · 项目 {} 字 · {state}", words, p),
-        None => format!("本篇 {} 字 · {state}", words),
+        Some(p) => format!(
+            "{} · {state}",
+            crate::i18n::fill2(crate::i18n::t("status.words_project"), &n, &p.to_string())
+        ),
+        None => format!(
+            "{} · {state}",
+            crate::i18n::fill(crate::i18n::t("status.words"), "n", &n)
+        ),
     }
 }
 

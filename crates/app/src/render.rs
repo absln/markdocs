@@ -258,9 +258,9 @@ impl Render for MarkDocs {
                             ),
                                 )
                             })
-                    .children(menu::MENUS.iter().enumerate().map(|(i, (mid, label))| {
+                    .children(menu::MENUS.iter().enumerate().map(|(i, mid)| {
                         let mid = *mid;
-                        let label = *label;
+                        let label = mid.name();
                         let active = self.open_menu == Some(mid);
                         div()
                             .id(format!("md-menu-{i}"))
@@ -729,7 +729,7 @@ impl Render for MarkDocs {
         )
             // 顶部菜单下拉：对齐对应菜单按钮，点条目执行，点正文收起
             .child(if let Some(id) = self.open_menu {
-                let idx = menu::MENUS.iter().position(|(m, _)| *m == id).unwrap_or(0);
+                let idx = menu::MENUS.iter().position(|m| *m == id).unwrap_or(0);
                 let items = menu::items(id);
                 let mut panel = div()
                     .id("md-menu-panel")
@@ -751,7 +751,7 @@ impl Render for MarkDocs {
                         panel = panel.child(div().h(px(1.0)).my_1().bg(rgb(th().status_sep)));
                     }
                     let act = it.action;
-                    let label = it.label;
+                    let label = it.label();
                     let shortcut = it.shortcut;
                     let mut row = div()
                         .id(format!("md-menu-item-{i}"))
@@ -791,20 +791,30 @@ impl Render for MarkDocs {
             })
             // 设置浮层（标题栏 `⚙`）：字号 / 行距 / 主题 / 语法标记，改完立刻生效并落 ui.txt
             .child(if self.show_settings && !self.pending_close {
+                // 一行放「名称 + 当前值」，右侧跟按钮：浮层有六行了，再拆两行会顶出窗口
                 let row = |label: &'static str, hint: String| {
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .gap_3()
-                        .py_1()
+                        .gap_2()
+                        .py(px(4.0))
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
                                 .child(div().text_sm().text_color(rgb(th().text)).child(label))
-                                .child(div().text_xs().text_color(rgb(th().muted)).child(hint)),
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(th().muted))
+                                        .overflow_hidden()
+                                        .child(hint),
+                                ),
                         )
                 };
 
@@ -830,24 +840,24 @@ impl Render for MarkDocs {
                     // 浮层必须自己挡住下面的正文：gpui 里没有 hitbox 的背景区域
                     // 会把点击透给下层元素（点「行距」会顺手把光标挪进正文）。
                     .occlude()
-                    .w(px(300.0))
+                    .w(px(380.0))
                     .p_3()
                     .rounded(px(10.0))
                     .bg(rgb(th().on_accent))
                     .shadow_lg()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         div()
                             .text_base()
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(rgb(th().text))
-                            .child("界面"),
+                            .child(i18n::t("set.title")),
                     )
                     // 字号
                     .child(
-                        row("字号", format!("{:.0}px（Ctrl+= / Ctrl+-）", fs()))
+                        row(i18n::t("set.font"), i18n::fill(i18n::t("set.font_hint"), "size", &format!("{:.0}", fs())))
                         .child(
                             div()
                                 .flex()
@@ -868,7 +878,7 @@ impl Render for MarkDocs {
                     )
                     // 行距
                     .child(
-                        row("行距", format!("{:.2} 倍", theme::line_ratio())).child(
+                        row(i18n::t("set.ratio"), i18n::fill(i18n::t("set.ratio_hint"), "r", &format!("{:.2}", theme::line_ratio()))).child(
                             div()
                                 .flex()
                                 .flex_row()
@@ -890,11 +900,11 @@ impl Render for MarkDocs {
                     )
                     // 主题
                     .child(
-                        row("主题",
+                        row(i18n::t("set.theme"),
                             if DARK_MODE.load(Ordering::Relaxed) {
-                                "深色".to_string()
+                                i18n::t("set.dark").to_string()
                             } else {
-                                "浅色".to_string()
+                                i18n::t("set.light").to_string()
                             },
                                                     )
                         .child(
@@ -908,7 +918,7 @@ impl Render for MarkDocs {
                                 .text_color(rgb(th().text))
                                 .bg(rgb(th().code_bg))
                                 .hover(|s| s.bg(rgb(th().status_sep)))
-                                .child("切换")
+                                .child(i18n::t("set.switch"))
                                 .on_click(cx.listener(
                                     |this, _: &gpui::ClickEvent, _, cx| {
                                         this.flip_theme(cx);
@@ -919,11 +929,11 @@ impl Render for MarkDocs {
                     // 语法标记
                     .child(
                         row(
-                            "语法标记",
+                            i18n::t("set.markup"),
                             if theme::markup_always() {
-                                "常显（`## ` `**` 一直可见）".to_string()
+                                i18n::t("set.markup_hint_on").to_string()
                             } else {
-                                "跟随光标（只显示当前段）".to_string()
+                                i18n::t("set.markup_hint_off").to_string()
                             },
                                                     )
                         .child(
@@ -937,7 +947,7 @@ impl Render for MarkDocs {
                                 .text_color(rgb(th().text))
                                 .bg(rgb(th().code_bg))
                                 .hover(|s| s.bg(rgb(th().status_sep)))
-                                .child(if theme::markup_always() { "关" } else { "开" })
+                                .child(if theme::markup_always() { i18n::t("set.off") } else { i18n::t("set.on") })
                                 .on_click(cx.listener(
                                     |this, _: &gpui::ClickEvent, _, cx| {
                                         this.toggle_markup_always(cx);
@@ -948,10 +958,13 @@ impl Render for MarkDocs {
                 // 外置主题：在「内置 + themes 目录里的每个 .jsonc」之间轮换，旁边给个重载
                 panel = panel.child(
                     row(
-                        "主题文件",
-                        format!(
-                            "{}（目录：themes/）",
-                            theme_file::active_name().unwrap_or_else(|| "内置".to_string())
+                        i18n::t("set.theme_file"),
+                        i18n::fill_vars(
+                            i18n::t("set.dir_hint"),
+                            &[
+                                ("name", &theme_file::active_name().unwrap_or_else(|| i18n::t("set.builtin").to_string())),
+                                ("dir", "themes"),
+                            ],
                         ),
                     )
                     .child(
@@ -971,7 +984,7 @@ impl Render for MarkDocs {
                                     .text_color(rgb(th().text))
                                     .bg(rgb(th().code_bg))
                                     .hover(|s| s.bg(rgb(th().status_sep)))
-                                    .child("下一个")
+                                    .child(i18n::t("set.next"))
                                     .on_click(cx.listener(
                                         |this, _: &gpui::ClickEvent, _, cx| {
                                             this.cycle_theme(cx);
@@ -988,10 +1001,41 @@ impl Render for MarkDocs {
                                     .text_sm()
                                     .text_color(rgb(th().muted))
                                     .hover(|s| s.bg(rgb(th().status_sep)))
-                                    .child("重载")
+                                    .child(i18n::t("set.reload"))
                                     .on_click(cx.listener(
                                         |this, _: &gpui::ClickEvent, _, cx| {
                                             this.reload_theme(cx);
+                                        },
+                                    )),
+                            ),
+                    ),
+                );
+                panel = panel.child(
+                    row(
+                        i18n::t("set.lang"),
+                        i18n::fill_vars(i18n::t("set.dir_hint"), &[("name", &i18n::current_name()), ("dir", "langs")]),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("md-set-lang-next")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .text_color(rgb(th().text))
+                                    .bg(rgb(th().code_bg))
+                                    .hover(|s| s.bg(rgb(th().status_sep)))
+                                    .child(i18n::t("set.next"))
+                                    .on_click(cx.listener(
+                                        |this, _: &gpui::ClickEvent, _, cx| {
+                                            this.cycle_lang(cx);
                                         },
                                     )),
                             ),
@@ -1002,7 +1046,7 @@ impl Render for MarkDocs {
                         .pt_1()
                         .text_xs()
                         .text_color(rgb(th().muted))
-                        .child("改动即时生效，自动记住；点正文空白处收起"),
+                        .child(i18n::t("set.hint")),
                 );
                 div()
                     .absolute()

@@ -63,7 +63,7 @@ fn path_of(name: &str) -> Option<PathBuf> {
 ///
 /// 逐字节走一遍，字符串里（含转义）的内容原样抄——主题里有 `"#1a73e8"` 这种值，
 /// 简单粗暴地把 `//` 当注释会把它后面的引号吃掉。
-fn strip_jsonc(src: &str) -> String {
+pub fn strip_jsonc(src: &str) -> String {
     let b: Vec<char> = src.chars().collect();
     let mut out = String::with_capacity(src.len());
     let mut i = 0;

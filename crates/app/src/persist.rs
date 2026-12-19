@@ -116,6 +116,7 @@ pub(crate) fn ui_load() -> UiPrefs {
             }
             "markup" => p.markup_always = Some(v == "1"),
             "theme" if !v.is_empty() && v != "内置" => p.theme = Some(v.to_string()),
+            "lang" if !v.is_empty() => p.lang = Some(v.to_string()),
             _ => {}
         }
     }
@@ -131,6 +132,8 @@ pub(crate) struct UiPrefs {
     pub(crate) markup_always: Option<bool>,
     /// 外置主题名（`%APPDATA%\MarkDocs\themes\<name>.jsonc`）；`None` = 内置配色
     pub(crate) theme: Option<String>,
+    /// 语言 id：`zh` / `en` / `langs\<id>.jsonc`；`None` = 中文
+    pub(crate) lang: Option<String>,
 }
 
 pub(crate) fn ui_save() {
@@ -139,12 +142,13 @@ pub(crate) fn ui_save() {
         let _ = std::fs::create_dir_all(dir);
     }
     let body = format!(
-        "dark={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\n",
+        "dark={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\n",
         u8::from(DARK_MODE.load(Ordering::Relaxed)),
         fs(),
         line_ratio(),
         u8::from(markup_always()),
         crate::theme_file::active_name().unwrap_or_else(|| "内置".to_string()),
+        crate::i18n::current(),
     );
     let _ = std::fs::write(p, body);
 }
