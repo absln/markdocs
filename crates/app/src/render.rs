@@ -10,11 +10,11 @@ impl Render for MarkDocs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 标题栏宽度钉死成「窗口可视宽度」：`w_full()` 会跟着父容器被正文撑宽
         // （章节按 760 版心排版，窗口一窄父容器就先溢出），右侧的窗口按钮会被推到可视区外。
-        // `viewport_size()` 报的是**物理像素**，布局是逻辑像素，所以这里要除掉缩放比。
-        let bar_w = px(f32::from(window.viewport_size().width) / window.scale_factor().max(1.0));
-        // 窄窗口（< 520 逻辑像素）下先让品牌让位：132 的品牌区一去掉，
-        // 「四组菜单 208 + 三个窗口按钮 120」才装得下，按钮不会被挤到窗口外。
-        let narrow = bar_w < px(520.0);
+        // gpui 0.3.0 的 `viewport_size()` 报的已经是**逻辑像素**（和布局同一套坐标），
+        // 不要再除缩放比，否则 200% 屏上算出来的宽度只有一半，品牌区会被误判成「窄窗口」。
+        let bar_w = px(f32::from(window.viewport_size().width));
+        // 窄窗口（品牌 132 + 菜单 208 + 按钮 120 装不下）下先让品牌让位。
+        let narrow = bar_w < px(480.0);
         // 脏内容节流写草稿（同一版本不写、两版间隔 ≥3 秒），崩溃后能恢复
         self.maybe_write_draft();
         // 别的实例递过来的文件（双击第二个 .md 时走这里）：现在开成新标签。
