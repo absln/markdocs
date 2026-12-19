@@ -49,6 +49,8 @@ pub enum MenuAction {
     SaveAs,
     RenameFile,
     CloseTab,
+    CheckUpdate,
+    InstallUpdate,
     Exit,
     // 编辑
     Undo,
@@ -88,6 +90,8 @@ pub fn label_key(action: MenuAction) -> &'static str {
         MenuAction::SaveAs => "menu.save_as",
         MenuAction::RenameFile => "menu.rename",
         MenuAction::CloseTab => "menu.close_tab",
+        MenuAction::CheckUpdate => "menu.check_update",
+        MenuAction::InstallUpdate => "menu.install_update",
         MenuAction::Exit => "menu.exit",
         MenuAction::Undo => "menu.undo",
         MenuAction::Redo => "menu.redo",
@@ -130,6 +134,8 @@ const ALL_ACTIONS: &[MenuAction] = &[
     MenuAction::SaveAs,
     MenuAction::RenameFile,
     MenuAction::CloseTab,
+    MenuAction::CheckUpdate,
+    MenuAction::InstallUpdate,
     MenuAction::Exit,
     MenuAction::Undo,
     MenuAction::Redo,
@@ -195,6 +201,8 @@ const FILE_ITEMS: &[MenuItem] = &[
     item("Ctrl+Shift+S", MenuAction::SaveAs),
     item("Ctrl+Shift+M", MenuAction::RenameFile),
     sep("Ctrl+W", MenuAction::CloseTab),
+    sep("", MenuAction::CheckUpdate),
+    item("", MenuAction::InstallUpdate),
     sep("", MenuAction::Exit),
 ];
 
@@ -266,7 +274,7 @@ mod tests {
                 seen.push(it.action);
             }
         }
-        assert_eq!(seen.len(), 31, "菜单动作总数变化时同步更新这里");
+        assert_eq!(seen.len(), 33, "菜单动作总数变化时同步更新这里");
         assert_eq!(
             seen.len(),
             ALL_ACTIONS.len(),

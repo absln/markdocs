@@ -60,6 +60,7 @@ mod tests_ui;
 mod theme;
 mod theme_file;
 mod util;
+mod update;
 mod window_chrome;
 
 use assoc::*;
@@ -940,6 +941,8 @@ impl MarkDocs {
             menu::MenuAction::SelectAll => self.select_all(&SelectAll, window, cx),
             menu::MenuAction::Bold => self.toggle_bold(&ToggleBold, window, cx),
             menu::MenuAction::UploadImages => self.upload_images(cx),
+            menu::MenuAction::CheckUpdate => self.check_update(cx),
+            menu::MenuAction::InstallUpdate => self.install_update(window, cx),
             menu::MenuAction::ToggleNav => self.toggle_nav(&ToggleNav, window, cx),
             menu::MenuAction::ToggleBacklinks => {
                 self.toggle_backlinks(&ToggleBacklinks, window, cx)
@@ -1997,6 +2000,53 @@ impl MarkDocs {
         }
         self.status = Some(i18n::fill(i18n::t("image.uploaded"), "n", &ok.to_string()));
         cx.notify();
+    }
+
+    /// 手动通道：起后台线程查更新（自动通道走 `update::begin_check_delayed`，共用同一套状态）
+    fn check_update(&mut self, cx: &mut Context<Self>) {
+        update::begin_check();
+        self.status = Some(i18n::t("update.checking").to_string());
+        cx.notify();
+    }
+
+    /// 装更新：先把内存里「开着哪些标签」落盘（新版本起来照着恢复），有脏标签直接拒绝。
+    fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match update::phase() {
+            update::Phase::Ready { ver, zip } => {
+                if self.any_dirty() {
+                    self.status = Some(i18n::fill(
+                        i18n::t("update.dirty"),
+                        "n",
+                        &self.dirty_tab_count().to_string(),
+                    ));
+                    cx.notify();
+                    return;
+                }
+                match update::install(&zip) {
+                    Ok(()) => {
+                        self.save_session();
+                        self.status = Some(
+                            i18n::fill(i18n::t("update.installing"), "v", &ver),
+                        );
+                        cx.notify();
+                        // helper 在等本进程退出：主动关窗，别让用户以为卡住了
+                        window.remove_window();
+                    }
+                    Err(e) => {
+                        self.status = Some(i18n::fill(i18n::t("update.failed"), "e", &e));
+                        cx.notify();
+                    }
+                }
+            }
+            update::Phase::Downloading { ver } => {
+                self.status = Some(i18n::fill(i18n::t("update.downloading"), "v", &ver));
+                cx.notify();
+            }
+            _ => {
+                self.status = Some(i18n::t("update.not_ready").to_string());
+                cx.notify();
+            }
+        }
     }
 
     /// 图片走「读到就缓存」的策略：本地图同步解码足够，
@@ -3179,6 +3229,13 @@ fn main() {
                                 .await;
                             let done = image::take_remote_done();
                             let busy = image::remote_busy();
+                            // 自更新线程丢过来的话（检查中 / 下好了 / 失败）搬到状态栏
+                            if let Some(msg) = update::take_message() {
+                                img_view.update(cx, |v, cx| {
+                                    v.status = Some(msg);
+                                    cx.notify();
+                                });
+                            }
                             // 冷却到期：主动要一帧，让 image_for 顺手重试
                             //（没人动键盘鼠标时 GPUI 不会自己重绘，图就永远回不来）
                             if image::retry_due() && !busy {
@@ -3199,6 +3256,11 @@ fn main() {
                         }
                     })
                     .detach();
+                }
+                // 自动通道：`MARKDOCS_UPDATE_CHECK=1` 或 `ui.txt` 里 `update=1` 时后台静静查一次，
+                // 有新版本只更新状态栏，不弹窗、不打断写作。
+                if update::auto_check_enabled() {
+                    update::begin_check_delayed();
                 }
                 // 调试入口：MARKDOCS_UPLOAD=1 启动后跑一次「本地图 → PicGo」。
                 // 菜单点击在本机不好模拟，验证上传链路只能走这个入口。
