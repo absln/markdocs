@@ -103,6 +103,7 @@ actions!(
         OpenFile,
         SaveAs,
         Find,
+        FindPrev,
         Replace,
         ReplaceAll,
         Escape,
@@ -494,6 +495,41 @@ impl MarkDocs {
         self.jump_to_hit();
     }
 
+    /// 上一个命中，越界回到最后一个（Shift+Enter / 面板上的 ↑）
+    fn find_prev(&mut self) {
+        if self.search_hits.is_empty() {
+            return;
+        }
+        let n = self.search_hits.len();
+        self.search_cur = (self.search_cur + n - 1) % n;
+        self.jump_to_hit();
+    }
+
+    /// Shift+Enter：查找面板里回到上一个命中；面板没开就当作普通回车
+    fn find_prev_action(
+        &mut self,
+        _: &FindPrev,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search_open {
+            self.find_prev();
+            cx.notify();
+            return;
+        }
+        self.newline(&InsertNewline, window, cx);
+    }
+
+    /// 关掉查找 / 替换面板（面板右上角 × 与 Esc 共用）
+    fn close_find(&mut self) {
+        self.search_open = false;
+        self.search_hits.clear();
+        self.search_cur = 0;
+        self.replace_open = false;
+        self.replace_with.clear();
+        self.replace_focus = 0;
+    }
+
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
         // 输入法组合中按 Esc：先只取消这一串拼音（不能顺手把查找面板也关了）
         if self.editor.composition.is_some() {
@@ -534,12 +570,7 @@ impl MarkDocs {
             cx.notify();
             return;
         }
-        self.search_open = false;
-        self.search_hits.clear();
-        self.search_cur = 0;
-        self.replace_open = false;
-        self.replace_with.clear();
-        self.replace_focus = 0;
+        self.close_find();
         cx.notify();
     }
 
@@ -3019,6 +3050,7 @@ fn main() {
             KeyBinding::new("ctrl-shift-s", SaveAs, None),
             KeyBinding::new("ctrl-o", OpenFile, None),
             KeyBinding::new("ctrl-f", Find, None),
+            KeyBinding::new("shift-enter", FindPrev, None),
             KeyBinding::new("ctrl-h", Replace, None),
             KeyBinding::new("ctrl-enter", ReplaceAll, None),
             KeyBinding::new("escape", Escape, None),
@@ -3559,7 +3591,8 @@ fn main() {
                             "file" | "文件" => Some(menu::MenuId::File),
                             "edit" | "编辑" => Some(menu::MenuId::Edit),
                             "view" | "视图" => Some(menu::MenuId::View),
-                            "export" | "导出" => Some(menu::MenuId::Export),
+                            // 导出组已并入文件组，保留这个别名给老脚本用
+                            "export" | "导出" => Some(menu::MenuId::File),
                             _ => None,
                         };
                         cx.notify();

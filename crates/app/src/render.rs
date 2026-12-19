@@ -182,6 +182,7 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(Self::find_prev_action))
             .on_action(cx.listener(Self::replace))
             .on_action(cx.listener(Self::replace_all))
             .on_action(cx.listener(Self::escape))
@@ -416,7 +417,17 @@ impl Render for MarkDocs {
                                             this.switch_tab(i);
                                             cx.notify();
                                         },
-                                    )),
+                                    ))
+                                    // 鼠标中键点标签 = 关掉它（浏览器习惯）
+                                    .on_mouse_down(
+                                        MouseButton::Middle,
+                                        cx.listener(
+                                            move |this, _: &gpui::MouseDownEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                this.close_tab_at(i, window, cx);
+                                            },
+                                        ),
+                                    ),
                             );
                         }
                         strip
@@ -1619,6 +1630,217 @@ impl Render for MarkDocs {
                         }),
                     )
                     .child(panel)
+            } else {
+                div()
+            })
+            // 查找 / 替换浮层（Ctrl+F / Ctrl+H）：贴在右上角的常驻小面板，
+            // 输入即找，Enter 下一个，Shift+Enter 上一个，Esc 关闭。
+            // 不加遮罩——照着面板改正文是常见动作，遮住就干不了了。
+            .child(if self.search_open && !self.pending_close {
+                let n = self.search_hits.len();
+                let hits = if n == 0 {
+                    "0/0".to_string()
+                } else {
+                    format!("{}/{}", self.search_cur + 1, n)
+                };
+                let tab_hint = if self.replace_open {
+                    "Tab 切换 · Ctrl+Enter 全部替换 · Esc 关闭"
+                } else {
+                    "Ctrl+H 替换 · Esc 关闭"
+                };
+                let mut panel = div()
+                    .absolute()
+                    .top(px(52.0))
+                    .right(px(24.0))
+                    .w(px(440.0))
+                    .p_2()
+                    .rounded(px(8.0))
+                    .bg(rgb(th().on_accent))
+                    .border_1()
+                    .border_color(rgb(th().status_sep))
+                    .shadow_lg()
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    // 查找行
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(th().muted))
+                                    .child("查找"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_base()
+                                    .text_color(rgb(if self.search_query.is_empty() {
+                                        th().muted
+                                    } else {
+                                        th().text
+                                    }))
+                                    .child(if self.search_query.is_empty() {
+                                        "输入要查找的内容".to_string()
+                                    } else if self.replace_open && self.replace_focus == 0 {
+                                        format!("{}▏", self.search_query)
+                                    } else {
+                                        self.search_query.clone()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(if n == 0 { th().muted } else { th().accent }))
+                                    .child(hits),
+                            )
+                            .child(
+                                div()
+                                    .id("md-find-prev")
+                                    .occlude()
+                                    .px_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(th().code_bg)))
+                                    .text_sm()
+                                    .text_color(rgb(th().muted))
+                                    .child("↑")
+                                    .on_click(cx.listener(
+                                        |this, _: &gpui::ClickEvent, _, cx| {
+                                            this.find_prev();
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("md-find-next")
+                                    .occlude()
+                                    .px_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(th().code_bg)))
+                                    .text_sm()
+                                    .text_color(rgb(th().muted))
+                                    .child("↓")
+                                    .on_click(cx.listener(
+                                        |this, _: &gpui::ClickEvent, _, cx| {
+                                            this.find_next();
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("md-find-close")
+                                    .occlude()
+                                    .px_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(th().code_bg)))
+                                    .text_sm()
+                                    .text_color(rgb(th().muted))
+                                    .child("×")
+                                    .on_click(cx.listener(
+                                        |this, _: &gpui::ClickEvent, _, cx| {
+                                            this.close_find();
+                                            cx.notify();
+                                        },
+                                    )),
+                            ),
+                    );
+                if self.replace_open {
+                    panel = panel
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(th().muted))
+                                        .child("替换"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_base()
+                                        .text_color(rgb(if self.replace_with.is_empty() {
+                                            th().muted
+                                        } else {
+                                            th().text
+                                        }))
+                                        .child(if self.replace_with.is_empty() {
+                                            if self.replace_focus == 1 {
+                                                "输入替换为… ▏".to_string()
+                                            } else {
+                                                "输入替换为…".to_string()
+                                            }
+                                        } else if self.replace_focus == 1 {
+                                            format!("{}▏", self.replace_with)
+                                        } else {
+                                            self.replace_with.clone()
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id("md-replace-one")
+                                        .occlude()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(rgb(th().code_bg))
+                                        .hover(|s| s.bg(rgb(th().status_sep)))
+                                        .text_xs()
+                                        .text_color(rgb(th().text))
+                                        .child("替换")
+                                        .on_click(cx.listener(
+                                            |this, _: &gpui::ClickEvent, _, cx| {
+                                                this.replace_current();
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id("md-replace-all")
+                                        .occlude()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(rgb(th().code_bg))
+                                        .hover(|s| s.bg(rgb(th().status_sep)))
+                                        .text_xs()
+                                        .text_color(rgb(th().text))
+                                        .child("全部")
+                                        .on_click(cx.listener(
+                                            |this, _: &gpui::ClickEvent, window, cx| {
+                                                this.replace_all(&ReplaceAll, window, cx);
+                                                cx.notify();
+                                            },
+                                        )),
+                                ),
+                        );
+                }
+                panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(th().muted))
+                        .child(format!("Enter 下一个 · {tab_hint}")),
+                )
             } else {
                 div()
             })

@@ -14,15 +14,27 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// 版本清单：本仓 `Cargo.toml` 的 raw 地址（和 package.ps1 / release.yml 用的是同一个版本真源）
-pub const DEFAULT_MANIFEST: &str = "https://raw.githubusercontent.com/absln/markdocs/master/Cargo.toml";
+/// 清单源①：GitHub REST API 的「最新 release」。这是国内网络下唯一稳定可达的 GitHub 域名
+/// （`github.com` / `raw.githubusercontent.com` / `objects.githubusercontent.com` 经常整段超时），
+/// 所以放在首位。缺点是有 60 次/小时的匿名配额，正常一天查几次完全够。
+pub const API_MANIFEST: &str = "https://api.github.com/repos/absln/MarkDocs/releases/latest";
+/// 清单源②：release 里挂的静态 `latest.json`（普通重定向到资产，不耗 API 配额）
+pub const DEFAULT_MANIFEST: &str =
+    "https://github.com/absln/MarkDocs/releases/latest/download/latest.json";
+/// 清单源③：jsDelivr 的仓库 CDN（国内一般可达，读的是默认分支上的 `latest.json`）
+pub const JSDELIVR_MANIFEST: &str = "https://cdn.jsdelivr.net/gh/absln/MarkDocs@master/latest.json";
+/// 清单源④：仓库根 `Cargo.toml`（版本真源，只给版本号，包地址回落到模板）
+pub const CARGO_MANIFEST: &str =
+    "https://raw.githubusercontent.com/absln/MarkDocs/master/Cargo.toml";
+
 /// 发布包模板（由 .github/workflows/release.yml 产出，文件名不能改）
-pub const RELEASE_URL: &str = "https://github.com/absln/markdocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip";
+pub const RELEASE_URL: &str =
+    "https://github.com/absln/MarkDocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip";
 /// 校验文件（同目录，内容 `sha256  文件名`，由 package.ps1 生成）
 pub const SHA_URL: &str =
-    "https://github.com/absln/markdocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip.sha256";
+    "https://github.com/absln/MarkDocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip.sha256";
 
-/// 清单请求超时（计划里写死 5s）
+/// 清单请求超时：一个源 5s 没回话就换下一个，四个源最坏 20s，界面只在状态栏转圈
 const MANIFEST_TIMEOUT_MS: i32 = 5000;
 /// 安装包超时：十几兆的包在慢网下也得给足时间
 const PACKAGE_TIMEOUT_MS: i32 = 120_000;
@@ -67,9 +79,116 @@ pub fn take_message() -> Option<String> {
     MSG.lock().ok().and_then(|mut m| m.take())
 }
 
-/// 版本清单地址：`MARKDOCS_UPDATE_URL` 可覆盖（测试 / 内网镜像用）
-pub fn manifest_url() -> String {
-    std::env::var("MARKDOCS_UPDATE_URL").unwrap_or_else(|_| DEFAULT_MANIFEST.to_string())
+/// 本次要依次尝试的清单地址。
+///
+/// 顺序是有讲究的：`MARKDOCS_UPDATE_URL` 一旦显式给了就只认它（演练 / 内网镜像不能被
+/// 线上源抢跑），否则按「国内可达性」从高到低排——API → release 静态清单 → jsDelivr → raw。
+pub fn manifest_urls() -> Vec<String> {
+    if let Ok(custom) = std::env::var("MARKDOCS_UPDATE_URL") {
+        if !custom.trim().is_empty() {
+            return vec![custom];
+        }
+    }
+    vec![
+        API_MANIFEST.to_string(),
+        DEFAULT_MANIFEST.to_string(),
+        JSDELIVR_MANIFEST.to_string(),
+        CARGO_MANIFEST.to_string(),
+    ]
+}
+
+/// 从清单文本里抽一个 `"key": "value"` 字符串（不引 JSON 库：这几个源的结构固定，
+/// 手写扫描足够，也省掉 serde 依赖链）
+fn json_str(text: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\"");
+    let mut rest = text;
+    loop {
+        let i = rest.find(&pat)?;
+        let after = &rest[i + pat.len()..];
+        let after = after.trim_start();
+        let after = after.strip_prefix(':')?.trim_start();
+        let after = after.strip_prefix('"')?;
+        let end = after.find('"')?;
+        let value = &after[..end];
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+        rest = &after[end..];
+    }
+}
+
+/// 清单里所有 `"browser_download_url": "…"` 的取值（GitHub release API 的资产列表）
+fn download_urls(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(v) = json_str(rest, "browser_download_url") {
+        out.push(v.clone());
+        match rest.find(&v) {
+            Some(i) => rest = &rest[i + v.len()..],
+            None => break,
+        }
+    }
+    out
+}
+
+/// 一份清单解析出来的东西：版本必填，包与校验地址尽力而为
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    pub version: String,
+    pub zip_url: Option<String>,
+    pub sha_url: Option<String>,
+}
+
+/// 解析清单文本。支持三种真实存在的形状：
+/// - GitHub release API 的 JSON（`tag_name` + `assets[].browser_download_url`）
+/// - 我们自己发布的 `latest.json`（`version` + `url` + `sha256`）
+/// - 仓库根 `Cargo.toml`（只有版本，包地址回落到模板）
+pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
+    // ① release API：tag_name 带 `v` 前缀
+    if text.contains("\"tag_name\"") {
+        let tag = json_str(text, "tag_name").ok_or_else(|| "release 里没有 tag_name".to_string())?;
+        let version = tag.trim().trim_start_matches('v').to_string();
+        if version.is_empty() {
+            return Err("release 的 tag_name 是空的".to_string());
+        }
+        let urls = download_urls(text);
+        let zip_url = urls
+            .iter()
+            .find(|u| u.ends_with(".zip") && u.contains("win64"))
+            .or_else(|| urls.iter().find(|u| u.ends_with(".zip")))
+            .cloned();
+        let sha_url = urls
+            .iter()
+            .find(|u| u.ends_with(".zip.sha256") && u.contains("win64"))
+            .or_else(|| urls.iter().find(|u| u.ends_with(".sha256")))
+            .cloned();
+        return Ok(Manifest {
+            version,
+            zip_url,
+            sha_url,
+        });
+    }
+    // ② 自产 latest.json
+    if text.contains("\"version\"") && !text.contains("[workspace.package]") {
+        let version = json_str(text, "version").ok_or_else(|| "清单里没有 version".to_string())?;
+        let zip_url = json_str(text, "url")
+            .or_else(|| json_str(text, "zip"))
+            .filter(|u| u.starts_with("http"));
+        let sha_url = json_str(text, "sha256_url")
+            .or_else(|| json_str(text, "sha_url"))
+            .filter(|u| u.starts_with("http"));
+        return Ok(Manifest {
+            version,
+            zip_url,
+            sha_url,
+        });
+    }
+    // ③ Cargo.toml
+    Ok(Manifest {
+        version: version_from_manifest(text)?,
+        zip_url: None,
+        sha_url: None,
+    })
 }
 
 /// 安装包地址模板（`{ver}` 占位）；`MARKDOCS_UPDATE_PKG` 可覆盖
@@ -269,28 +388,70 @@ fn netlog(msg: &str) {
         .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
 }
 
+/// 依次问每个清单源，第一个能解析出「比本地新」的版本就返回。
+///
+/// 全部失败时把每个源的实际错因拼成一句话返回——这样用户看到的不是「检查失败」，
+/// 而是「四个源分别 404 / 超时 / 403」，能立刻判断是没发布还是网络被墙。
+fn fetch_manifest() -> Result<(Manifest, String), String> {
+    let mut errors: Vec<String> = Vec::new();
+    for url in manifest_urls() {
+        let host = url
+            .split("//")
+            .nth(1)
+            .and_then(|s| s.split('/').next())
+            .unwrap_or("?")
+            .to_string();
+        netlog(&format!("取清单 {url}"));
+        match crate::net::get(&url, MANIFEST_TIMEOUT_MS) {
+            Ok(bytes) => {
+                netlog(&format!("  {host} 回了 {} 字节", bytes.len()));
+                match parse_manifest(&String::from_utf8_lossy(&bytes)) {
+                    Ok(m) => {
+                        netlog(&format!("  {host} 版本 {}", m.version));
+                        if compare_versions(&m.version, current_version())
+                            == std::cmp::Ordering::Greater
+                        {
+                            return Ok((m, url));
+                        }
+                        // 清单说得比本地还旧/一样新：不用再问其它源了，结论已定
+                        netlog("  已是最新，停止探测其它源");
+                        return Ok((m, url));
+                    }
+                    Err(e) => {
+                        netlog(&format!("  {host} 解析失败：{e}"));
+                        errors.push(format!("{host}：{e}"));
+                    }
+                }
+            }
+            Err(e) => {
+                netlog(&format!("  {host} 失败：{e}"));
+                errors.push(format!("{host}：{e}"));
+            }
+        }
+    }
+    Err(format!("所有更新源都失败（{}）", errors.join("；")))
+}
+
 /// 同步执行：有新版本就下好并返回 `(版本, zip 路径)`
 fn check_and_download() -> Result<Option<(String, PathBuf)>, String> {
     netlog("开始取清单");
-    let manifest = crate::net::get(&manifest_url(), MANIFEST_TIMEOUT_MS)
-        .map_err(|e| format!("取清单失败：{e}"))?;
-    netlog(&format!("清单到手 {} 字节", manifest.len()));
-    let text = String::from_utf8_lossy(&manifest);
-    let remote = version_from_manifest(&text)?;
+    let (m, _src) = fetch_manifest()?;
+    let remote = m.version;
     netlog(&format!("清单版本 {remote}，本地 {}", current_version()));
     if compare_versions(&remote, current_version()) != std::cmp::Ordering::Greater {
         return Ok(None);
     }
-    let sha_url = sha_url(&remote);
-    let sha_text = crate::net::get(&sha_url, MANIFEST_TIMEOUT_MS)
-        .map_err(|e| format!("取校验文件失败：{e}"))?;
+    let sha_url = m.sha_url.unwrap_or_else(|| sha_url(&remote));
+    let sha_text = crate::net::get(&sha_url, MANIFEST_TIMEOUT_MS).map_err(|e| {
+        format!("取校验文件失败：{e}（先确认 v{remote} 的 release 里挂了 .sha256）")
+    })?;
     netlog(&format!("校验文件到手 {} 字节", sha_text.len()));
     let want = parse_sha_line(&String::from_utf8_lossy(&sha_text))
         .ok_or_else(|| "校验文件里没有 sha256".to_string())?;
 
     set_phase(Phase::Downloading { ver: remote.clone() });
     say(format!("正在下载 {remote}…"));
-    let zip_url = package_url(&remote);
+    let zip_url = m.zip_url.unwrap_or_else(|| package_url(&remote));
     let bytes = crate::net::get(&zip_url, PACKAGE_TIMEOUT_MS)
         .map_err(|e| format!("下载失败：{e}"))?;
     netlog(&format!("包到手 {} 字节", bytes.len()));
@@ -428,6 +589,49 @@ mod tests {
         assert_eq!(compare_versions("1.0.0", "1.0.0"), Equal);
         assert_eq!(compare_versions("0.2.0-beta", "0.2.0"), Less);
         assert_eq!(compare_versions("0.1", "0.1.0"), Equal);
+    }
+
+    #[test]
+    fn parses_release_api_manifest() {
+        let text = r#"{
+  "tag_name": "v0.2.2",
+  "assets": [
+    {"name": "MarkDocs-0.2.2-win64.zip", "browser_download_url": "https://github.com/absln/MarkDocs/releases/download/v0.2.2/MarkDocs-0.2.2-win64.zip"},
+    {"name": "MarkDocs-0.2.2-win64.zip.sha256", "browser_download_url": "https://github.com/absln/MarkDocs/releases/download/v0.2.2/MarkDocs-0.2.2-win64.zip.sha256"}
+  ]
+}"#;
+        let m = parse_manifest(text).unwrap();
+        assert_eq!(m.version, "0.2.2");
+        assert!(m.zip_url.unwrap().ends_with("MarkDocs-0.2.2-win64.zip"));
+        assert!(m.sha_url.unwrap().ends_with(".sha256"));
+    }
+
+    #[test]
+    fn parses_self_published_latest_json() {
+        let text = r#"{"version":"1.4.0","url":"https://example.com/a.zip","sha256":"00"}"#;
+        let m = parse_manifest(text).unwrap();
+        assert_eq!(m.version, "1.4.0");
+        assert_eq!(m.zip_url.as_deref(), Some("https://example.com/a.zip"));
+        // 没给校验地址就回落到模板（由调用方补）
+        assert_eq!(m.sha_url, None);
+    }
+
+    #[test]
+    fn parses_cargo_manifest_without_asset_urls() {
+        let text = "[workspace.package]\nversion = \"0.3.0\"\n";
+        let m = parse_manifest(text).unwrap();
+        assert_eq!(m.version, "0.3.0");
+        assert!(m.zip_url.is_none() && m.sha_url.is_none());
+    }
+
+    #[test]
+    fn manifest_sources_start_with_api() {
+        // 没设 MARKDOCS_UPDATE_URL 时首个源必须是 api.github.com
+        if std::env::var("MARKDOCS_UPDATE_URL").is_err() {
+            let urls = manifest_urls();
+            assert!(urls[0].starts_with("https://api.github.com/"), "{:?}", urls);
+            assert_eq!(urls.len(), 4);
+        }
     }
 
     #[test]

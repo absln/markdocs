@@ -78,6 +78,19 @@ $size = (Get-Item $zip).Length
 Write-Host ("包：dist\{0}  {1:N0} 字节" -f $zipName, $size)
 Write-Host "sha256：$hash"
 
+# latest.json：给 jsDelivr / 自建镜像用的静态清单（release 里也会挂一份，
+# 自更新按 api → releases/latest → jsDelivr → raw 的顺序找它）
+$json = [ordered]@{
+    version    = $version
+    url        = "https://github.com/absln/MarkDocs/releases/download/v$version/$zipName"
+    sha256     = $hash
+    sha256_url = "https://github.com/absln/MarkDocs/releases/download/v$version/$zipName.sha256"
+    size       = $size
+}
+($json | ConvertTo-Json -Compress) | Set-Content (Join-Path $dist 'latest.json') -NoNewline -Encoding utf8
+Copy-Item (Join-Path $dist 'latest.json') (Join-Path $root 'latest.json') -Force
+Write-Host '清单：dist\latest.json（并同步到仓库根，供 jsDelivr 读）'
+
 if ($Register) {
     & $exe --register
     Write-Host '已把 .md 关联指向新构建'

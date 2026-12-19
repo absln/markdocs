@@ -1,24 +1,26 @@
-//! 顶部菜单栏的数据：四组下拉（文件 / 编辑 / 视图 / 导出）。
+//! 顶部菜单栏的数据：三组下拉（文件 / 编辑 / 视图）。
+//!
+//! 导出相关的条目并入「文件」组（0.2.2）：导出也是"对文件做点什么"，
+//! 单独开一组占位反而把标签区挤窄。
 //!
 //! 为什么不把菜单项写死在渲染代码里：菜单是可枚举的产品功能表，独立成数据后
-//! 可以单测「导出组包含全部目标」「每组都有条目」，加功能只改这一处。
+//! 可以单测「文件组包含全部导出目标」「每组都有条目」，加功能只改这一处。
 //! 点击后的实际动作由 `main.rs` 的 `run_menu_action` 分派到已有的方法上——
 //! 不复制编辑逻辑，只多一个入口。
 //!
 //! 显示文案不写在这里，只写文案键（`menu.save` 之类）：键到文字的映射在
 //! `i18n`，菜单渲染时现查，切语言不用重建任何数据结构。
 
-/// 菜单栏四组下拉
+/// 菜单栏三组下拉
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuId {
     File,
     Edit,
     View,
-    Export,
 }
 
 /// 菜单栏从左到右的顺序
-pub const MENUS: [MenuId; 4] = [MenuId::File, MenuId::Edit, MenuId::View, MenuId::Export];
+pub const MENUS: [MenuId; 3] = [MenuId::File, MenuId::Edit, MenuId::View];
 
 impl MenuId {
     /// 组名文案键 → `i18n::t()`
@@ -27,7 +29,6 @@ impl MenuId {
             MenuId::File => "menu.file",
             MenuId::Edit => "menu.edit",
             MenuId::View => "menu.view",
-            MenuId::Export => "menu.export",
         }
     }
 
@@ -204,6 +205,15 @@ const FILE_ITEMS: &[MenuItem] = &[
     item("Ctrl+Shift+S", MenuAction::SaveAs),
     item("Ctrl+Shift+M", MenuAction::RenameFile),
     sep("Ctrl+W", MenuAction::CloseTab),
+    // 导出：原「导出」组整组并进来
+    sep("Ctrl+Shift+B", MenuAction::ExportPanel),
+    item("Ctrl+Shift+E", MenuAction::ExportHtml),
+    item("", MenuAction::ExportDocx),
+    item("", MenuAction::ExportPdf),
+    item("", MenuAction::ExportEpub),
+    item("", MenuAction::ExportSite),
+    item("", MenuAction::PublishSite),
+    // 更新与退出留在最下面
     sep("", MenuAction::CheckUpdate),
     item("", MenuAction::InstallUpdate),
     sep("", MenuAction::Exit),
@@ -232,23 +242,12 @@ const VIEW_ITEMS: &[MenuItem] = &[
     sep("", MenuAction::About),
 ];
 
-const EXPORT_ITEMS: &[MenuItem] = &[
-    item("Ctrl+Shift+B", MenuAction::ExportPanel),
-    sep("Ctrl+Shift+E", MenuAction::ExportHtml),
-    item("", MenuAction::ExportDocx),
-    item("", MenuAction::ExportPdf),
-    item("", MenuAction::ExportEpub),
-    item("", MenuAction::ExportSite),
-    sep("", MenuAction::PublishSite),
-];
-
 /// 某一组菜单的条目
 pub fn items(id: MenuId) -> &'static [MenuItem] {
     match id {
         MenuId::File => FILE_ITEMS,
         MenuId::Edit => EDIT_ITEMS,
         MenuId::View => VIEW_ITEMS,
-        MenuId::Export => EXPORT_ITEMS,
     }
 }
 
@@ -287,8 +286,8 @@ mod tests {
     }
 
     #[test]
-    fn export_group_covers_all_targets() {
-        let acts: Vec<MenuAction> = items(MenuId::Export).iter().map(|i| i.action).collect();
+    fn export_items_live_in_file_group() {
+        let acts: Vec<MenuAction> = items(MenuId::File).iter().map(|i| i.action).collect();
         for a in [
             MenuAction::ExportPanel,
             MenuAction::ExportHtml,
@@ -298,7 +297,7 @@ mod tests {
             MenuAction::ExportSite,
             MenuAction::PublishSite,
         ] {
-            assert!(acts.contains(&a), "导出组缺 {:?}", a);
+            assert!(acts.contains(&a), "文件组缺导出动作 {:?}", a);
         }
     }
 
@@ -307,7 +306,7 @@ mod tests {
         assert_eq!(dropdown_left(0), TITLE_W);
         assert_eq!(dropdown_left(1), TITLE_W + BUTTON_W);
         assert!(
-            dropdown_left(3) + 240.0 < 700.0,
+            dropdown_left(2) + 240.0 < 700.0,
             "700 宽窗口里下拉框不能出界"
         );
     }
