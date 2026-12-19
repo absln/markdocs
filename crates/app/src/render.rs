@@ -17,6 +17,7 @@ impl Render for MarkDocs {
         // 品牌 132 + 菜单 208 + 按钮 120 之后，标签区不足 300 就把品牌收起来。
         let menus_w = menu::BUTTON_W * menu::MENUS.len() as f32;
         let right_w = window_chrome::BUTTONS_W
+            + window_chrome::ICON_BTN_W * 2.0
             + if self.project_title.is_empty() {
                 0.0
             } else {
@@ -162,7 +163,7 @@ impl Render for MarkDocs {
                 }
             })
             .text_size(px(fs()))
-            .line_height(px(fs() * LINE_RATIO))
+            .line_height(px(fs() * theme::line_ratio()))
             .font_family("Microsoft YaHei")
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete_forward))
@@ -263,6 +264,7 @@ impl Render for MarkDocs {
                         let active = self.open_menu == Some(mid);
                         div()
                             .id(format!("md-menu-{i}"))
+                            .occlude()
                             .w(px(menu::BUTTON_W))
                             .h_full()
                             .flex()
@@ -335,6 +337,7 @@ impl Render for MarkDocs {
                             strip = strip.child(
                                 div()
                                     .id(format!("md-tab-{i}"))
+                                    .occlude()
                                     .flex()
                                     .flex_row()
                                     .items_center()
@@ -374,6 +377,7 @@ impl Render for MarkDocs {
                                     .child(
                                         div()
                                             .id(format!("md-tab-x-{i}"))
+                                            .occlude()
                                             .px_1()
                                             .rounded_md()
                                             .text_xs()
@@ -423,6 +427,57 @@ impl Render for MarkDocs {
                             .flex_row()
                             .items_center()
                             .flex_none()
+                            // 主题切换 + 设置：Chrome 式把常用开关摆在标题栏右端
+                            // `occlude()`：整行是拖拽区（`HTCAPTION`），不加它命中测试会一路
+                            // 落到整行上，按钮就成了「点了没反应」。
+                            .child(
+                                div()
+                                    .id("md-theme-toggle")
+                                    .occlude()
+                                    .w(px(window_chrome::ICON_BTN_W))
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .text_color(rgb(th().muted))
+                                    .hover(|s| {
+                                        s.bg(rgb(th().code_bg)).text_color(rgb(th().text))
+                                    })
+                                    .child("◐")
+                                    .on_click(cx.listener(
+                                        |this, _: &gpui::ClickEvent, _, cx| {
+                                            this.flip_theme(cx);
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("md-settings-btn")
+                                    .occlude()
+                                    .w(px(window_chrome::ICON_BTN_W))
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .text_color(rgb(if self.show_settings {
+                                        th().accent
+                                    } else {
+                                        th().muted
+                                    }))
+                                    .hover(|s| {
+                                        s.bg(rgb(th().code_bg)).text_color(rgb(th().text))
+                                    })
+                                    .child("⚙")
+                                    .on_click(cx.listener(
+                                        |this, _: &gpui::ClickEvent, _, cx| {
+                                            this.toggle_settings(cx);
+                                        },
+                                    )),
+                            )
                             .when(!self.project_title.is_empty(), |row| {
                                 row.child(
                                     div()
@@ -678,6 +733,7 @@ impl Render for MarkDocs {
                 let items = menu::items(id);
                 let mut panel = div()
                     .id("md-menu-panel")
+                    .occlude()
                     .w(px(248.0))
                     .py_1()
                     .rounded(px(8.0))
@@ -729,6 +785,177 @@ impl Render for MarkDocs {
                     .absolute()
                     .top(px(30.0))
                     .left(px(menu::dropdown_left(idx)))
+                    .child(panel)
+            } else {
+                div()
+            })
+            // 设置浮层（标题栏 `⚙`）：字号 / 行距 / 主题 / 语法标记，改完立刻生效并落 ui.txt
+            .child(if self.show_settings && !self.pending_close {
+                let row = |label: &'static str, hint: String| {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .py_1()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(div().text_sm().text_color(rgb(th().text)).child(label))
+                                .child(div().text_xs().text_color(rgb(th().muted)).child(hint)),
+                        )
+                };
+
+                let step_btn = |id: &'static str, glyph: &'static str| {
+                    div()
+                        .id(id)
+                        .w(px(26.0))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(rgb(th().text))
+                        .bg(rgb(th().code_bg))
+                        .hover(|s| s.bg(rgb(th().status_sep)))
+                        .child(glyph)
+                };
+
+                let mut panel = div()
+                    .id("md-settings-panel")
+                    // 浮层必须自己挡住下面的正文：gpui 里没有 hitbox 的背景区域
+                    // 会把点击透给下层元素（点「行距」会顺手把光标挪进正文）。
+                    .occlude()
+                    .w(px(300.0))
+                    .p_3()
+                    .rounded(px(10.0))
+                    .bg(rgb(th().on_accent))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(th().text))
+                            .child("界面"),
+                    )
+                    // 字号
+                    .child(
+                        row("字号", format!("{:.0}px（Ctrl+= / Ctrl+-）", fs()))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(step_btn("md-set-font-minus", "A−").on_click(
+                                    cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                        this.zoom_by(-1.0, cx);
+                                    }),
+                                ))
+                                .child(step_btn("md-set-font-plus", "A+").on_click(
+                                    cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                        this.zoom_by(1.0, cx);
+                                    }),
+                                )),
+                        ),
+                    )
+                    // 行距
+                    .child(
+                        row("行距", format!("{:.2} 倍", theme::line_ratio())).child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(step_btn("md-set-ratio-minus", "−").on_click(
+                                    cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                        let r = theme::line_ratio() - 0.05;
+                                        this.set_ratio_pref(r, cx);
+                                    }),
+                                ))
+                                .child(step_btn("md-set-ratio-plus", "+").on_click(
+                                    cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                        let r = theme::line_ratio() + 0.05;
+                                        this.set_ratio_pref(r, cx);
+                                    }),
+                                )),
+                        ),
+                    )
+                    // 主题
+                    .child(
+                        row("主题",
+                            if DARK_MODE.load(Ordering::Relaxed) {
+                                "深色".to_string()
+                            } else {
+                                "浅色".to_string()
+                            },
+                                                    )
+                        .child(
+                            div()
+                                .id("md-set-theme")
+                                .px_2()
+                                .py_1()
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .text_sm()
+                                .text_color(rgb(th().text))
+                                .bg(rgb(th().code_bg))
+                                .hover(|s| s.bg(rgb(th().status_sep)))
+                                .child("切换")
+                                .on_click(cx.listener(
+                                    |this, _: &gpui::ClickEvent, _, cx| {
+                                        this.flip_theme(cx);
+                                    },
+                                )),
+                        ),
+                    )
+                    // 语法标记
+                    .child(
+                        row(
+                            "语法标记",
+                            if theme::markup_always() {
+                                "常显（`## ` `**` 一直可见）".to_string()
+                            } else {
+                                "跟随光标（只显示当前段）".to_string()
+                            },
+                                                    )
+                        .child(
+                            div()
+                                .id("md-set-markup")
+                                .px_2()
+                                .py_1()
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .text_sm()
+                                .text_color(rgb(th().text))
+                                .bg(rgb(th().code_bg))
+                                .hover(|s| s.bg(rgb(th().status_sep)))
+                                .child(if theme::markup_always() { "关" } else { "开" })
+                                .on_click(cx.listener(
+                                    |this, _: &gpui::ClickEvent, _, cx| {
+                                        this.toggle_markup_always(cx);
+                                    },
+                                )),
+                        ),
+                    );
+                panel = panel.child(
+                    div()
+                        .pt_1()
+                        .text_xs()
+                        .text_color(rgb(th().muted))
+                        .child("改动即时生效，自动记住；点正文空白处收起"),
+                );
+                div()
+                    .absolute()
+                    .top(px(window_chrome::TITLEBAR_H))
+                    .right(px(window_chrome::BUTTONS_W + 4.0))
                     .child(panel)
             } else {
                 div()

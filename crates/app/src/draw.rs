@@ -206,10 +206,13 @@ impl Element for DocElement {
             let mut inline_maths: Vec<(f32, f32, f32, f32, String)> = Vec::new();
             for (idx, y) in visible {
                 let block = v.editor.doc.blocks[idx].clone();
-                let lh = fs() * LINE_RATIO * Metrics::scale_for(block.kind);
+                let lh = fs() * theme::line_ratio() * Metrics::scale_for(block.kind);
                 // 光标所在块要把 `**` `## ` 之类标记算进排版，才能和屏幕完全对上
                 let mut ghost = if idx == active {
                     v.editor.caret_ghost()
+                } else if theme::markup_always() {
+                    // 「常显语法标记」：每段都把标记正文一起排进去
+                    markdocs_core::inline::ghost_markers(&block)
                 } else {
                     Vec::new()
                 };
@@ -972,7 +975,7 @@ impl Element for DocElement {
             for (li, lr) in br.lines.iter().enumerate() {
                 let dy = lr.dy;
                 let line_top = br.top + dy;
-                let caret_h = fs() * LINE_RATIO * scale;
+                let caret_h = fs() * theme::line_ratio() * scale;
 
                 // 逐片段 shape：每段自带 x 偏移，图片不参与排版（由 prepaint.images 单独画）。
                 // 这是 "文字与行内图片同 baseline 混排" 的关键——一行不再是一个字符串。
@@ -1368,7 +1371,7 @@ impl Element for DocElement {
         }
 
         for (top, x, line, kind) in prepaint.lines.drain(..) {
-            let lh = px(fs() * LINE_RATIO * Metrics::scale_for(kind));
+            let lh = px(fs() * theme::line_ratio() * Metrics::scale_for(kind));
 
             let _ = line.paint(
                 point(content_x + px(x), bounds.top() + px(top)),
@@ -1381,7 +1384,7 @@ impl Element for DocElement {
         }
 
         for (top, marker, nest) in prepaint.markers.drain(..) {
-            let lh = px(fs() * LINE_RATIO);
+            let lh = px(fs() * theme::line_ratio());
             let _ = marker.paint(
                 point(
                     content_x - px(fs() * 1.5) + px(nest),

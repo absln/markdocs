@@ -3,7 +3,9 @@
 //! 没有 serde：手写 JSON 在路径含反斜杠/引号/中文时会转义出错，一处错就废掉整张表；
 //! 「一行一条」解析失败最多丢一行。
 
-use crate::theme::{DARK_MODE, FONT_MAX, FONT_MIN, fs};
+use crate::theme::{
+    DARK_MODE, FONT_MAX, FONT_MIN, LINE_RATIO_MAX, LINE_RATIO_MIN, fs, line_ratio, markup_always,
+};
 use std::sync::atomic::Ordering;
 
 /// 最近打开的条数上限
@@ -88,32 +90,44 @@ pub(crate) fn ui_file() -> Option<std::path::PathBuf> {
     Some(base.join("MarkDocs").join("ui.txt"))
 }
 
-pub(crate) fn ui_load() -> (Option<bool>, Option<f32>) {
-    let mut dark = None;
-    let mut font = None;
-    let Some(p) = ui_file() else {
-        return (dark, font);
+pub(crate) fn ui_load() -> UiPrefs {
+    let mut p = UiPrefs::default();
+    let Some(path) = ui_file() else {
+        return p;
     };
-    let Ok(text) = std::fs::read_to_string(p) else {
-        return (dark, font);
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return p;
     };
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else {
             continue;
         };
+        let v = v.trim();
         match k.trim() {
-            "dark" => dark = Some(v.trim() == "1"),
+            "dark" => p.dark = Some(v == "1"),
             "font" => {
-                font = v
-                    .trim()
+                p.font = v.parse::<f32>().ok().map(|f| f.clamp(FONT_MIN, FONT_MAX));
+            }
+            "ratio" => {
+                p.ratio = v
                     .parse::<f32>()
                     .ok()
-                    .map(|f| f.clamp(FONT_MIN, FONT_MAX))
+                    .map(|r| r.clamp(LINE_RATIO_MIN, LINE_RATIO_MAX));
             }
+            "markup" => p.markup_always = Some(v == "1"),
             _ => {}
         }
     }
-    (dark, font)
+    p
+}
+
+/// 从 `ui.txt` 读出来的界面偏好。缺哪个就是 `None`，由调用方决定要不要退回默认值。
+#[derive(Default)]
+pub(crate) struct UiPrefs {
+    pub(crate) dark: Option<bool>,
+    pub(crate) font: Option<f32>,
+    pub(crate) ratio: Option<f32>,
+    pub(crate) markup_always: Option<bool>,
 }
 
 pub(crate) fn ui_save() {
@@ -122,9 +136,11 @@ pub(crate) fn ui_save() {
         let _ = std::fs::create_dir_all(dir);
     }
     let body = format!(
-        "dark={}\nfont={}\n",
+        "dark={}\nfont={}\nratio={:.2}\nmarkup={}\n",
         u8::from(DARK_MODE.load(Ordering::Relaxed)),
-        fs()
+        fs(),
+        line_ratio(),
+        u8::from(markup_always()),
     );
     let _ = std::fs::write(p, body);
 }

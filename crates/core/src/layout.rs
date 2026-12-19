@@ -1622,6 +1622,15 @@ impl LayoutCache {
         self.invalidate_all(blocks.len());
     }
 
+    /// 行距变化后重设排版参数：同样只改参数 + 清缓存，交给 `warm` 分批重建。
+    pub fn set_line_ratio(&mut self, ratio: f32, blocks: &[Block]) {
+        if (self.metrics.line_ratio - ratio).abs() < 0.01 {
+            return;
+        }
+        self.metrics.line_ratio = ratio;
+        self.invalidate_all(blocks.len());
+    }
+
     /// 把所有块标成「待精确排」：高度沿用旧值，缓存整体作废（不清内存，见 `stale`）。
     pub fn invalidate_all(&mut self, n: usize) {
         let n = n.min(self.cache.len());

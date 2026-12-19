@@ -68,7 +68,6 @@ use single::*;
 use tab::{Doc, TabDrag, TabGhost};
 use theme::*;
 use util::*;
-const LINE_RATIO: f32 = 1.75;
 const CONTENT_WIDTH: f32 = 760.0;
 const MARGIN: f32 = 48.0;
 /// 折行后续行的悬挂缩进（逻辑像素）
@@ -239,6 +238,8 @@ struct MarkDocs {
     recent: Vec<std::path::PathBuf>,
     /// 「最近打开」浮层是否显示（`Ctrl+Shift+R` 切换）
     show_recent: bool,
+    /// 标题栏右下角 `⚙` 的设置浮层是否显示
+    show_settings: bool,
     /// Ctrl+P 快速打开：项目全库索引 + 过滤串
     palette: palette::Palette,
     /// 标签栏：每格对应一个标签，**当前活动那一格是 `None`**（它的状态在下面的活动字段里）。
@@ -773,10 +774,53 @@ impl MarkDocs {
 
     /// 明暗主题切换：只翻一个全局开关，所有颜色下一次绘制就跟着变（排版完全不受影响）。
     fn toggle_theme(&mut self, _: &ToggleTheme, _: &mut Window, cx: &mut Context<Self>) {
+        self.flip_theme(cx);
+    }
+
+    /// 明暗互换（菜单项和标题栏 `◐` 按钮共用这一条路径）
+    fn flip_theme(&mut self, cx: &mut Context<Self>) {
         let dark = !DARK_MODE.load(Ordering::Relaxed);
         DARK_MODE.store(dark, Ordering::Relaxed);
         self.status = Some(if dark { "深色主题" } else { "浅色主题" }.to_string());
         // 记住选择：下次启动不用再切一次
+        ui_save();
+        cx.notify();
+    }
+
+    /// 标题栏 `⚙`：设置浮层开关
+    fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        self.show_settings = !self.show_settings;
+        cx.notify();
+    }
+
+    /// 改行距：所有标签重排一遍再落盘
+    fn set_ratio_pref(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        set_line_ratio(ratio);
+        self.reflow_font();
+        self.status = Some(format!("行距 {:.2}", line_ratio()));
+        ui_save();
+        cx.notify();
+    }
+
+    /// 语法标记：常显 ↔ 只显示光标所在段落
+    fn toggle_markup_always(&mut self, cx: &mut Context<Self>) {
+        let v = !markup_always();
+        set_markup_always(v);
+        // 标记占位影响断行宽度，得整体重排
+        let Editor { layout, doc, .. } = &mut self.editor;
+        layout.invalidate_all(doc.blocks.len());
+        for d in self.tabs.iter_mut().flatten() {
+            let Editor { layout, doc, .. } = &mut d.editor;
+            layout.invalidate_all(doc.blocks.len());
+        }
+        self.status = Some(
+            if v {
+                "语法标记：常显"
+            } else {
+                "语法标记：跟随光标"
+            }
+            .to_string(),
+        );
         ui_save();
         cx.notify();
     }
@@ -1569,11 +1613,14 @@ impl MarkDocs {
     /// 切回去会看到「行距还是旧的、光标却按新字号线走」。
     fn reflow_font(&mut self) {
         let size = fs();
+        let ratio = line_ratio();
         let Editor { layout, doc, .. } = &mut self.editor;
         layout.set_font_size(size, &doc.blocks);
+        layout.set_line_ratio(ratio, &doc.blocks);
         for d in self.tabs.iter_mut().flatten() {
             let Editor { layout, doc, .. } = &mut d.editor;
             layout.set_font_size(size, &doc.blocks);
+            layout.set_line_ratio(ratio, &doc.blocks);
         }
     }
 
@@ -1867,6 +1914,12 @@ impl MarkDocs {
         // 菜单展开时点正文任意处：只收起菜单，不挪光标
         if self.open_menu.is_some() {
             self.open_menu = None;
+            cx.notify();
+            return;
+        }
+        // 设置浮层打开时点正文：只收起浮层
+        if self.show_settings {
+            self.show_settings = false;
             cx.notify();
             return;
         }
@@ -2422,7 +2475,7 @@ fn build_editor(
     let scale = window.scale_factor();
     let metrics = Metrics {
         font_size: fs(),
-        line_ratio: LINE_RATIO,
+        line_ratio: line_ratio(),
         max_width: CONTENT_WIDTH,
         block_gap: 14.0,
         continuation_indent: CONT_INDENT,
@@ -2564,12 +2617,12 @@ fn main() {
     }
     // 闭包跑在 'static 上，不能借 `files`；这里只用到「有没有带文件」这一个 bool
     let _ = files;
-    // 主题与字号：命令行环境变量优先（截图取证用），否则读上次的选择
-    let (saved_dark, saved_font) = ui_load();
+    // 主题、字号、行距、语法标记：命令行环境变量优先（截图取证用），否则读上次的选择
+    let saved = ui_load();
     match std::env::var("MARKDOCS_DARK") {
         Ok(v) => DARK_MODE.store(v != "0", Ordering::Relaxed),
         Err(_) => {
-            if let Some(d) = saved_dark {
+            if let Some(d) = saved.dark {
                 DARK_MODE.store(d, Ordering::Relaxed);
             }
         }
@@ -2578,8 +2631,14 @@ fn main() {
         if let Ok(f) = v.trim().parse::<f32>() {
             set_fs(f.clamp(FONT_MIN, FONT_MAX));
         }
-    } else if let Some(f) = saved_font {
+    } else if let Some(f) = saved.font {
         set_fs(f);
+    }
+    if let Some(r) = saved.ratio {
+        set_line_ratio(r);
+    }
+    if let Some(m) = saved.markup_always {
+        set_markup_always(m);
     }
     application().run(|cx: &mut App| {
         load_cjk_font(cx);
@@ -2798,6 +2857,9 @@ fn main() {
                         && !recent_load().is_empty(),
                     tabs: vec![None],
                     active_tab: 0,
+                    show_settings: std::env::var("MARKDOCS_SETTINGS")
+                        .map(|v| v == "1")
+                        .unwrap_or(false),
                     disk_seen: path
                         .as_ref()
                         .and_then(|p| mtime_of(p).map(|m| (p.clone(), m))),
@@ -3213,19 +3275,26 @@ mod tests {
 
         DARK_MODE.store(true, Ordering::Relaxed);
         set_fs(21.0);
+        set_line_ratio(1.9);
+        set_markup_always(true);
         ui_save();
-        let (dark, font) = ui_load();
-        assert_eq!(dark, Some(true));
-        assert_eq!(font, Some(21.0));
+        let p = ui_load();
+        assert_eq!(p.dark, Some(true));
+        assert_eq!(p.font, Some(21.0));
+        assert_eq!(p.ratio, Some(1.9));
+        assert_eq!(p.markup_always, Some(true));
 
         // 越界值要夹回可调范围，别让手改过的文件把界面搞坏
-        std::fs::write(&f, "dark=0\nfont=999\n").unwrap();
-        let (dark, font) = ui_load();
-        assert_eq!(dark, Some(false));
-        assert_eq!(font, Some(FONT_MAX));
+        std::fs::write(&f, "dark=0\nfont=999\nratio=9\n").unwrap();
+        let p = ui_load();
+        assert_eq!(p.dark, Some(false));
+        assert_eq!(p.font, Some(FONT_MAX));
+        assert_eq!(p.ratio, Some(LINE_RATIO_MAX));
 
         DARK_MODE.store(false, Ordering::Relaxed);
         set_fs(FONT_SIZE);
+        set_line_ratio(LINE_RATIO_DEFAULT);
+        set_markup_always(false);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

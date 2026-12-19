@@ -30,6 +30,43 @@ pub(crate) fn set_fs(size: f32) {
     FONT_PX.store(size.to_bits(), Ordering::Relaxed);
 }
 
+// ---------------------------------------------------------------- 行距 / 语法标记
+
+/// 行距倍数的默认值（正文行高 = 字号 × 这个数）。可调范围见下：
+/// 再紧中文上下贴字，再松一屏放不下几行。
+pub(crate) const LINE_RATIO_DEFAULT: f32 = 1.75;
+pub(crate) const LINE_RATIO_MIN: f32 = 1.3;
+pub(crate) const LINE_RATIO_MAX: f32 = 2.4;
+
+static LINE_RATIO_PX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub(crate) fn line_ratio() -> f32 {
+    let bits = LINE_RATIO_PX.load(Ordering::Relaxed);
+    if bits == 0 {
+        LINE_RATIO_DEFAULT
+    } else {
+        f32::from_bits(bits)
+    }
+}
+
+pub(crate) fn set_line_ratio(r: f32) {
+    LINE_RATIO_PX.store(
+        r.clamp(LINE_RATIO_MIN, LINE_RATIO_MAX).to_bits(),
+        Ordering::Relaxed,
+    );
+}
+
+/// 是否所有段落都显示 Markdown 标记（默认只显示光标所在那段）。
+static MARKUP_ALWAYS: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn markup_always() -> bool {
+    MARKUP_ALWAYS.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_markup_always(v: bool) {
+    MARKUP_ALWAYS.store(v, Ordering::Relaxed);
+}
+
 /// 整套配色。视图层每一处 `rgb(…)` 都从这里取，换主题只改这一张表。
 ///
 /// 用 `u32` 而不是 `Rgba`：`Rgba` 不是 `const fn` 友好的，`u32` 还能直接喂给 `rgb()`。
