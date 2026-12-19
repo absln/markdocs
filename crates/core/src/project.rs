@@ -239,11 +239,13 @@ mod tests {
 
     #[test]
     fn leaves_urls_alone() {
-        assert!(resolve_image(
-            Path::new("D:/x"),
-            Some(Path::new("D:/x")),
-            "https://a/b.png"
-        )
-        .is_none());
+        assert!(
+            resolve_image(
+                Path::new("D:/x"),
+                Some(Path::new("D:/x")),
+                "https://a/b.png"
+            )
+            .is_none()
+        );
     }
 }

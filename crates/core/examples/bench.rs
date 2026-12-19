@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use markdocs_core::editor::Editor;
-use markdocs_core::layout::{layout_block, Metrics};
+use markdocs_core::layout::{Metrics, layout_block};
 use markdocs_core::model::BlockKind;
 
 fn build_source(target_chars: usize) -> String {

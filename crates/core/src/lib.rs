@@ -29,6 +29,6 @@ pub mod offsets;
 pub mod project;
 
 pub use editor::{Caret, Editor};
-pub use highlight::{code_tokens, CodeToken};
+pub use highlight::{CodeToken, code_tokens};
 pub use layout::{LayoutCache, Line, Metrics, ParaLayout};
 pub use model::{Block, BlockKind, Document, Lang, Run, Style};

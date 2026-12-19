@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use crate::theme::FONT_SIZE;
-use gpui::{font, px, rgb, App, SharedString, TextRun, Window};
+use gpui::{App, SharedString, TextRun, Window, font, px, rgb};
 
 pub(crate) fn load_cjk_font(cx: &mut App) -> bool {
     // 依次尝试常见中文字体，第一个能加载的即用

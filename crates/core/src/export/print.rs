@@ -5,17 +5,13 @@
 
 use std::collections::HashMap;
 
-use super::book::{bundle_images, WikiTable};
-use super::{body_html_ctx, escape, Book, Chapter, RenderCtx, CSS};
+use super::book::{WikiTable, bundle_images};
+use super::{Book, CSS, Chapter, RenderCtx, body_html_ctx, escape};
 use crate::model::BlockKind;
 
 fn lang_of(book: &Book) -> &str {
     let l = book.language.trim();
-    if l.is_empty() {
-        "zh-CN"
-    } else {
-        l
-    }
+    if l.is_empty() { "zh-CN" } else { l }
 }
 
 const PRINT_EXTRA: &str = r#"
@@ -26,7 +22,12 @@ const PRINT_EXTRA: &str = r#"
 a.wiki { border-bottom: 1px dotted #1a73e8; text-decoration: none; }
 .missing-image { color: #9aa0a6; }
 @media print {
-  body { background: #fff; color: #000; }
+  body {
+    background: #fff; color: #000;
+    /* 不让浏览器「省墨」把灰底代码块、表头底色刷掉——打印稿要和屏幕上一致 */
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
   main { max-width: none; padding: 0; }
   .chapter + .chapter { page-break-before: always; break-before: page; }
   .book-title { margin-top: 0; }
@@ -46,6 +47,12 @@ a.wiki { border-bottom: 1px dotted #1a73e8; text-decoration: none; }
   code { white-space: pre-wrap; }
   table { max-width: 100%; }
   img { max-width: 100%; }
+  /* 一张表翻页时重复表头，读者不用回头找列名 */
+  thead { display: table-header-group; }
+  /* 别把一个代码块 / 引用 / 表格从中间劈成两页 */
+  pre, blockquote, table, figure, img { break-inside: avoid; page-break-inside: avoid; }
+  /* 标题别孤零零留在页底 */
+  h1, h2, h3, h4 { break-after: avoid; page-break-after: avoid; }
 }
 "#;
 
@@ -153,7 +160,7 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::{build_bundle, Target};
+    use crate::export::{Target, build_bundle};
 
     fn sample_book() -> Book {
         let mut book = Book::new("仙坪谷").with_author("测试作者");

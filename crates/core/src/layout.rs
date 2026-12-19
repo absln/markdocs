@@ -295,11 +295,7 @@ fn pull_off_line_end(text: &str, line_from: usize, brk: usize) -> usize {
         return brk;
     }
     let moved = brk - last.len_utf8();
-    if moved > line_from {
-        moved
-    } else {
-        brk
-    }
+    if moved > line_from { moved } else { brk }
 }
 
 /// 一行里的一个片段：文本段或者一个行内对象。
@@ -1985,12 +1981,15 @@ mod tests {
                 let base = l.x_of(line.start, &block, &m);
                 let hit = l.byte_at_x(li, mid - base, &block, &m);
                 assert_eq!(
-                    hit, b,
+                    hit,
+                    b,
                     "行 {li} 第 {b} 字节处点中 {hit}（start={} end={} x_b={} x_next={} mid={} base={}）",
-                    line.start, line.end,
+                    line.start,
+                    line.end,
                     l.x_of(b, &block, &m),
                     l.x_of(next, &block, &m),
-                    mid, base
+                    mid,
+                    base
                 );
                 b = next;
             }

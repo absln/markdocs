@@ -2,7 +2,7 @@
 //!
 //! 只是「把状态摆成 UI」，不放业务逻辑；正文交给 `DocElement`（见 `draw.rs`）。
 
-use gpui::{div, px, IntoElement, Render, Window};
+use gpui::{IntoElement, Render, Window, div, px};
 
 use crate::draw::*;
 use crate::*;

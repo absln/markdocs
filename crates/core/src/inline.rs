@@ -515,6 +515,8 @@ pub fn block_prefix(kind: BlockKind) -> String {
         // 定义行的原文本身就是整行
         BlockKind::LinkDef => String::new(),
         BlockKind::FootnoteDef => String::new(),
+        // 原文块：整行就是原文，不加任何前缀
+        BlockKind::Raw => String::new(),
     }
 }
 
@@ -655,10 +657,15 @@ pub fn serialize_block(block: &Block) -> String {
 }
 
 /// 列表项与引用行：相邻时按「紧凑写法」拼接，中间不补空行。
+/// 原文块（`Raw`）也一样——它本来就是逐行吞进来的，补空行等于往文件里插内容。
 fn is_list_like(b: &Block) -> bool {
     matches!(
         b.kind,
-        BlockKind::Bullet | BlockKind::Task(_) | BlockKind::Ordered(_) | BlockKind::Quote
+        BlockKind::Bullet
+            | BlockKind::Task(_)
+            | BlockKind::Ordered(_)
+            | BlockKind::Quote
+            | BlockKind::Raw
     )
 }
 
@@ -680,6 +687,53 @@ fn looks_like_nested_list(line: &str) -> bool {
         }
     }
     digits > 0 && (t[digits..].starts_with(". ") || t[digits..].starts_with(") "))
+}
+
+/// 原文块的收尾方式
+#[derive(Clone, Copy)]
+enum RawClose {
+    /// `:::note` 这类容器围栏，到单独一行 `:::` 收尾
+    Fence,
+    /// HTML 注释块，到含 `-->` 的一行收尾
+    Comment,
+    /// MkDocs `!!! note` 提示块：吞掉紧随其后的空行 / 四空格缩进正文
+    Admonition,
+}
+
+/// 是不是容器围栏的开头（`:::note` / `:::`）
+fn is_container_fence(line: &str) -> bool {
+    line.trim_start().starts_with(":::")
+}
+
+/// 是不是容器围栏的收尾行（整行只有冒号，且至少三个）
+fn closes_container_fence(line: &str) -> bool {
+    let t = line.trim();
+    t.len() >= 3 && t.chars().all(|c| c == ':')
+}
+
+/// 造一个原文块：`text` 与 `source` 都是原始行，写回时逐字输出
+fn raw_block(line: &str) -> (BlockKind, Inline, String) {
+    let len = line.len();
+    (
+        BlockKind::Raw,
+        Inline {
+            text: line.to_string(),
+            runs: if len == 0 {
+                vec![]
+            } else {
+                vec![Run {
+                    len,
+                    style: Style::PLAIN,
+                }]
+            },
+            images: vec![],
+            links: Vec::new(),
+            footnotes: Vec::new(),
+            maths: Vec::new(),
+            table: None,
+        },
+        line.to_string(),
+    )
 }
 
 /// 连续的四空格行合成一个缩进代码块：返回（每行剥掉 4 空格后的正文, 原始行）
@@ -790,6 +844,8 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
     let mut in_fence: Option<Option<Lang>> = None;
     let mut fence_buf = String::new();
     let mut fence_raw = String::new();
+    // 原文块（`BlockKind::Raw`）的收尾方式：容器围栏 `:::` / HTML 注释 `-->`
+    let mut raw_until: Option<RawClose> = None;
     // 定义表要先扫一遍：正文里的 `[文字][a]` 得能查到目标才能变成链接
     let defs = collect_defs(src);
 
@@ -839,6 +895,61 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
             });
             fence_raw = line.to_string();
             fence_raw.push('\n');
+            continue;
+        }
+
+        // ── 认不出的块级语法：原样保留（`BlockKind::Raw`）───────────────────
+        // 只挑**确定是扩展语法**的三种写法，不动普通段落：
+        //   `:::note` 自定义容器（到单独一行 `:::` 收尾）
+        //   `<!-- ... -->` HTML 注释块（到 `-->` 收尾）
+        //   `!!! note` MkDocs 提示块的标题行（正文仍是 Markdown，继续正常解析）
+        // 这些行按「一行一块、text 就是原文」存，写回时逐行原样输出：
+        // 用户写的东西一个字节都不会被我们改写。
+        if let Some(close) = raw_until {
+            match close {
+                // 提示块：标题行之后的空行 / 四空格缩进正文都算它的
+                RawClose::Admonition => {
+                    if line.trim().is_empty() || line.starts_with("    ") || line.starts_with('\t')
+                    {
+                        out.push(raw_block(line));
+                        continue;
+                    }
+                    raw_until = None; // 缩进结束，本行回到正常语法
+                }
+                RawClose::Fence => {
+                    out.push(raw_block(line));
+                    if closes_container_fence(line) {
+                        raw_until = None;
+                    }
+                    continue;
+                }
+                RawClose::Comment => {
+                    out.push(raw_block(line));
+                    if line.contains("-->") {
+                        raw_until = None;
+                    }
+                    continue;
+                }
+            }
+        }
+        if is_container_fence(line) {
+            // 单行写法 `:::note 内容 :::` 自己就闭合了，别把后面整篇吞掉
+            if line.matches(":::").count() < 2 {
+                raw_until = Some(RawClose::Fence);
+            }
+            out.push(raw_block(line));
+            continue;
+        }
+        if line.trim_start().starts_with("<!--") {
+            if !line.contains("-->") {
+                raw_until = Some(RawClose::Comment);
+            }
+            out.push(raw_block(line));
+            continue;
+        }
+        if line.trim_start().starts_with("!!!") {
+            raw_until = Some(RawClose::Admonition);
+            out.push(raw_block(line));
             continue;
         }
 
@@ -1601,6 +1712,77 @@ mod tests {
     }
 
     #[test]
+    fn raw_blocks_never_lose_a_byte() {
+        // 三种「我们认不出的扩展语法」：容器围栏、HTML 注释块、MkDocs 提示块标题行。
+        // 要求：①识别成 Raw ②整篇 parse→serialize 逐字节相同（哪怕里面有 **粗体**、__下划线__、
+        // 行内 `码`、4 空格缩进这些平时会被规整的写法）。
+        let src = concat!(
+            "# 标题\n",
+            "\n",
+            ":::note 别动我\n",
+            "下面是 **粗体** 和 __下划线__ 和 `码`，还有 *  奇怪   空格\n",
+            "    - 缩进四格的伪代码\n",
+            ":::\n",
+            "\n",
+            "<!-- 这段注释\n",
+            "     多行、带 3 个空格缩进，也一个字不许改 -->\n",
+            "\n",
+            "!!! warning \"注意\"\n",
+            "    提示正文照常当 Markdown 解析\n",
+            "\n",
+            "正文\n",
+        );
+        let blocks = parse_document(src);
+        let raws: Vec<&str> = blocks
+            .iter()
+            .filter(|(k, _, _)| *k == BlockKind::Raw)
+            .map(|(_, _, raw)| raw.as_str())
+            .filter(|raw| !raw.is_empty()) // 提示块后面那一行空行也会被它吞进来，等价于空段落，忽略
+            .collect();
+        assert_eq!(
+            raws,
+            vec![
+                ":::note 别动我",
+                "下面是 **粗体** 和 __下划线__ 和 `码`，还有 *  奇怪   空格",
+                "    - 缩进四格的伪代码",
+                ":::",
+                "<!-- 这段注释",
+                "     多行、带 3 个空格缩进，也一个字不许改 -->",
+                "!!! warning \"注意\"",
+                "    提示正文照常当 Markdown 解析",
+            ],
+            "原文块没被完整收进来：{raws:?}"
+        );
+
+        let mut d = crate::model::Document::default();
+        for (kind, inline, raw) in parse_document(src) {
+            let id = d.alloc_id();
+            let mut b = Block::new(id, kind, inline.text);
+            b.runs = inline.runs;
+            b.source = Some(raw);
+            d.blocks.push(b);
+        }
+        assert_eq!(serialize_document(&d), src, "原文块没有逐字节写回");
+    }
+
+    #[test]
+    fn raw_block_survives_edit_regeneration() {
+        // 编辑过（source 被清掉）之后，Raw 仍然按原文输出，不会掉成段落去规整标记
+        let mut b = Block::new(1, BlockKind::Raw, ":::note 改过的标题");
+        b.touch();
+        assert_eq!(serialize_block(&b), ":::note 改过的标题");
+    }
+
+    #[test]
+    fn single_line_container_is_not_swallowing_the_rest() {
+        // `::: x :::` 自己闭合，后面的正文不能被吞进原文块
+        let v = parse_document("::: tip 一句话 :::\n\n正文\n");
+        assert_eq!(v[0].0, BlockKind::Raw);
+        assert_eq!(v[2].0, BlockKind::Paragraph);
+        assert_eq!(v[2].1.text, "正文");
+    }
+
+    #[test]
     fn blank_lines_roundtrip() {
         let src = "# 标题\n\n正文一\n\n正文二\n";
         let mut d = crate::model::Document::default();
@@ -1922,9 +2104,10 @@ mod table_tests {
     #[test]
     fn nested_list_item_is_not_treated_as_indented_code() {
         let v = parse_document("- a\n    - b\n");
-        assert!(v
-            .iter()
-            .all(|(k, _, _)| !matches!(k, BlockKind::CodeFence(_))));
+        assert!(
+            v.iter()
+                .all(|(k, _, _)| !matches!(k, BlockKind::CodeFence(_)))
+        );
     }
 
     #[test]

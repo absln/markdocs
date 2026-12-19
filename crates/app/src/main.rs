@@ -16,17 +16,16 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use gpui::prelude::*;
 use gpui::{
-    actions, font, point, px, rgb, rgba, size, App, BorderStyle, Bounds, Context, CursorStyle,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight,
-    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
-    PathPromptOptions, Pixels, Point, RenderImage, SharedString, StrikethroughStyle,
-    Style as GpuiStyle, TextAlign, UTF16Selection, UnderlineStyle, Window, WindowBounds,
-    WindowOptions,
+    App, BorderStyle, Bounds, Context, CursorStyle, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight, KeyBinding, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathPromptOptions, Pixels, Point,
+    RenderImage, SharedString, StrikethroughStyle, Style as GpuiStyle, TextAlign, UTF16Selection,
+    UnderlineStyle, Window, WindowBounds, WindowOptions, actions, font, point, px, rgb, rgba, size,
 };
 use gpui_platform::application;
 
@@ -53,6 +52,8 @@ mod render;
 mod single;
 mod status;
 mod tab;
+#[cfg(test)]
+mod tests_ui;
 mod theme;
 mod util;
 
@@ -2589,11 +2590,7 @@ fn main() {
             && std::env::var("MARKDOCS_NO_RESTORE").is_err()
         {
             let (f, a) = session_load();
-            if f.is_empty() {
-                None
-            } else {
-                Some((f, a))
-            }
+            if f.is_empty() { None } else { Some((f, a)) }
         } else {
             None
         };
@@ -2608,11 +2605,7 @@ fn main() {
                 .and_then(|p| markdocs_core::project::project_root_for(p))
                 .and_then(|root| {
                     let (f, a) = project_session_load(&root);
-                    if f.is_empty() {
-                        None
-                    } else {
-                        Some((f, a))
-                    }
+                    if f.is_empty() { None } else { Some((f, a)) }
                 })
         } else {
             None
@@ -2921,12 +2914,14 @@ fn main() {
                 // 只靠 render 消费会让「双击第二个文件」看起来像没反应。
                 {
                     let wake_view = view.clone();
-                    cx.spawn(async move |cx: &mut gpui::AsyncApp| loop {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(200))
-                            .await;
-                        if has_incoming() {
-                            wake_view.update(cx, |_v, cx| cx.notify());
+                    cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                        loop {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(200))
+                                .await;
+                            if has_incoming() {
+                                wake_view.update(cx, |_v, cx| cx.notify());
+                            }
                         }
                     })
                     .detach();
@@ -3037,15 +3032,13 @@ fn main() {
                 // （导出对话框没法自动确认，验证 PDF 管线只能走这条直写盘的路）
                 if let Ok(target) = std::env::var("MARKDOCS_EXPORT_PDF") {
                     view.update(cx, |v, cx| {
-                        v.status = Some(
-                            match v.export_pdf_to(std::path::Path::new(&target)) {
-                                Ok(bytes) => format!(
-                                    "已导出 PDF → {target}（{:.1} MB）",
-                                    bytes as f64 / (1024.0 * 1024.0)
-                                ),
-                                Err(e) => format!("导出失败：{e}"),
-                            },
-                        );
+                        v.status = Some(match v.export_pdf_to(std::path::Path::new(&target)) {
+                            Ok(bytes) => format!(
+                                "已导出 PDF → {target}（{:.1} MB）",
+                                bytes as f64 / (1024.0 * 1024.0)
+                            ),
+                            Err(e) => format!("导出失败：{e}"),
+                        });
                         cx.notify();
                     });
                 }

@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use markdocs_core::export::{build_bundle, Target};
+use markdocs_core::export::{Target, build_bundle};
 
 /// 1x1 透明 PNG，做内嵌图片测试足够
 const TINY_PNG: &[u8] = &[

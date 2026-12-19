@@ -14,8 +14,8 @@ use std::io::{Cursor, Write};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use super::book::{bundle_images, ext_for, safe_stem, wiki_spans, BundledImages};
-use super::{alt_of, escape, segments_of, Book, Chapter, ExportBundle, SegmentKind};
+use super::book::{BundledImages, bundle_images, ext_for, safe_stem, wiki_spans};
+use super::{Book, Chapter, ExportBundle, SegmentKind, alt_of, escape, segments_of};
 use crate::model::{Block, BlockKind, Style, Table};
 
 const REL_BASE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -528,6 +528,13 @@ impl<'a> Builder<'a> {
             BlockKind::LinkDef => {
                 self.prev_was_ordered = false;
             }
+            // 原文块（我们认不出的扩展语法）：按等宽纯文本落进 Word，
+            // 标记原样保留，不让用户在成稿里丢掉写过的内容
+            BlockKind::Raw => {
+                let runs = self.run_xml(&b.text, Style::PLAIN, None, true);
+                self.blocks_xml.push_str(&format!("<w:p>{runs}</w:p>\n"));
+                self.prev_was_ordered = false;
+            }
         }
     }
 
@@ -676,7 +683,7 @@ fn pack_docx(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::{build_bundle, Target};
+    use crate::export::{Target, build_bundle};
     use std::io::Read;
 
     fn unzip(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {

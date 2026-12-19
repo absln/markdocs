@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
-use gpui::{div, rgb, Context, Render, Window};
+use gpui::{Context, Render, Window, div, rgb};
 
 use markdocs_core::editor::Editor;
 

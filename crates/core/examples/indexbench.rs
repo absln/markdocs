@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use markdocs_core::index::{parse_entry, WorkspaceIndex};
+use markdocs_core::index::{WorkspaceIndex, parse_entry};
 
 fn main() {
     let n: usize = std::env::args()

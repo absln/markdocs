@@ -19,7 +19,7 @@ pub use book::{Book, BookImage, Chapter, ExportBundle, Target};
 use std::collections::HashMap;
 
 use crate::model::{Align, Block, BlockKind, Document, Style, Table};
-use book::{wiki_spans, WikiLookup, WikiTable};
+use book::{WikiLookup, WikiTable, wiki_spans};
 
 /// 一段「样式与链接都不变」的行内内容：要么是文字区间，要么是一个对象占位。
 ///
@@ -248,6 +248,9 @@ fn block_html(b: &Block, kind: &BlockKind, ctx: &RenderCtx) -> String {
         BlockKind::Math => format!("<div class=\"math\">\\[{} \\]</div>\n", escape(&b.text)),
         // 定义行本身不该出现在成品里：它只是别处的引用目标
         BlockKind::LinkDef => String::new(),
+        // 原文块（我们认不出的扩展语法）：原样转义后放进 `<pre class="raw">`，
+        // 既不会丢内容，也不会被当成段落把标记吃掉
+        BlockKind::Raw => format!("<pre class=\"raw\">{}</pre>\n", escape(&b.text)),
         // 列表三种已经在上面合并处理
         BlockKind::Bullet | BlockKind::Task(_) | BlockKind::Ordered(_) => String::new(),
     }

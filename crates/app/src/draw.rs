@@ -8,8 +8,8 @@
 use std::ops::Range;
 
 use gpui::{
-    fill, point, px, quad, relative, size, Bounds, Element, ElementId, FontWeight, GlobalElementId,
-    LayoutId, PaintQuad, Pixels, Point, ShapedLine, TextRun, Window,
+    Bounds, Element, ElementId, FontWeight, GlobalElementId, LayoutId, PaintQuad, Pixels, Point,
+    ShapedLine, TextRun, Window, fill, point, px, quad, relative, size,
 };
 
 use markdocs_core::layout::{Metrics, Piece};

@@ -807,10 +807,11 @@ mod tests {
             .find(|i| i.glyph.as_ref().map(|g| g.text == "∑") == Some(true));
         let op = op.expect("应当有求和号");
         // 上下限都在求和号的正上下方：y 一负一正，x 居中
-        assert!(b
-            .items
-            .iter()
-            .any(|i| i.y < op.y && (i.x - op.x).abs() < 40.0));
+        assert!(
+            b.items
+                .iter()
+                .any(|i| i.y < op.y && (i.x - op.x).abs() < 40.0)
+        );
         assert!(b.items.iter().any(|i| i.y > op.y));
     }
 

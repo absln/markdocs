@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use markdocs_core::index::{parse_entry, FileEntry, Hit, RenamePlan, WorkspaceIndex};
+use markdocs_core::index::{FileEntry, Hit, RenamePlan, WorkspaceIndex, parse_entry};
 
 /// 面板一屏显示几行
 pub const PALETTE_ROWS: usize = 9;

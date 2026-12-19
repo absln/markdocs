@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use super::book::{bundle_images, wiki_spans, BundledImages, WikiLookup, WikiTable};
+use super::book::{BundledImages, WikiLookup, WikiTable, bundle_images, wiki_spans};
 use super::{Book, Chapter};
 use crate::model::BlockKind;
 
@@ -176,9 +176,11 @@ mod tests {
         let issues = check_book(&book);
         let kinds: Vec<_> = issues.iter().map(|i| i.kind).collect();
         assert!(kinds.contains(&IssueKind::EmptyChapter), "{issues:?}");
-        assert!(issues
-            .iter()
-            .any(|i| i.kind == IssueKind::EmptyChapter && i.message().contains("第 1 章")));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.kind == IssueKind::EmptyChapter && i.message().contains("第 1 章"))
+        );
     }
 
     #[test]
@@ -191,16 +193,22 @@ mod tests {
         );
         book.push_chapter("第二章", "02-旧桥.md", "# 第二章\n\n正文");
         let issues = check_book(&book);
-        assert!(issues
-            .iter()
-            .any(|i| i.kind == IssueKind::MissingImage && i.target == "./images/缺.png"));
-        assert!(issues
-            .iter()
-            .any(|i| i.kind == IssueKind::BrokenWiki && i.target == "不存在"));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.kind == IssueKind::MissingImage && i.target == "./images/缺.png")
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.kind == IssueKind::BrokenWiki && i.target == "不存在")
+        );
         // 能解析到的 wiki 不报
-        assert!(!issues
-            .iter()
-            .any(|i| i.kind == IssueKind::BrokenWiki && i.target == "第二章"));
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.kind == IssueKind::BrokenWiki && i.target == "第二章")
+        );
     }
 
     #[test]
@@ -209,9 +217,11 @@ mod tests {
         book.push_chapter("序", "a.md", "[[序]]\n");
         book.push_chapter("序", "b.md", "正文");
         let issues = check_book(&book);
-        assert!(issues
-            .iter()
-            .any(|i| i.kind == IssueKind::AmbiguousWiki && i.target == "序"));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.kind == IssueKind::AmbiguousWiki && i.target == "序")
+        );
     }
 
     #[test]

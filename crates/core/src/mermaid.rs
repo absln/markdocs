@@ -489,13 +489,7 @@ pub fn layout_graph(g: &Graph, metrics: &Metrics, size: f32) -> DBox {
     }
 
     // 主轴/副轴 → 画布坐标
-    let coord = |a: f32, b: f32| -> (f32, f32) {
-        if vertical {
-            (b, a)
-        } else {
-            (a, b)
-        }
-    };
+    let coord = |a: f32, b: f32| -> (f32, f32) { if vertical { (b, a) } else { (a, b) } };
     let (w, h) = if vertical {
         (total_b, total_a)
     } else {

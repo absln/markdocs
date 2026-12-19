@@ -5,7 +5,7 @@
 use std::env;
 
 use markdocs_core::inline;
-use markdocs_core::layout::{layout_block, Metrics, Piece};
+use markdocs_core::layout::{Metrics, Piece, layout_block};
 use markdocs_core::model::Block;
 
 fn main() {

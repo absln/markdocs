@@ -7,7 +7,7 @@
 //! cargo run -q -p markdocs-core --example pangu
 //! ```
 
-use markdocs_core::layout::{layout_block, Metrics, Piece};
+use markdocs_core::layout::{Metrics, Piece, layout_block};
 use markdocs_core::model::{Block, BlockKind};
 
 fn main() {

@@ -8,3 +8,10 @@ description = "MarkDocs 的文档模型、编辑内核与段落级排版缓存�
 [dependencies]
 pdf-extract = "0.12.1"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "perf"
+harness = false

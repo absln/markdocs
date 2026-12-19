@@ -6,17 +6,13 @@
 
 use std::collections::HashMap;
 
-use super::book::{bundle_images, WikiTable};
 use super::CSS;
-use super::{body_html_ctx, escape, Book, Chapter, ExportBundle, RenderCtx};
+use super::book::{WikiTable, bundle_images};
+use super::{Book, Chapter, ExportBundle, RenderCtx, body_html_ctx, escape};
 
 fn lang_of(book: &Book) -> &str {
     let l = book.language.trim();
-    if l.is_empty() {
-        "zh-CN"
-    } else {
-        l
-    }
+    if l.is_empty() { "zh-CN" } else { l }
 }
 
 const SITE_EXTRA: &str = r#"
@@ -176,7 +172,7 @@ fn chapter_page(book: &Book, titles: &[String], idx: usize, body: &str) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::{build_bundle, Target};
+    use crate::export::{Target, build_bundle};
 
     fn sample_book() -> Book {
         let mut book = Book::new("仙坪谷")
@@ -242,10 +238,12 @@ mod tests {
     fn empty_book_still_generates_index() {
         let book = Book::new("空");
         let bundle = build_bundle(Target::Site, &book);
-        assert!(bundle
-            .get_text("index.html")
-            .unwrap()
-            .contains("<h1>空</h1>"));
+        assert!(
+            bundle
+                .get_text("index.html")
+                .unwrap()
+                .contains("<h1>空</h1>")
+        );
         assert!(bundle.warnings.iter().any(|w| w.contains("空书")));
     }
 }

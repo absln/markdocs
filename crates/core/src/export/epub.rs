@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use super::book::{bundle_images, safe_stem, WikiTable};
-use super::{body_html_ctx, escape, Book, Chapter, ExportBundle, RenderCtx, CSS};
+use super::book::{WikiTable, bundle_images, safe_stem};
+use super::{Book, CSS, Chapter, ExportBundle, RenderCtx, body_html_ctx, escape};
 use crate::model::Document;
 
 pub(crate) fn build(book: &Book) -> ExportBundle {
@@ -185,11 +185,7 @@ pub(crate) fn build(book: &Book) -> ExportBundle {
 
 fn lang_of(book: &Book) -> &str {
     let l = book.language.trim();
-    if l.is_empty() {
-        "zh-CN"
-    } else {
-        l
-    }
+    if l.is_empty() { "zh-CN" } else { l }
 }
 
 fn xhtml_page(title: &str, body: &str, css_href: &str, lang: &str) -> String {

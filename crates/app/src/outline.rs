@@ -10,11 +10,7 @@ pub(crate) fn outline_row_index(rel_y: f32, count: usize) -> Option<usize> {
         return None;
     }
     let row = (rel / OUTLINE_ROW_H) as usize;
-    if row < count {
-        Some(row)
-    } else {
-        None
-    }
+    if row < count { Some(row) } else { None }
 }
 
 /// 大纲标题是否命中过滤词（空串全命中，大小写不敏感）

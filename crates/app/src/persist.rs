@@ -3,7 +3,7 @@
 //! 没有 serde：手写 JSON 在路径含反斜杠/引号/中文时会转义出错，一处错就废掉整张表；
 //! 「一行一条」解析失败最多丢一行。
 
-use crate::theme::{fs, DARK_MODE, FONT_MAX, FONT_MIN};
+use crate::theme::{DARK_MODE, FONT_MAX, FONT_MIN, fs};
 use std::sync::atomic::Ordering;
 
 /// 最近打开的条数上限

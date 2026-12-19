@@ -132,11 +132,7 @@ fn rel_of(root: &Path, p: &Path, is_dir: bool) -> String {
         .unwrap_or(p)
         .to_string_lossy()
         .replace('\\', "/");
-    if is_dir {
-        format!("{rel}/")
-    } else {
-        rel
-    }
+    if is_dir { format!("{rel}/") } else { rel }
 }
 
 /// 项目显示名：`project.md` 的 `title`，否则目录名
