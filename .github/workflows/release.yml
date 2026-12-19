@@ -1,0 +1,77 @@
+name: release
+
+# 推一个 v* 标签就出包 + 发 Release；自更新读的就是这里发的东西，所以名字不能改：
+#   MarkDocs-<版本>-win64.zip
+#   MarkDocs-<版本>-win64.zip.sha256
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml 里钉了 1.100.1，rustup 会自动装这一版
+      - name: 确认工具链
+        run: rustc -Vv
+
+      - name: 缓存 cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: win-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: win-cargo-
+
+      - name: 单元测试
+        run: cargo test --workspace
+
+      - name: 打包（同时出 sha256）
+        run: ./package.ps1
+
+      # 标签和 Cargo.toml 版本必须一致，否则自更新会对着一个不存在的包反复报错
+      # 手动触发（workflow_dispatch）时没有标签，就用 Cargo.toml 的版本现造一个
+      - name: 校验标签与版本一致
+        shell: pwsh
+        run: |
+          $ver = (Get-Content Cargo.toml -Raw | Select-String -Pattern '(?s)\[workspace\.package\].*?version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $ref = '${{ github.ref_name }}'
+          if ($ref -like 'v*') {
+            if ("v$ver" -ne $ref) { throw "标签 $ref 与 Cargo.toml 版本 $ver 不一致" }
+            Write-Host "标签 $ref 与版本一致"
+          } else {
+            Write-Host "非标签触发（$ref），按 Cargo.toml 版本发 v$ver"
+          }
+
+      - name: 发布
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = (Get-Content Cargo.toml -Raw | Select-String -Pattern '(?s)\[workspace\.package\].*?version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $tag = "v$ver"
+          $files = @("dist/MarkDocs-$ver-win64.zip", "dist/MarkDocs-$ver-win64.zip.sha256")
+          # 已经手动建过同名 Release 时改成补传资产，别整个 workflow 挂掉
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $files --clobber
+          } else {
+            gh release create $tag $files --title "MarkDocs $ver" --generate-notes
+          }
+
+      - name: 留档
+        uses: actions/upload-artifact@v4
+        with:
+          name: MarkDocs-win64
+          path: |
+            dist/*.zip
+            dist/*.sha256

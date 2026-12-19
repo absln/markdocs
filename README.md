@@ -138,6 +138,9 @@ cargo run -p markdocs-app                        # 不带文件：直接进空�
 .\package.ps1
 .\package.ps1 -Register                           # 打完顺手把 .md 关联指向新包
 
+# 发版：改 Cargo.toml 版本 + CHANGELOG → 提交 → 打标签推上去，CI 自动出包发 Release
+#   流程与自更新约定见 docs\RELEASE.md
+
 # 装成「双击 .md 就能用」
 .\target\release\markdocs-app.exe --register     # 把 .md 关联到本程序（写 HKCU，不需要管理员）
 .\target\release\markdocs-app.exe --unregister   # 还原成关联前的样子（会先把原关联备份下来）

@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 确认工具链
+        run: rustc -Vv
+
+      - name: 缓存 cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: win-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: win-cargo-
+
+      - name: 测试
+        run: cargo test --workspace
+
+      - name: 构建（release 能过才算能打包）
+        run: cargo build --release -p markdocs-app

@@ -89,6 +89,13 @@
 - 地址可换镜像：`MARKDOCS_UPDATE_URL` / `MARKDOCS_UPDATE_PKG` / `MARKDOCS_UPDATE_SHA` 三个环境变量覆盖清单、安装包、校验文件地址（`{ver}` 占位）。
 - sha256 是自己实现的标准 SHA-256（NIST 向量兜底），不引依赖、不给安装包加体积。
 
+### 发版自动化（GitHub Actions）
+
+- **推标签就出包**：`.github/workflows/release.yml` 在 `v*` 标签上跑测试 → 打包 → 校验「标签 == `Cargo.toml` 版本」→ 建 Release 并上传 `MarkDocs-<版本>-win64.zip` 与 `.sha256`。标签和版本对不上直接失败，免得客户端对着一个不存在的包打转。
+- **`package.ps1` 补上了**（之前只在文档里提过）：版本号直接读 `[workspace.package]`，zip 根目录 `MarkDocs.exe` + `README.md`，顺手出 `sha256sum` 格式的 `.sha256`；`-SkipBuild` 只打包不编译，`-Register` 打完把 `.md` 关联指向新 exe。本地打包和 CI 用的是同一份脚本，不存在「本地出包和线上不一致」。
+- **`ci.yml`**：master 推送与 PR 上跑 `cargo test --workspace` + release 构建，release 编不过就不会走到发版。
+- 自更新读取的地址从 `absln/MarkDoc` 改成实际仓库 `absln/markdocs`，文件名与 Release 资产一一对应；发版流程写进 `docs/RELEASE.md`。
+
 ## 0.1.2 — 2026-12-19
 
 「借 Velotype 的长处补自己的短板」：守住不丢字节的底线、把打印稿做干净、给性能和交互测试补上护栏。功能边界没变，所以是补丁版本。

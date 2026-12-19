@@ -14,13 +14,13 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// 版本清单：本仓 `Cargo.toml` 的 raw 地址
-pub const DEFAULT_MANIFEST: &str = "https://raw.githubusercontent.com/absln/MarkDoc/master/Cargo.toml";
-/// 发布包模板
-pub const RELEASE_URL: &str = "https://github.com/absln/MarkDoc/releases/download/v{ver}/MarkDocs-{ver}-win64.zip";
-/// 校验文件（同目录，内容 `sha256<TAB>文件名` 或 `sha256  文件名`）
+/// 版本清单：本仓 `Cargo.toml` 的 raw 地址（和 package.ps1 / release.yml 用的是同一个版本真源）
+pub const DEFAULT_MANIFEST: &str = "https://raw.githubusercontent.com/absln/markdocs/master/Cargo.toml";
+/// 发布包模板（由 .github/workflows/release.yml 产出，文件名不能改）
+pub const RELEASE_URL: &str = "https://github.com/absln/markdocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip";
+/// 校验文件（同目录，内容 `sha256  文件名`，由 package.ps1 生成）
 pub const SHA_URL: &str =
-    "https://github.com/absln/MarkDoc/releases/download/v{ver}/MarkDocs-{ver}-win64.zip.sha256";
+    "https://github.com/absln/markdocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip.sha256";
 
 /// 清单请求超时（计划里写死 5s）
 const MANIFEST_TIMEOUT_MS: i32 = 5000;

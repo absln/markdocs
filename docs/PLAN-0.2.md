@@ -55,12 +55,15 @@
 > T12 ✅ 2026-12-19 完成 —— 远程图：新建 `net.rs`（直接 ffy 调系统 WinHTTP，`WinHttpOpen/Connect/OpenRequest/SendRequest/ReadData` + 重定向策略与超时，零新增依赖），`image.rs` 加失败表（同 URL 2 次、30s 冷却、256 条上限）、`start_remote` 后台线程抓图、`take_remote_done` 结果队列；`main.rs` 用 200ms 轮询把结果搬进解码缓存（没人碰键鼠时 GPUI 不重绘，冷却到期主动 `notify` 一帧重试）。失败占位：上下细边 + 「图片没取到 · 点击重试」，点击 = 清表 + 清缓存 + 重抓；远程图解码前按 16:9 预留、解码后按真实比例居中塞入不拉伸。PicGo：新建 `picgo.rs`（只收 http + 回环，`localhost`→`127.0.0.1`，先探活再 `POST /upload`，单张失败即停且文档不动），编辑菜单「上传图片到图床（PicGo）」；核心层新增 `replace_image_url`（`replace_all` 故意跳过图片块，换链接必须单开入口）。真机验：远程图正常显示、坏地址出占位框、服务恢复后 30s 自动回图、假 PicGo 上传后链接换成远程地址并落盘。app 测试 53 / core 240 全绿。
 >
 > T13 ✅ 2026-12-19 完成 —— 新建 `app/src/update.rs`：清单读本仓 `Cargo.toml`（raw，5s 超时，只认 `[workspace.package]` 的 version），三段式版本比较（带 `-pre` 视为更旧）；拉 `.sha256` → 下 zip → 自实现 SHA-256 校验（NIST 向量兜底，零新增依赖），不过就丢包；`install()` 生成 PowerShell helper（等旧 pid 退出 → 解压 → 覆盖 exe → 重启），安装前把会话落盘；`any_dirty()` 为真直接拒绝。检查/下载在后台线程，进度经 `MSG` 通道进状态栏；自动通道 `MARKDOCS_UPDATE_CHECK=1` 或 `ui.txt update=1`，启动 5s 后静查。菜单新增「检查更新 / 安装更新」（33 个动作）。真机验：假发布服务器（清单 9.9.9 + 真 zip 的 sha）走通「检查 → 下载 → 校验 → 已就绪」，zip 落在 `%APPDATA%\MarkDocs\update`；helper 用临时 exe 实测完成解压覆盖并重启。app 测试 57 / core 242 全绿。
+>
+> T13b ✅ 2026-12-19 完成 —— `package.ps1` 补齐（版本读 `[workspace.package]`，zip 根 `MarkDocs.exe`+`README.md`，出 `sha256sum` 格式校验文件，`-SkipBuild`/`-Register`），本地实测出 `dist\MarkDocs-0.2.0-win64.zip`（5,935,310 字节）；`release.yml` 在 `v*` 标签上测试→打包→对齐标签与版本→`gh release create/upload`；`ci.yml` 对 master/PR 跑测试与 release 构建；`update.rs` 地址改到 `absln/markdocs`。演练：用新包 + 真 `.sha256` 起假发布服务器（清单 9.9.9），客户端「清单 → 版本比较 → 校验文件 90 字节 → 包 5,935,310 字节」全通，状态栏「发现新版本 9.9.9」。发版流程见 `docs/RELEASE.md`。
 
 ### 0.3.0（1.5 周）——工程化
 
 | ID | 任务 | 落点 | 验收 | 估时 | 线 |
 | --- | --- | --- | --- | --- | --- |
 | T13 | 自更新 | 新 `app/src/update/`（`mod/check/download/install`） | 版本清单读本仓 `Cargo.toml`（raw，5s 超时）；下载 zip → 校验 sha256 → helper 进程替换 exe → 按 `session.txt` 恢复标签；有脏标签拒绝安装；手动/自动双通道共用状态机 | 3d | A |
+| T13b | 自动发布 | `package.ps1`、`.github/workflows/{release,ci}.yml`、`docs/RELEASE.md` | 本地与 CI 共用一份打包脚本；推 `v*` 标签自动测试→打包→校验版本一致→发 Release（zip + `.sha256`）；master/PR 跑测试与 release 构建 | 1d | A |
 | T14 | 整篇源码模式 | `app/src/render.rs`、`core/src/model.rs`（序列化已有） | `Ctrl+/` 在「渲染」与「整篇源码」间切；切换后光标位置按块+字节映射；源码里编辑按块回写；只读语法高亮可选 | 2d | B |
 | T15 | tree-sitter 试点（可选） | `core/src/highlight.rs` | 先接 Rust/JS/Python 三门与现有词法对拍，质量与体积都赢再扩 | 2d | B |
 | T16 | Linux 构建（可选） | `package.ps1` 之外的 `package.sh` | `cargo build --release` 在 WSL/云主机出可执行；中文渲染与文件关联降级说明 | 3d | D |
