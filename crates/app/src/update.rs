@@ -17,22 +17,22 @@ use std::time::Duration;
 /// 清单源①：GitHub REST API 的「最新 release」。这是国内网络下唯一稳定可达的 GitHub 域名
 /// （`github.com` / `raw.githubusercontent.com` / `objects.githubusercontent.com` 经常整段超时），
 /// 所以放在首位。缺点是有 60 次/小时的匿名配额，正常一天查几次完全够。
-pub const API_MANIFEST: &str = "https://api.github.com/repos/absln/MarkDocs/releases/latest";
+pub const API_MANIFEST: &str = "https://api.github.com/repos/absln/markdocs/releases/latest";
 /// 清单源②：release 里挂的静态 `latest.json`（普通重定向到资产，不耗 API 配额）
 pub const DEFAULT_MANIFEST: &str =
-    "https://github.com/absln/MarkDocs/releases/latest/download/latest.json";
+    "https://github.com/absln/markdocs/releases/latest/download/latest.json";
 /// 清单源③：jsDelivr 的仓库 CDN（国内一般可达，读的是默认分支上的 `latest.json`）
-pub const JSDELIVR_MANIFEST: &str = "https://cdn.jsdelivr.net/gh/absln/MarkDocs@master/latest.json";
+pub const JSDELIVR_MANIFEST: &str = "https://cdn.jsdelivr.net/gh/absln/markdocs@master/latest.json";
 /// 清单源④：仓库根 `Cargo.toml`（版本真源，只给版本号，包地址回落到模板）
 pub const CARGO_MANIFEST: &str =
-    "https://raw.githubusercontent.com/absln/MarkDocs/master/Cargo.toml";
+    "https://raw.githubusercontent.com/absln/markdocs/master/Cargo.toml";
 
 /// 发布包模板（由 .github/workflows/release.yml 产出，文件名不能改）
 pub const RELEASE_URL: &str =
-    "https://github.com/absln/MarkDocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip";
+    "https://github.com/absln/markdocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip";
 /// 校验文件（同目录，内容 `sha256  文件名`，由 package.ps1 生成）
 pub const SHA_URL: &str =
-    "https://github.com/absln/MarkDocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip.sha256";
+    "https://github.com/absln/markdocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip.sha256";
 
 /// 清单请求超时：一个源 5s 没回话就换下一个，四个源最坏 20s，界面只在状态栏转圈
 const MANIFEST_TIMEOUT_MS: i32 = 5000;
@@ -596,8 +596,8 @@ mod tests {
         let text = r#"{
   "tag_name": "v0.2.2",
   "assets": [
-    {"name": "MarkDocs-0.2.2-win64.zip", "browser_download_url": "https://github.com/absln/MarkDocs/releases/download/v0.2.2/MarkDocs-0.2.2-win64.zip"},
-    {"name": "MarkDocs-0.2.2-win64.zip.sha256", "browser_download_url": "https://github.com/absln/MarkDocs/releases/download/v0.2.2/MarkDocs-0.2.2-win64.zip.sha256"}
+    {"name": "MarkDocs-0.2.2-win64.zip", "browser_download_url": "https://github.com/absln/markdocs/releases/download/v0.2.2/MarkDocs-0.2.2-win64.zip"},
+    {"name": "MarkDocs-0.2.2-win64.zip.sha256", "browser_download_url": "https://github.com/absln/markdocs/releases/download/v0.2.2/MarkDocs-0.2.2-win64.zip.sha256"}
   ]
 }"#;
         let m = parse_manifest(text).unwrap();

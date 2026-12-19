@@ -82,9 +82,9 @@ Write-Host "sha256：$hash"
 # 自更新按 api → releases/latest → jsDelivr → raw 的顺序找它）
 $json = [ordered]@{
     version    = $version
-    url        = "https://github.com/absln/MarkDocs/releases/download/v$version/$zipName"
+    url        = "https://github.com/absln/markdocs/releases/download/v$version/$zipName"
     sha256     = $hash
-    sha256_url = "https://github.com/absln/MarkDocs/releases/download/v$version/$zipName.sha256"
+    sha256_url = "https://github.com/absln/markdocs/releases/download/v$version/$zipName.sha256"
     size       = $size
 }
 ($json | ConvertTo-Json -Compress) | Set-Content (Join-Path $dist 'latest.json') -NoNewline -Encoding utf8
