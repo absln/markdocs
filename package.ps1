@@ -78,18 +78,31 @@ $size = (Get-Item $zip).Length
 Write-Host ("包：dist\{0}  {1:N0} 字节" -f $zipName, $size)
 Write-Host "sha256：$hash"
 
-# latest.json：给 jsDelivr / 自建镜像用的静态清单（release 里也会挂一份，
-# 自更新按 api → releases/latest → jsDelivr → raw 的顺序找它）
+# 静态清单出两份，一份一个托管站：客户端先问 Gitee（国内可达），再问 GitHub。
+# 两份里的 version / sha256 完全一致，只有下载地址的域不同——这样哪边挂了都能装。
+$ghBase = "https://github.com/absln/markdocs/releases/download/v$version"
+$gtBase = "https://gitee.com/absln/markdocs/releases/download/v$version"
+
 $json = [ordered]@{
     version    = $version
-    url        = "https://github.com/absln/markdocs/releases/download/v$version/$zipName"
+    url        = "$ghBase/$zipName"
     sha256     = $hash
-    sha256_url = "https://github.com/absln/markdocs/releases/download/v$version/$zipName.sha256"
+    sha256_url = "$ghBase/$zipName.sha256"
     size       = $size
 }
 ($json | ConvertTo-Json -Compress) | Set-Content (Join-Path $dist 'latest.json') -NoNewline -Encoding utf8
 Copy-Item (Join-Path $dist 'latest.json') (Join-Path $root 'latest.json') -Force
-Write-Host '清单：dist\latest.json（并同步到仓库根，供 jsDelivr 读）'
+
+$giteeJson = [ordered]@{
+    version    = $version
+    url        = "$gtBase/$zipName"
+    sha256     = $hash
+    sha256_url = "$gtBase/$zipName.sha256"
+    size       = $size
+}
+($giteeJson | ConvertTo-Json -Compress) | Set-Content (Join-Path $dist 'latest-gitee.json') -NoNewline -Encoding utf8
+Copy-Item (Join-Path $dist 'latest-gitee.json') (Join-Path $root 'latest-gitee.json') -Force
+Write-Host '清单：dist\latest.json + dist\latest-gitee.json（并同步到仓库根）'
 
 if ($Register) {
     & $exe --register

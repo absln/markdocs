@@ -14,16 +14,22 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// 清单源①：GitHub REST API 的「最新 release」。这是国内网络下唯一稳定可达的 GitHub 域名
-/// （`github.com` / `raw.githubusercontent.com` / `objects.githubusercontent.com` 经常整段超时），
-/// 所以放在首位。缺点是有 60 次/小时的匿名配额，正常一天查几次完全够。
+/// Gitee 镜像仓库（`gitee.com/absln/markdocs`）。国内网络下 `github.com`、
+/// `raw.githubusercontent.com`、`objects.githubusercontent.com` 经常整段超时，
+/// 只有 `api.github.com` 与 `gitee.com` 稳定可达，所以 Gitee 排在所有源前面。
+pub const GITEE_ROOT: &str = "https://gitee.com/absln/markdocs";
+/// 清单源①：Gitee 仓库根上的 `latest-gitee.json`（Gitee 侧的包地址与 sha256，一份独立清单，
+/// 免得同一份清单里混着两个域的下载地址、哪边挂了都要重发）
+pub const GITEE_MANIFEST: &str = "https://gitee.com/absln/markdocs/raw/master/latest-gitee.json";
+/// 清单源②：GitHub REST API 的「最新 release」。这是 GitHub 侧唯一稳定可达的域名，
+/// 缺点是有 60 次/小时的匿名配额，正常一天查几次完全够。
 pub const API_MANIFEST: &str = "https://api.github.com/repos/absln/markdocs/releases/latest";
-/// 清单源②：release 里挂的静态 `latest.json`（普通重定向到资产，不耗 API 配额）
+/// 清单源③：release 里挂的静态 `latest.json`（普通重定向到资产，不耗 API 配额）
 pub const DEFAULT_MANIFEST: &str =
     "https://github.com/absln/markdocs/releases/latest/download/latest.json";
-/// 清单源③：jsDelivr 的仓库 CDN（国内一般可达，读的是默认分支上的 `latest.json`）
+/// 清单源④：jsDelivr 的仓库 CDN（读的是默认分支上的 `latest.json`）
 pub const JSDELIVR_MANIFEST: &str = "https://cdn.jsdelivr.net/gh/absln/markdocs@master/latest.json";
-/// 清单源④：仓库根 `Cargo.toml`（版本真源，只给版本号，包地址回落到模板）
+/// 清单源⑤：仓库根 `Cargo.toml`（版本真源，只给版本号，包地址回落到模板）
 pub const CARGO_MANIFEST: &str =
     "https://raw.githubusercontent.com/absln/markdocs/master/Cargo.toml";
 
@@ -33,6 +39,11 @@ pub const RELEASE_URL: &str =
 /// 校验文件（同目录，内容 `sha256  文件名`，由 package.ps1 生成）
 pub const SHA_URL: &str =
     "https://github.com/absln/markdocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip.sha256";
+/// Gitee 侧的同一份包与校验文件（资产名一致，方便两边互为备份）
+pub const GITEE_RELEASE_URL: &str =
+    "https://gitee.com/absln/markdocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip";
+pub const GITEE_SHA_URL: &str =
+    "https://gitee.com/absln/markdocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip.sha256";
 
 /// 清单请求超时：一个源 5s 没回话就换下一个，四个源最坏 20s，界面只在状态栏转圈
 const MANIFEST_TIMEOUT_MS: i32 = 5000;
@@ -82,7 +93,8 @@ pub fn take_message() -> Option<String> {
 /// 本次要依次尝试的清单地址。
 ///
 /// 顺序是有讲究的：`MARKDOCS_UPDATE_URL` 一旦显式给了就只认它（演练 / 内网镜像不能被
-/// 线上源抢跑），否则按「国内可达性」从高到低排——API → release 静态清单 → jsDelivr → raw。
+/// 线上源抢跑），否则按「国内可达性」从高到低排——Gitee 清单 → API → release 静态清单
+/// → jsDelivr → raw。Gitee 排第一是因为它在这台机器上是唯一稳定可达的托管站。
 pub fn manifest_urls() -> Vec<String> {
     if let Ok(custom) = std::env::var("MARKDOCS_UPDATE_URL") {
         if !custom.trim().is_empty() {
@@ -90,6 +102,7 @@ pub fn manifest_urls() -> Vec<String> {
         }
     }
     vec![
+        GITEE_MANIFEST.to_string(),
         API_MANIFEST.to_string(),
         DEFAULT_MANIFEST.to_string(),
         JSDELIVR_MANIFEST.to_string(),
@@ -191,16 +204,76 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
     })
 }
 
-/// 安装包地址模板（`{ver}` 占位）；`MARKDOCS_UPDATE_PKG` 可覆盖
-pub fn package_url(ver: &str) -> String {
-    let tpl = std::env::var("MARKDOCS_UPDATE_PKG").unwrap_or_else(|_| RELEASE_URL.to_string());
-    tpl.replace("{ver}", ver)
+/// 安装包要依次尝试的地址：清单自带的那个排第一，然后 Gitee 模板、GitHub 模板。
+///
+/// 为什么两个模板都留着：清单可能是 GitHub 侧给的（`latest.json` 里写死了 github.com），
+/// 而这台机器根本连不上 github.com——这时换成同版本同名的 Gitee 资产就能下下来。
+/// `MARKDOCS_UPDATE_PKG` 一旦显式给了就只认它（演练用）。
+pub fn package_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
+    if let Ok(custom) = std::env::var("MARKDOCS_UPDATE_PKG") {
+        if !custom.trim().is_empty() {
+            return vec![custom.replace("{ver}", ver)];
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    if let Some(u) = from_manifest {
+        if u.starts_with("http") {
+            out.push(u);
+        }
+    }
+    out.push(GITEE_RELEASE_URL.replace("{ver}", ver));
+    out.push(RELEASE_URL.replace("{ver}", ver));
+    out.dedup();
+    out.retain(|u| !u.is_empty());
+    out
 }
 
-/// 校验文件地址模板；`MARKDOCS_UPDATE_SHA` 可覆盖
-pub fn sha_url(ver: &str) -> String {
-    let tpl = std::env::var("MARKDOCS_UPDATE_SHA").unwrap_or_else(|_| SHA_URL.to_string());
-    tpl.replace("{ver}", ver)
+/// 校验文件的候选地址，顺序与 [`package_urls`] 一致
+pub fn sha_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
+    if let Ok(custom) = std::env::var("MARKDOCS_UPDATE_SHA") {
+        if !custom.trim().is_empty() {
+            return vec![custom.replace("{ver}", ver)];
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    if let Some(u) = from_manifest {
+        if u.starts_with("http") {
+            out.push(u);
+        }
+    }
+    out.push(GITEE_SHA_URL.replace("{ver}", ver));
+    out.push(SHA_URL.replace("{ver}", ver));
+    out.dedup();
+    out.retain(|u| !u.is_empty());
+    out
+}
+
+/// 依次尝试一组地址，第一个成功的就返回。
+///
+/// `what` 只用在报错里（「校验文件」/「安装包」），失败时把每个 host 的实际错因都拼出来，
+/// 用户一眼能看出是「Gitee 404」还是「GitHub 超时」。
+fn fetch_first(urls: &[String], timeout_ms: i32, what: &str) -> Result<Vec<u8>, String> {
+    let mut errors: Vec<String> = Vec::new();
+    for url in urls {
+        let host = url
+            .split("//")
+            .nth(1)
+            .and_then(|s| s.split('/').next())
+            .unwrap_or("?")
+            .to_string();
+        netlog(&format!("取{what} {url}"));
+        match crate::net::get(url, timeout_ms) {
+            Ok(bytes) => {
+                netlog(&format!("  {host} 回了 {} 字节", bytes.len()));
+                return Ok(bytes);
+            }
+            Err(e) => {
+                netlog(&format!("  {host} 失败：{e}"));
+                errors.push(format!("{host}：{e}"));
+            }
+        }
+    }
+    Err(format!("{what}下载失败（{}）", errors.join("；")))
 }
 
 /// 下载缓存目录：`%APPDATA%\MarkDocs\update`
@@ -441,19 +514,23 @@ fn check_and_download() -> Result<Option<(String, PathBuf)>, String> {
     if compare_versions(&remote, current_version()) != std::cmp::Ordering::Greater {
         return Ok(None);
     }
-    let sha_url = m.sha_url.unwrap_or_else(|| sha_url(&remote));
-    let sha_text = crate::net::get(&sha_url, MANIFEST_TIMEOUT_MS).map_err(|e| {
-        format!("取校验文件失败：{e}（先确认 v{remote} 的 release 里挂了 .sha256）")
-    })?;
+    let sha_text = fetch_first(
+        &sha_urls(&remote, m.sha_url.clone()),
+        MANIFEST_TIMEOUT_MS,
+        "校验文件",
+    )
+    .map_err(|e| format!("{e}（先确认 v{remote} 的 release 里挂了 .sha256）"))?;
     netlog(&format!("校验文件到手 {} 字节", sha_text.len()));
     let want = parse_sha_line(&String::from_utf8_lossy(&sha_text))
         .ok_or_else(|| "校验文件里没有 sha256".to_string())?;
 
     set_phase(Phase::Downloading { ver: remote.clone() });
     say(format!("正在下载 {remote}…"));
-    let zip_url = m.zip_url.unwrap_or_else(|| package_url(&remote));
-    let bytes = crate::net::get(&zip_url, PACKAGE_TIMEOUT_MS)
-        .map_err(|e| format!("下载失败：{e}"))?;
+    let bytes = fetch_first(
+        &package_urls(&remote, m.zip_url.clone()),
+        PACKAGE_TIMEOUT_MS,
+        "安装包",
+    )?;
     netlog(&format!("包到手 {} 字节", bytes.len()));
     let got = sha256_hex(&bytes);
     if got != want {
@@ -625,13 +702,34 @@ mod tests {
     }
 
     #[test]
-    fn manifest_sources_start_with_api() {
-        // 没设 MARKDOCS_UPDATE_URL 时首个源必须是 api.github.com
+    fn manifest_sources_start_with_gitee() {
+        // 没设 MARKDOCS_UPDATE_URL 时首个源必须是 Gitee（这台机器上唯一稳定可达的托管站），
+        // 之后才是 GitHub 的三条路 + Cargo.toml 兜底
         if std::env::var("MARKDOCS_UPDATE_URL").is_err() {
             let urls = manifest_urls();
-            assert!(urls[0].starts_with("https://api.github.com/"), "{:?}", urls);
-            assert_eq!(urls.len(), 4);
+            assert!(urls[0].starts_with("https://gitee.com/"), "{:?}", urls);
+            assert!(
+                urls.iter().any(|u| u.starts_with("https://api.github.com/")),
+                "{:?}",
+                urls
+            );
+            assert_eq!(urls.len(), 5);
         }
+    }
+
+    #[test]
+    fn package_candidates_carry_both_hosts() {
+        // 清单给的是 GitHub 地址时，也要留一条 Gitee 的路：这台机器连不上 github.com
+        let urls = package_urls("9.9.9", Some("https://github.com/x/y/releases/download/v9.9.9/a.zip".into()));
+        assert_eq!(urls.len(), 3, "{:?}", urls);
+        assert!(urls[0].contains("github.com/"));
+        assert!(urls.iter().any(|u| u.contains("gitee.com/")), "{:?}", urls);
+        assert!(urls.iter().all(|u| u.contains("9.9.9")), "{:?}", urls);
+        // 清单没给地址：Gitee 在前、GitHub 在后
+        let plain = package_urls("9.9.9", None);
+        assert!(plain[0].starts_with("https://gitee.com/"), "{:?}", plain);
+        let sha = sha_urls("9.9.9", None);
+        assert!(sha[0].ends_with(".zip.sha256"), "{:?}", sha);
     }
 
     #[test]

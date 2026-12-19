@@ -88,7 +88,12 @@ jobs:
         run: |
           $ver = (Get-Content Cargo.toml -Raw | Select-String -Pattern '(?s)\[workspace\.package\].*?version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           $tag = "v$ver"
-          $files = @("dist/MarkDocs-$ver-win64.zip", "dist/MarkDocs-$ver-win64.zip.sha256", "dist/latest.json")
+          $files = @(
+            "dist/MarkDocs-$ver-win64.zip",
+            "dist/MarkDocs-$ver-win64.zip.sha256",
+            "dist/latest.json",
+            "dist/latest-gitee.json"
+          )
           # 已经手动建过同名 Release 时改成补传资产，别整个 workflow 挂掉
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
@@ -97,18 +102,18 @@ jobs:
             gh release create $tag $files --title "MarkDocs $ver" --generate-notes
           }
 
-      # jsDelivr 源读的是默认分支上的 latest.json，所以要把它提交回去（内容一样就跳过）
+      # jsDelivr 与 Gitee 都读默认分支上的静态清单，所以要提交回去（内容一样就跳过）
       - name: 回写 latest.json
         shell: pwsh
         run: |
           git config user.name  'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
-          git add latest.json
+          git add latest.json latest-gitee.json
           git diff --cached --quiet
           if ($LASTEXITCODE -eq 0) {
-            Write-Host 'latest.json 没变化，跳过提交'
+            Write-Host '清单没变化，跳过提交'
           } else {
-            git commit -m "chore: 更新 latest.json"
+            git commit -m "chore: 更新 latest.json / latest-gitee.json"
             git push origin HEAD:${{ github.event.repository.default_branch }}
           }
 
