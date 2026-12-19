@@ -31,6 +31,9 @@ pub fn install_resize(window: &Window) {
     let _ = window;
 }
 
+/// 三个窗口按钮的固定总宽（40 × 3）。标题栏排布要预留，别靠「大概」估。
+pub const BUTTONS_W: f32 = 120.0;
+
 /// 右上角三个窗口按钮。`bg`/`fg` 由调用方给，跟着主题走。
 ///
 /// 返回的三个按钮已经是 `WindowControlArea` 元素，**不要**再套
