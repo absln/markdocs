@@ -84,6 +84,7 @@ markdocs-*.png        验证截图：一张对应一个功能点，README / ROAD
 | `Ctrl+O` | 打开 .md / .docx / .pdf / .html（非 Markdown 会自动转成 Markdown） |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | 撤销 / 重做 |
 | `Ctrl+B` | 加粗 |
+| `Ctrl+/` | 源码模式：整篇显示 Markdown 原文，改完再按一次回到渲染（光标位置跟着走） |
 | `Ctrl+A` | 全选 |
 | `Tab` / `Shift+Tab` | 插入 / 退掉 4 个空格缩进（在表格里 `Tab` 是跳到下一格） |
 | `Ctrl+Shift+O` | 开关左侧大纲（点标题跳到那一节，高亮跟随正文滚动） |

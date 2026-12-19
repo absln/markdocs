@@ -630,6 +630,8 @@ impl Element for DocElement {
                     ));
                 }
                 // 语言标签（左）：点它换语言。没写语言就显示「纯文本」
+                // 源码模式没有头部条（`bare_code`），这一整套标签/角标都不画
+                if br.header > 0.0 {
                 let lang_text = fence_label(br);
                 let label_text = if br.folded {
                     let n = br.text.lines().count();
@@ -688,6 +690,7 @@ impl Element for DocElement {
                         size(label.width() + px(10.0), px(br.header.max(1.0))),
                     ),
                 ));
+                }
             }
 
             // 表格：二维网格自己画（表头底色 + 网格线 + 每格文本），不参与文本行。

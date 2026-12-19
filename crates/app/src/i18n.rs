@@ -59,6 +59,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("menu.nav", "项目导航", "Project Files"),
     ("menu.outline", "篇内大纲", "Outline"),
     ("menu.backlinks", "反向链接", "Backlinks"),
+    ("menu.source", "源码模式", "Source Mode"),
     ("menu.theme_toggle", "主题明暗", "Toggle Theme"),
     ("menu.zoom_in", "增大字号", "Larger Text"),
     ("menu.zoom_out", "减小字号", "Smaller Text"),

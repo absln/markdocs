@@ -56,6 +56,9 @@ pub struct Editor {
     pub goal_x: Option<f32>,
     /// 上一次文本编辑落点（块, 边界字节, 时间）。用来把「连打一串字」合成一步撤销。
     pub last_edit: Option<(usize, usize, std::time::Instant)>,
+    /// 整篇源码模式：文档被装成「一个不含语言名的围栏块」，
+    /// 保存/草稿导出的都是块里的原始文本，而不是重新序列化的 markdown。
+    pub source_mode: bool,
 }
 
 impl Editor {
@@ -73,6 +76,7 @@ impl Editor {
             revision: 0,
             goal_x: None,
             last_edit: None,
+            source_mode: false,
         };
         let n = e.doc.blocks.len();
         e.layout.sync_len(n);
@@ -150,6 +154,90 @@ impl Editor {
 
     pub fn markdown(&self) -> String {
         inline::serialize_document(&self.doc)
+    }
+
+    /// 整篇源码模式：把整份 markdown 装成「一个围栏块」。
+    ///
+    /// 为什么不另写一个文本编辑器：光标、选区、撤销、输入法、滚动、查找、
+    /// 点击命中这一整套已经在 `Editor` 里跑了几百个测试，再抄一份只会两套都长歪。
+    /// 代价是源码模式按代码块规则排版（等宽、不折行语义一致），且没有 markdown 着色。
+    pub fn from_source(src: &str) -> Self {
+        let mut doc = Document::default();
+        let id = doc.alloc_id();
+        let mut b = Block::new(id, BlockKind::CodeFence(None), src);
+        // 不写 `source`：这个块不是文档里真实存在的围栏，别让「显形」「序列化」把它当回事
+        b.source = None;
+        b.fence_info = None;
+        doc.blocks.push(b);
+        let metrics = Metrics {
+            bare_code: true,
+            ..Metrics::default()
+        };
+        let mut e = Self::new(doc, metrics);
+        e.source_mode = true;
+        e
+    }
+
+    /// 源码模式下的原文：围栏块里的文本（不带围栏行）。
+    pub fn source_text(&self) -> String {
+        match self.doc.blocks.as_slice() {
+            [b] if self.source_mode => b.text.clone(),
+            _ => self.markdown(),
+        }
+    }
+
+    /// 「该写回磁盘的文本」：源码模式是原文，渲染模式是重新序列化的 markdown。
+    pub fn document_text(&self) -> String {
+        if self.source_mode {
+            self.source_text()
+        } else {
+            self.markdown()
+        }
+    }
+
+    /// 把另一份编辑器的排版参数接过来（字号、字宽度量、行距、版心宽度…），
+    /// 只保留自己这边的 `bare_code`——它是「源码模式」这一侧决定的。
+    ///
+    /// 源码模式来回切的时候必须走它：新建的 `Editor` 只会拿到 `Metrics::default()`，
+    /// 不带窗口量出来的真实字宽；不接过来的话，切回来那一屏会按近似字宽排版，
+    /// 字形和光标对不上，中文标点还会互相压住。
+    pub fn inherit_metrics(&mut self, from: &Metrics) {
+        let mut m = from.clone();
+        m.bare_code = self.layout.metrics().bare_code;
+        self.layout.set_metrics(m);
+    }
+
+    /// 光标在整篇 markdown 里的字节偏移（两种模式互相切换时用来对位）
+    pub fn markdown_offset(&self) -> usize {
+        if self.source_mode {
+            return self.caret.byte;
+        }
+        let (_, spans) = inline::serialize_blocks_with_spans(&self.doc.blocks);
+        match spans.get(self.caret.block) {
+            Some(start) => start + self.caret.byte,
+            None => self.markdown().len(),
+        }
+    }
+
+    /// 把整篇 markdown 的字节偏移落回「块 + 块内字节」，越界就贴到最接近的位置
+    pub fn set_markdown_offset(&mut self, offset: usize) {
+        if self.source_mode {
+            let len = self.doc.blocks.first().map(|b| b.text.len()).unwrap_or(0);
+            self.set_caret(0, offset.min(len));
+            return;
+        }
+        let (_, spans) = inline::serialize_blocks_with_spans(&self.doc.blocks);
+        let mut block = 0usize;
+        for (i, start) in spans.iter().enumerate() {
+            if *start <= offset {
+                block = i;
+            } else {
+                break;
+            }
+        }
+        let within = offset.saturating_sub(spans.get(block).copied().unwrap_or(0));
+        let len = self.doc.blocks.get(block).map(|b| b.text.len()).unwrap_or(0);
+        self.set_caret(block, within.min(len));
     }
 
     pub fn active_ghost(&self) -> Vec<(usize, String)> {
@@ -1925,5 +2013,82 @@ mod tests {
         let out = e.markdown();
         // 块之间用空行分隔
         assert_eq!(out.trim_end(), "[文](https://x.dev)\n\n[档](https://x.dev)");
+    }
+
+    #[test]
+    fn source_mode_roundtrips_the_original_text() {
+        let src = "# 标题\n\n第一段 **加粗**\n\n```rust\nlet a = 1;\n```\n\n- 列表\n- 列表二\n";
+        let mut e = Editor::from_source(src);
+        assert!(e.source_mode);
+        assert_eq!(e.source_text(), src, "源码模式要原样吐出原文");
+        // 改两个字，写回磁盘的必须是原文而不是重新序列化的 markdown
+        e.set_caret(0, 2);
+        e.insert_text("新");
+        assert!(e.document_text().contains("新标题"));
+        assert!(
+            e.document_text().starts_with("# 新标题\n\n第一段"),
+            "源码模式下 document_text 不能被重新排版改写：{}",
+            e.document_text()
+        );
+    }
+
+    #[test]
+    fn toggling_source_keeps_caret_in_place() {
+        let src = "# 一\n\n甲乙丙丁\n\n> 引用\n";
+        let mut e = Editor::from_markdown(src);
+        // 光标落在「甲乙丙丁」的第三个字后面
+        let block = e
+            .doc
+            .blocks
+            .iter()
+            .position(|b| b.text.starts_with("甲乙丙丁"))
+            .unwrap();
+        e.set_caret(block, "甲乙丙".len());
+        let offset = e.markdown_offset();
+
+        // 切到源码：偏移必须落在同一处
+        let mut src_ed = Editor::from_source(src);
+        src_ed.set_markdown_offset(offset);
+        assert_eq!(src_ed.caret.byte, offset);
+        assert_eq!(src_ed.doc.blocks.len(), 1);
+
+        // 再切回渲染：块与块内字节要还原
+        let mut back = Editor::from_markdown(&src_ed.source_text());
+        back.set_markdown_offset(src_ed.caret.byte);
+        assert_eq!(back.caret.block, block);
+        assert_eq!(back.caret.byte, "甲乙丙".len());
+    }
+
+    #[test]
+    fn source_mode_on_empty_document_has_one_block() {
+        let mut e = Editor::from_source("");
+        assert_eq!(e.doc.blocks.len(), 1);
+        e.insert_text("# 你好");
+        assert_eq!(e.document_text(), "# 你好");
+        // 空光标块也要能排版（空代码块不能算出负高度）
+        assert!(e.layout.height_of(0) >= 0.0);
+    }
+
+    #[test]
+    fn source_mode_hides_the_code_header() {
+        let bare = Editor::from_source("a\nb\n");
+        assert!(bare.layout.metrics().bare_code);
+        let normal = Editor::from_markdown("```\na\nb\n```\n");
+        // 同样的两行代码：不带头部的那份高度正好少一行（代码块字号是 0.9 倍）
+        let lh = bare.layout.metrics().line_height() as f64 * 0.9;
+        let diff = normal.layout.height_of(0) - bare.layout.height_of(0);
+        assert!(
+            (diff - lh).abs() < 0.5,
+            "源码模式应当比普通代码块少一条头部（差 {diff}，行高 {lh}）"
+        );
+    }
+
+    #[test]
+    fn set_markdown_offset_clamps_out_of_range() {
+        let mut e = Editor::from_markdown("短\n");
+        e.set_markdown_offset(9_999);
+        let last = e.doc.blocks.len() - 1;
+        assert_eq!(e.caret.block, last);
+        assert_eq!(e.caret.byte, e.doc.blocks[last].text.len());
     }
 }

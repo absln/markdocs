@@ -785,17 +785,26 @@ fn consume_indented_code<'a, I: Iterator<Item = &'a str>>(
 /// 空块本身就是「一个空行」，所以它两侧不再额外补空行——否则读进来再写出去，
 /// 文件里的每个空行都会翻倍。
 pub fn serialize_document(doc: &crate::model::Document) -> String {
+    serialize_blocks(&doc.blocks)
+}
+
+/// 和 `serialize_document` 同一套拼接规则，只是把「每个块在结果里的起始字节」也带出来。
+///
+/// 源码模式切换时靠它把「块 + 块内字节」换算成整篇文本里的偏移，反过来也一样；
+/// 规则只写一遍，就不会出现「偏移和真实文本差一个换行」的错位。
+pub fn serialize_blocks_with_spans(blocks: &[Block]) -> (String, Vec<usize>) {
     let mut out = String::new();
+    let mut spans = Vec::with_capacity(blocks.len());
     let blank = |b: &Block| {
         // 定义行不占视觉空间，写回时也不该在它两侧补空行——否则每读一次写一次
         // 就会往文件里插一堆空行
         matches!(b.kind, BlockKind::LinkDef | BlockKind::FootnoteDef)
             || (b.text.is_empty() && !matches!(b.kind, BlockKind::CodeFence(_) | BlockKind::Math))
     };
-    for (i, b) in doc.blocks.iter().enumerate() {
+    for (i, b) in blocks.iter().enumerate() {
         if i > 0 {
             out.push('\n');
-            let prev = &doc.blocks[i - 1];
+            let prev = &blocks[i - 1];
             let prev_fence = matches!(prev.kind, BlockKind::CodeFence(_));
             // 紧凑列表 / 连续引用行之间不能补空行：`- a` `- b` 之间补一个空行，
             // 写回去就从紧凑列表变成松散列表，每存一次文件都在变大
@@ -804,12 +813,18 @@ pub fn serialize_document(doc: &crate::model::Document) -> String {
                 out.push('\n');
             }
         }
+        spans.push(out.len());
         out.push_str(&serialize_block(b));
     }
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
-    out
+    (out, spans)
+}
+
+/// 只要拼好的文本（不带每块起始偏移）
+pub fn serialize_blocks(blocks: &[Block]) -> String {
+    serialize_blocks_with_spans(blocks).0
 }
 
 /// 幽灵标记：`(字节位置, 标记文本)`。光标在本块时调用。

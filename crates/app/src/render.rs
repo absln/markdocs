@@ -206,6 +206,7 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::toggle_export_panel))
             .on_action(cx.listener(Self::toggle_backlinks))
             .on_action(cx.listener(Self::open_rename))
+            .on_action(cx.listener(Self::toggle_source))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))

@@ -64,6 +64,7 @@ pub enum MenuAction {
     ToggleNav,
     ToggleBacklinks,
     ToggleOutline,
+    ToggleSource,
     ToggleTheme,
     ZoomIn,
     ZoomOut,
@@ -102,6 +103,7 @@ pub fn label_key(action: MenuAction) -> &'static str {
         MenuAction::UploadImages => "menu.upload_images",
         MenuAction::ToggleNav => "menu.nav",
         MenuAction::ToggleOutline => "menu.outline",
+        MenuAction::ToggleSource => "menu.source",
         MenuAction::ToggleBacklinks => "menu.backlinks",
         MenuAction::ToggleTheme => "menu.theme_toggle",
         MenuAction::ZoomIn => "menu.zoom_in",
@@ -147,6 +149,7 @@ const ALL_ACTIONS: &[MenuAction] = &[
     MenuAction::ToggleNav,
     MenuAction::ToggleBacklinks,
     MenuAction::ToggleOutline,
+    MenuAction::ToggleSource,
     MenuAction::ToggleTheme,
     MenuAction::ZoomIn,
     MenuAction::ZoomOut,
@@ -221,6 +224,7 @@ const VIEW_ITEMS: &[MenuItem] = &[
     item("Ctrl+Shift+N", MenuAction::ToggleNav),
     item("Ctrl+Shift+O", MenuAction::ToggleOutline),
     item("Ctrl+Shift+I", MenuAction::ToggleBacklinks),
+    item("Ctrl+/", MenuAction::ToggleSource),
     sep("Ctrl+T", MenuAction::ToggleTheme),
     item("Ctrl+=", MenuAction::ZoomIn),
     item("Ctrl+-", MenuAction::ZoomOut),
@@ -274,7 +278,7 @@ mod tests {
                 seen.push(it.action);
             }
         }
-        assert_eq!(seen.len(), 33, "菜单动作总数变化时同步更新这里");
+        assert_eq!(seen.len(), 34, "菜单动作总数变化时同步更新这里");
         assert_eq!(
             seen.len(),
             ALL_ACTIONS.len(),

@@ -44,6 +44,11 @@ pub struct Metrics {
     pub pangu: bool,
     /// 全角收尾标点（，。、；：！？）》」等）压掉一半宽度，默认开
     pub punct: bool,
+    /// 整篇源码模式：围栏块不画「语言 / 折叠」头部条，正文从块顶开始。
+    ///
+    /// 源码模式把整份文档装成一个围栏块，要是不带这个开关，屏幕最上面会
+    /// 平白多出一条写着「纯文本」的标签条。
+    pub bare_code: bool,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -57,6 +62,7 @@ impl std::fmt::Debug for Metrics {
             .field("measure", &self.measure.is_some())
             .field("pangu", &self.pangu)
             .field("punct", &self.punct)
+            .field("bare_code", &self.bare_code)
             .finish()
     }
 }
@@ -72,6 +78,7 @@ impl Default for Metrics {
             measure: None,
             pangu: true,
             punct: true,
+            bare_code: false,
         }
     }
 }
@@ -1024,7 +1031,7 @@ pub fn layout_block_ex(
     let is_code = matches!(block.kind, BlockKind::CodeFence(_));
     // 代码块头部：一行高的条带，放语言标签和折叠按钮。
     // 它必须计入块高，否则绘制时会挤在第一行代码上。
-    let header = if is_code { lh } else { 0.0 };
+    let header = if is_code && !metrics.bare_code { lh } else { 0.0 };
     let char_style = if is_code {
         Style {
             code: true,
@@ -1598,6 +1605,12 @@ impl LayoutCache {
         &self.metrics
     }
 
+    /// 整份替换排版参数（换字号、换度量、切源码模式时用），并作废全部排版缓存。
+    pub fn set_metrics(&mut self, metrics: Metrics) {
+        self.metrics = metrics;
+        self.invalidate_all(self.cache.len());
+    }
+
     /// 窗口尺寸变化后重设排版宽度：只改 max_width 时可保留字符度量，
     /// 但断行结果全变，所以必须清空缓存并整体重建高度表。
     ///
@@ -1862,6 +1875,11 @@ impl LayoutCache {
 
     pub fn height_of(&self, idx: usize) -> f64 {
         self.heights.get(idx).copied().unwrap_or(0.0)
+    }
+
+    /// 某块的头部高度（代码块的语言条）；没排过就是 0
+    pub fn header_of(&self, idx: usize) -> f32 {
+        self.cache.get(idx).and_then(|c| c.as_ref()).map(|l| l.header).unwrap_or(0.0)
     }
 
     /// 视口内可见的块（按需排版，不遍历全文）。

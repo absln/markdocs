@@ -127,6 +127,7 @@ actions!(
         ToggleExportPanel,
         ToggleBacklinks,
         RenameFile,
+        ToggleSource,
     ]
 );
 
@@ -578,6 +579,63 @@ impl MarkDocs {
         cx.notify();
     }
 
+    /// 整篇源码模式（`Ctrl+/`）：渲染 ↔ 源码来回切，光标按整篇文本的字节偏移对位。
+    ///
+    /// 两边都是同一套 `Editor`，所以选区、撤销、输入法、查找全都原样能用；
+    /// 切换时会新排一次版（源码模式整篇是一个块），修订号接着原来的走，
+    /// 这样「切过去再切回来」不会被误判成有未保存改动、也不会把脏文档洗白。
+    fn toggle_source(&mut self, _: &ToggleSource, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.source_mode {
+            self.leave_source_mode();
+        } else {
+            self.enter_source_mode();
+        }
+        // 源码里没有图片块、任务框、折叠条，这些命中区域全部作废
+        self.images.clear();
+        self.image_pending.clear();
+        self.task_boxes.clear();
+        self.fold_boxes.clear();
+        self.lang_boxes.clear();
+        self.lang_menu = None;
+        self.image_fail_boxes.clear();
+        self.search_open = false;
+        self.search_hits.clear();
+        self.search_query.clear();
+        self.last_caret = None;
+        self.title_cache.clear();
+        cx.notify();
+    }
+
+    /// 进源码模式：把整篇 markdown 装成一个块，光标按整篇偏移对位。
+    fn enter_source_mode(&mut self) {
+        let rev = self.editor.revision;
+        let metrics = self.editor.layout.metrics().clone();
+        let src = self.editor.markdown();
+        let offset = self.editor.markdown_offset().min(src.len());
+        let mut ed = Editor::from_source(&src);
+        ed.inherit_metrics(&metrics);
+        ed.revision = rev;
+        ed.set_markdown_offset(offset);
+        ed.reveal_caret();
+        self.editor = ed;
+        self.status = Some("源码模式 · Ctrl+/ 回到渲染".to_string());
+    }
+
+    /// 退出源码模式：原文重新解析成块，光标回到原来的块和字节。
+    fn leave_source_mode(&mut self) {
+        let rev = self.editor.revision;
+        let metrics = self.editor.layout.metrics().clone();
+        let src = self.editor.source_text();
+        let offset = self.editor.caret.byte.min(src.len());
+        let mut ed = Editor::from_markdown(&src);
+        ed.inherit_metrics(&metrics);
+        ed.revision = rev;
+        ed.set_markdown_offset(offset);
+        ed.reveal_caret();
+        self.editor = ed;
+        self.status = Some("渲染模式 · Ctrl+/ 回到源码".to_string());
+    }
+
     /// 大纲过滤（`Ctrl+Shift+L`）：侧栏没开就先开，然后进入输入态
     fn outline_filter_start(&mut self, _: &OutlineFilter, _: &mut Window, cx: &mut Context<Self>) {
         self.outline = true;
@@ -948,6 +1006,7 @@ impl MarkDocs {
                 self.toggle_backlinks(&ToggleBacklinks, window, cx)
             }
             menu::MenuAction::ToggleOutline => self.toggle_outline(&ToggleOutline, window, cx),
+            menu::MenuAction::ToggleSource => self.toggle_source(&ToggleSource, window, cx),
             menu::MenuAction::ToggleTheme => self.toggle_theme(&ToggleTheme, window, cx),
             menu::MenuAction::ZoomIn => self.zoom_in(&ZoomIn, window, cx),
             menu::MenuAction::ZoomOut => self.zoom_out(&ZoomOut, window, cx),
@@ -1300,7 +1359,7 @@ impl MarkDocs {
                 }
             }
         }
-        let md = self.editor.markdown();
+        let md = self.editor.document_text();
         let ok = match std::fs::write(&path, md) {
             Ok(_) => {
                 self.saved_rev = self.editor.revision;
@@ -1347,7 +1406,7 @@ impl MarkDocs {
                 return;
             }
         }
-        let md = self.editor.markdown();
+        let md = self.editor.document_text();
         drafts::put(&path, &md);
         self.draft_last = Some((rev, std::time::Instant::now()));
     }
@@ -1563,7 +1622,7 @@ impl MarkDocs {
                 ));
                 return false;
             };
-            match std::fs::write(&path, d.editor.markdown()) {
+            match std::fs::write(&path, d.editor.document_text()) {
                 Ok(_) => d.saved_rev = d.editor.revision,
                 Err(e) => {
                     self.status = Some(format!("标签 {} 保存失败：{e}", d.name()));
@@ -1925,7 +1984,7 @@ impl MarkDocs {
 
     /// 文档里出现的图片目标（按源码里写的原样，可能是相对路径）
     fn image_urls(&self) -> Vec<String> {
-        let md = self.editor.markdown();
+        let md = self.editor.document_text();
         let mut out: Vec<String> = Vec::new();
         let mut rest = md.as_str();
         while let Some(i) = rest.find("![") {
@@ -2696,6 +2755,7 @@ fn build_editor(
         punct: std::env::var("MARKDOCS_PUNCT")
             .map(|v| v != "0")
             .unwrap_or(true),
+        bare_code: false,
     }
     .with_measure(move |c| {
         // 字宽只在 FONT_SIZE 下量过一次，之后按当前字号线性缩放：
@@ -2972,6 +3032,7 @@ fn main() {
             KeyBinding::new("ctrl-shift-n", ToggleNav, None),
             KeyBinding::new("ctrl-shift-i", ToggleBacklinks, None),
             KeyBinding::new("ctrl-shift-m", RenameFile, None),
+        KeyBinding::new("ctrl-/", ToggleSource, None),
         ]);
 
         // 初始窗口尺寸要乘显示器缩放：gpui 0.3.0 的 `Bounds::centered` 按**物理像素**开窗，
@@ -3105,6 +3166,16 @@ fn main() {
                 view.update(cx, |v, _| {
                     v.sync_project();
                     v.save_session();
+                    // MARKDOCS_SOURCE=1：启动就进整篇源码模式（截图 / 冒烟用）
+                    // =2：进源码再切回来，验一遍来回对位
+                    match std::env::var("MARKDOCS_SOURCE").unwrap_or_default().as_str() {
+                        "1" => v.enter_source_mode(),
+                        "2" => {
+                            v.enter_source_mode();
+                            v.leave_source_mode();
+                        }
+                        _ => {}
+                    }
                 });
                 // 崩溃恢复：上次异常退出留下的脏内容，作为标签恢复。
                 // 不弹窗问「要不要恢复」——内容直接摆在那儿，用户看一眼就知道该怎么办；
