@@ -115,7 +115,7 @@ impl Editor {
             };
             b.source = Some(raw.clone());
             // 引用的层级来自 `> > `，其他块的层级来自行首空格
-            b.indent = if b.kind == BlockKind::Quote {
+            b.indent = if matches!(b.kind, BlockKind::Quote | BlockKind::Callout(_)) {
                 inline::quote_depth(&raw).saturating_sub(1)
             } else {
                 inline::indent_level(&raw)
@@ -366,6 +366,16 @@ impl Editor {
             return;
         }
         let idx = self.caret.block;
+        // 提示块标记行首退格：退回普通引用（先退成 `> `，再退才拆掉引用）
+        if self.caret.byte == 0 {
+            if let BlockKind::Callout(_) = self.doc.blocks[idx].kind {
+                let b = &mut self.doc.blocks[idx];
+                b.kind = BlockKind::Quote;
+                b.touch();
+                self.touch(idx);
+                return;
+            }
+        }
         if self.caret.byte > 0 {
             let before = self.doc.blocks[idx].clone();
             let caret_before = self.caret;
@@ -485,6 +495,8 @@ impl Editor {
                 BlockKind::Ordered(n) => BlockKind::Ordered(n + 1),
                 // 任务列表续上一个未勾选的新条目，不继承勾选状态
                 BlockKind::Task(_) => BlockKind::Task(false),
+                // 提示块标记行后面换行，接着写的正文就属于这个提示块
+                BlockKind::Callout(_) => BlockKind::Quote,
                 other => other,
             }
         };

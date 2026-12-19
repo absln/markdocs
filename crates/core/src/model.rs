@@ -98,6 +98,12 @@ pub enum BlockKind {
     Task(bool),
     Ordered(u64),
     Quote,
+    /// 提示块（callout）：`> [!note]` 这一行单独成一个块，`text` 为空。
+    ///
+    /// 正文写在**后面几行**的普通 `Quote` 块里——和 Obsidian / GitHub 的写法一致，
+    /// 也让「一行一块」的模型不用为一个块造多行文本。`source` 保留原始行，
+    /// 没编辑过就一字节不差写回；改过则重新长成 `> [!note]`。
+    Callout(CalloutKind),
     CodeFence(Option<Lang>),
     /// 独占一块的行间公式 `$$...$$`：`text` 里是 LaTeX 源码（剥掉 `$$`）。
     /// 排版层把它解析成表达式树自己画（见 [`crate::math`]），
@@ -126,6 +132,66 @@ pub enum BlockKind {
     /// 存进来，排版与绘制都当普通文字显示（不解析行内标记），
     /// 写回时逐行原样输出——**保存永远不会改写用户的原话**。
     Raw,
+}
+
+/// 提示块的种类：`> [!note]` 里的那个词。
+///
+/// 只认 GitHub / Obsidian 共同的那五个；别的一律当普通引用，
+/// 免得把 `> [!todo]` 这种个人习惯写法当成语法吃掉。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CalloutKind {
+    Note,
+    Tip,
+    Warning,
+    Caution,
+    Important,
+}
+
+impl CalloutKind {
+    /// 写回原文用的词（全小写，和用户输入无关——只在重新生成时用到）
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CalloutKind::Note => "note",
+            CalloutKind::Tip => "tip",
+            CalloutKind::Warning => "warning",
+            CalloutKind::Caution => "caution",
+            CalloutKind::Important => "important",
+        }
+    }
+
+    /// 从 `> [!xxx]` 里那个词认出来（大小写不敏感）
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "note" => Some(CalloutKind::Note),
+            "tip" => Some(CalloutKind::Tip),
+            "warning" => Some(CalloutKind::Warning),
+            "caution" => Some(CalloutKind::Caution),
+            "important" => Some(CalloutKind::Important),
+            _ => None,
+        }
+    }
+
+    pub const ALL: [CalloutKind; 5] = [
+        CalloutKind::Note,
+        CalloutKind::Tip,
+        CalloutKind::Warning,
+        CalloutKind::Caution,
+        CalloutKind::Important,
+    ];
+
+    /// 默认标题（用户没在 `> [!note] 自定义标题` 里写标题时用）。
+    ///
+    /// 核心层不认语言，这里给中文；界面上的标题由 app 的 `i18n` 按键取，
+    /// 只有导出（HTML / docx）用这一个。
+    pub fn title(self) -> &'static str {
+        match self {
+            CalloutKind::Note => "注意",
+            CalloutKind::Tip => "提示",
+            CalloutKind::Warning => "警告",
+            CalloutKind::Caution => "谨慎",
+            CalloutKind::Important => "重要",
+        }
+    }
 }
 
 /// 单元格水平对齐，来自分隔行里的冒号（`:---` / `:--:` / `---:`）。

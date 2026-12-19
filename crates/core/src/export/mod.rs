@@ -177,6 +177,13 @@ fn block_html(b: &Block, kind: &BlockKind, ctx: &RenderCtx) -> String {
             format!("<h{level}>{}</h{level}>\n", inline_html(b, ctx))
         }
         BlockKind::Quote => format!("<blockquote><p>{}</p></blockquote>\n", inline_html(b, ctx)),
+        // 提示块标题行：`<aside class="callout callout-note"><p class="callout-title">注意</p>`
+        // 后面的正文引号块各自还是 `<blockquote>`，样式上会被 CSS 归到同一个提示块里
+        BlockKind::Callout(k) => format!(
+            "<aside class=\"callout callout-{}\"><p class=\"callout-title\">{}</p></aside>\n",
+            k.as_str(),
+            escape(&crate::inline::callout_title(b))
+        ),
         BlockKind::CodeFence(lang) => {
             let cls = match lang {
                 Some(l) => format!(" class=\"language-{}\"", escape(l.as_str())),
@@ -568,6 +575,16 @@ code {
 pre { background: #f0eeea; border-radius: 8px; padding: 14px 16px; overflow-x: auto; }
 pre code { background: none; padding: 0; font-size: 0.9em; line-height: 1.55; }
 blockquote { border-left: 3px solid #d6d3cd; margin-left: 0; padding-left: 16px; color: #5b5b63; }
+/* 提示块：标题行 + 紧随其后的引用，左右各一条同色竖条 */
+.callout { border-left: 4px solid #4f9cf9; background: #f4f8ff; border-radius: 0 6px 6px 0;
+  padding: 8px 14px 2px; margin: 1.2em 0 0; }
+.callout .callout-title { font-weight: 700; margin: 0.2em 0 0.4em; color: #2b6cb0; }
+.callout-note { border-color: #4f9cf9; }
+.callout-tip { border-color: #2f9e6f; }
+.callout-warning { border-color: #d9a441; }
+.callout-caution { border-color: #d9534f; }
+.callout-important { border-color: #8b5cf6; }
+blockquote:has(+ .callout), .callout + blockquote { margin-top: 0; }
 hr { border: none; border-top: 1px solid #e2dfda; margin: 2em 0; }
 table { border-collapse: collapse; margin: 1.2em 0; width: 100%; font-size: 0.95em; }
 th, td { border: 1px solid #dcd9d4; padding: 8px 10px; text-align: left; vertical-align: top; }

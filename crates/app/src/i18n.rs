@@ -113,6 +113,12 @@ pub const BASE: &[(&str, &str, &str)] = &[
         "{name} (folder: {dir}/)",
     ),
     ("set.builtin", "内置", "Built-in"),
+    // 提示块（callout）没写自定义标题时用
+    ("callout.note", "注意", "Note"),
+    ("callout.tip", "提示", "Tip"),
+    ("callout.warning", "警告", "Warning"),
+    ("callout.caution", "谨慎", "Caution"),
+    ("callout.important", "重要", "Important"),
 ];
 
 static CURRENT: Mutex<String> = Mutex::new(String::new());
@@ -277,8 +283,7 @@ pub fn t(key: &str) -> &'static str {
     map.get(key).copied().unwrap_or("?")
 }
 
-/// 带一个占位符的文案：`fill("{n} 字", "n", "12")`。
-/// 不做 `format!` 模板解析——只有一个 `{x}` 时字符串替换最省事也够用。
+/// 带一个占位符的文案：`fill("{n} 字", "n", "12")`。 不做 `format!` 模板解析——只有一个 `{x}` 时字符串替换最省事也够用。
 pub fn fill(template: &str, name: &str, value: &str) -> String {
     template.replace(&format!("{{{name}}}"), value)
 }

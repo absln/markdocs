@@ -133,6 +133,18 @@ fn fence_label(br: &BlockRef) -> String {
         .unwrap_or_else(|| "纯文本".to_string())
 }
 
+/// 提示块竖条的颜色：复用现有配色，不为五种提示各加一个主题字段
+pub(crate) fn callout_color(k: markdocs_core::model::CalloutKind) -> u32 {
+    use markdocs_core::model::CalloutKind as K;
+    match k {
+        K::Note => th().accent,
+        K::Tip => th().tok_str,
+        K::Warning => th().tok_number,
+        K::Caution => th().danger,
+        K::Important => th().hit,
+    }
+}
+
 /// 列表符号 / 引用竖线：块首行左侧的装饰，不参与文本偏移
 fn marker_text(kind: BlockKind, indent: u8) -> Option<String> {
     match kind {
@@ -140,6 +152,8 @@ fn marker_text(kind: BlockKind, indent: u8) -> Option<String> {
         BlockKind::Ordered(n) => Some(format!("{n}.")),
         // 引用层数就是竖线条数：`> > x` 画两道（中间加细空格，否则糊成一条粗线）
         BlockKind::Quote => Some(format!("{}▌", "▌  ".repeat(indent as usize))),
+        // 提示块：左侧一根竖条，颜色按类型区分（下面 shaping 时上色）
+        BlockKind::Callout(_) => Some("▌  ".to_string()),
         // 任务列表的方框是画出来的（点击区域要能精确命中），不用文字代替
         _ => None,
     }
@@ -204,6 +218,7 @@ impl Element for DocElement {
             let mut refs = Vec::new();
             let mut images: Vec<(f32, f32, f32, f32, String)> = Vec::new();
             let mut inline_maths: Vec<(f32, f32, f32, f32, String)> = Vec::new();
+
             for (idx, y) in visible {
                 let block = v.editor.doc.blocks[idx].clone();
                 let lh = fs() * theme::line_ratio() * Metrics::scale_for(block.kind);
@@ -227,6 +242,7 @@ impl Element for DocElement {
                         }
                     }
                 }
+
                 // 组合中的拼音也算进排版宽度：不这么做，拼音会直接压在后面的文字上。
                 // 它只加宽度（layout_ghost），显示串里另有一段带下划线的真字符。
                 let ime = if idx == active {
@@ -536,7 +552,14 @@ impl Element for DocElement {
         }
         let layout_metrics = view.update(cx, |v, _| v.editor.layout.metrics().clone());
         let col_right = bounds.right() - plan_content_left(bounds, outline_open);
+        // 提示块的范围：标记行之后的连续引用行都算它的一部分（竖条同色）
+        let mut callout_cur: Option<markdocs_core::model::CalloutKind> = None;
         for br in &plan.blocks {
+            match br.kind {
+                BlockKind::Callout(k) => callout_cur = Some(k),
+                BlockKind::Quote => {}
+                _ => callout_cur = None,
+            }
             let scale = Metrics::scale_for(br.kind);
             let font_px = px(fs() * scale);
             let is_code = matches!(br.kind, BlockKind::CodeFence(_));
@@ -1138,10 +1161,16 @@ impl Element for DocElement {
                     // 整块相对版心再右移「嵌套层数 × NEST_STEP」，和正文同一个位移
                     let nest = br.indent as f32 * markdocs_core::layout::NEST_STEP;
                     if let Some(m) = marker_text(br.kind, br.indent) {
+                        // 提示块的竖条按类型上色：一眼能分出「注意 / 警告 / 重要」，
+                        // 紧跟其后的引用行沿用同一个颜色，拼成一整根
+                        let color = match callout_cur {
+                            Some(k) => callout_color(k),
+                            None => th().muted,
+                        };
                         let run = TextRun {
                             len: m.len(),
                             font: base_font.clone(),
-                            color: rgb(th().muted).into(),
+                            color: rgb(color).into(),
                             background_color: None,
                             underline: None,
                             strikethrough: None,
@@ -1161,6 +1190,7 @@ impl Element for DocElement {
                         };
                         markers.push((line_top, sm, shift));
                     }
+
                     // 任务列表：勾选框画在列表符号那一列，方形 + 已完成时打勾
                     if let BlockKind::Task(done) = br.kind {
                         let size_px = px(CHECK_SIZE);

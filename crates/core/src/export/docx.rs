@@ -426,6 +426,23 @@ impl<'a> Builder<'a> {
                 ));
                 self.prev_was_ordered = false;
             }
+            // 提示块的标题行：用引用样式 + 加粗，文字是本地化的名字
+            BlockKind::Callout(_) => {
+                let title = crate::inline::callout_title(b);
+                let runs = self.run_xml(
+                    &title,
+                    Style {
+                        bold: true,
+                        ..Style::PLAIN
+                    },
+                    None,
+                    false,
+                );
+                self.blocks_xml.push_str(&format!(
+                    "<w:p><w:pPr><w:pStyle w:val=\"Quote\"/></w:pPr>{runs}</w:p>\n"
+                ));
+                self.prev_was_ordered = false;
+            }
             BlockKind::Bullet | BlockKind::Task(_) | BlockKind::Ordered(_) => {
                 let is_ordered = matches!(b.kind, BlockKind::Ordered(_));
                 let num_id = if is_ordered {

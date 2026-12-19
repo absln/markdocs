@@ -6,7 +6,9 @@
 //! - [`ghost_markers`]：光标落入该块时，在 run 边界现算出应该显示的标记字符，
 //!   只参与排版和绘制，不改数据 —— 所以「按 ⌫ 退回源码」不需要额外一条撤销记录。
 
-use crate::model::{Block, BlockKind, InlineImage, InlineLink, Lang, LinkKind, Run, Style};
+use crate::model::{
+    Block, BlockKind, CalloutKind, InlineImage, InlineLink, Lang, LinkKind, Run, Style,
+};
 
 /// 解析结果：纯文本 + 样式区间 + 行内图片 + 行内链接。
 #[derive(Default)]
@@ -502,6 +504,8 @@ pub fn block_prefix(kind: BlockKind) -> String {
         BlockKind::Task(false) => "- [ ] ".to_string(),
         BlockKind::Ordered(n) => format!("{n}. "),
         BlockKind::Quote => "> ".to_string(),
+        // 提示块：这一行只有标记本身，正文在后面的引用块里
+        BlockKind::Callout(k) => format!("> [!{}]", k.as_str()),
         BlockKind::CodeFence(lang) => match lang {
             Some(l) => format!("```{}", l.as_str()),
             None => "```".to_string(),
@@ -634,6 +638,17 @@ pub fn serialize_block(block: &Block) -> String {
         // 只能生成一个空 alt 的等价写法，路径不丢。
         return format!("![]({})", block.text);
     }
+    // 提示块标记行：`> [!note]`（有自定义标题就接在后面）
+    if let BlockKind::Callout(k) = block.kind {
+        let depth = "> ".repeat(block.indent as usize + 1);
+        let marker = format!("{depth}[!{}]", k.as_str());
+        let body = serialize_inline(block);
+        return if body.trim().is_empty() {
+            marker
+        } else {
+            format!("{marker} {}", body.trim())
+        };
+    }
     let mut s = block_prefix(block.kind);
     // 引用用 `indent` 记「额外层数」：`> > x` 的 indent 是 1，写回就得多一个 `> `
     if block.kind == BlockKind::Quote && block.indent > 0 {
@@ -665,6 +680,7 @@ fn is_list_like(b: &Block) -> bool {
             | BlockKind::Task(_)
             | BlockKind::Ordered(_)
             | BlockKind::Quote
+            | BlockKind::Callout(_)
             | BlockKind::Raw
     )
 }
@@ -809,6 +825,8 @@ pub fn ghost_markers(block: &Block) -> Vec<(usize, String)> {
             | BlockKind::Table
             | BlockKind::LinkDef
             | BlockKind::Math
+            // 提示块：标记行不显示 `> [!note]`，标题由视图层单独画
+            | BlockKind::Callout(_)
     ) {
         return out;
     }
@@ -1404,6 +1422,10 @@ fn split_prefix(line: &str) -> (BlockKind, &str) {
             rest = r;
         }
         if rest.len() < t.len() {
+            // `> [!note]` / `> [!warning] 自定义标题`：提示块标记行
+            if let Some((kind, title)) = parse_callout(rest) {
+                return (BlockKind::Callout(kind), title);
+            }
             return (BlockKind::Quote, rest);
         }
     }
@@ -1417,8 +1439,49 @@ fn split_prefix(line: &str) -> (BlockKind, &str) {
     (BlockKind::Paragraph, t)
 }
 
-/// 引用层数：`> a` 是 1，`> > a` 是 2。不是引用行返回 0。
+/// 解析提示块标记：`[!note]` / `[!warning] 自定义标题`。
 ///
+/// 返回 `(类型, 标题文本)`；标题没写就是空串（绘制时用类型的内置名字）。
+/// `[!todo]` 这类认不出的词一律返回 `None`，按普通引用处理——不吞用户的自定义写法。
+pub fn parse_callout(s: &str) -> Option<(CalloutKind, &str)> {
+    let rest = s.strip_prefix("[!")?;
+    let close = rest.find(']')?;
+    let kind = CalloutKind::parse(&rest[..close])?;
+    let tail = &rest[close + 1..];
+    // `[!note]正文` 不算标记（中间必须有空格或直接换行结束），避免误伤 `[!note]x`
+    if tail.is_empty() {
+        // 没写标题就用类型名当标题：空标题的提示块看起来就是一根光秃秃的竖条，
+        // 而且空文本的块在排版里没有可见高度，标题会被下一行压住
+        return Some((kind, kind.title()));
+    }
+    let title = tail.strip_prefix(' ')?;
+    let title = title.trim();
+    Some((
+        kind,
+        if title.is_empty() {
+            kind.title()
+        } else {
+            title
+        },
+    ))
+}
+
+/// 提示块显示用的标题：用户写了就用用户的，没写用类型名。
+pub fn callout_title(block: &Block) -> String {
+    match block.kind {
+        BlockKind::Callout(k) => {
+            let t = block.text.trim();
+            if t.is_empty() {
+                k.title().to_string()
+            } else {
+                t.to_string()
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// 引用层数：`> a` 是 1，`> > a` 是 2。不是引用行返回 0。
 /// 引用没有单独的层级字段，复用 `Block::indent` 表示「去掉最外层还剩几层」，
 /// 这样排版、`markers` 平移、`Tab`/`Shift+Tab` 全部白拿，不用再造一套。
 pub fn quote_depth(line: &str) -> u8 {
@@ -2204,5 +2267,68 @@ mod table_tests {
         assert!(superscript("abc").is_none());
         assert_eq!(superscript("007").unwrap(), "\u{2077}");
         assert_eq!(superscript("0").unwrap(), "\u{2070}");
+    }
+
+    // ------------------------------------------------------------ 提示块（callout）
+
+    #[test]
+    fn callout_marker_becomes_its_own_block() {
+        let blocks = parse_document("> [!note]\n> 正文一行\n");
+        let kinds: Vec<BlockKind> = blocks.iter().map(|(k, _, _)| *k).collect();
+        assert_eq!(
+            kinds,
+            vec![BlockKind::Callout(CalloutKind::Note), BlockKind::Quote]
+        );
+        // 没写标题时用类型名打底，空文本的块在排版里没有可见高度
+        assert_eq!(blocks[0].1.text, "注意");
+        assert_eq!(blocks[1].1.text, "正文一行");
+    }
+
+    #[test]
+    fn callout_accepts_custom_title_and_any_case() {
+        let blocks = parse_document("> [!Warning] 小心\n");
+        assert_eq!(blocks[0].0, BlockKind::Callout(CalloutKind::Warning));
+        assert_eq!(blocks[0].1.text, "小心");
+    }
+
+    #[test]
+    fn unknown_callout_word_stays_a_plain_quote() {
+        // 别把用户自己的 `> [!todo]` 吃掉
+        let blocks = parse_document("> [!todo] 待办\n");
+        assert_eq!(blocks[0].0, BlockKind::Quote);
+        assert_eq!(blocks[0].1.text, "[!todo] 待办");
+    }
+
+    #[test]
+    fn callout_round_trips_through_serialize() {
+        let src = "> [!tip]\n> 一条建议\n";
+        let blocks = parse_document(src);
+        let mut doc = crate::model::Document::default();
+        for (kind, inline, raw) in blocks {
+            let mut b = Block::new(1, kind, inline.text);
+            b.indent = 0;
+            b.source = Some(raw);
+            doc.blocks.push(b);
+        }
+        assert_eq!(serialize_document(&doc), src);
+    }
+
+    #[test]
+    fn edited_callout_regenerates_its_marker() {
+        // 改过正文（`source` 丢了）也要能长回 `> [!caution]`
+        let mut b = Block::new(1, BlockKind::Callout(CalloutKind::Caution), "");
+        b.source = None;
+        assert_eq!(serialize_block(&b), "> [!caution]");
+        let mut b2 = Block::new(2, BlockKind::Callout(CalloutKind::Important), "要紧");
+        b2.source = None;
+        assert_eq!(serialize_block(&b2), "> [!important] 要紧");
+    }
+
+    #[test]
+    fn callout_title_falls_back_to_kind_name() {
+        let mut b = Block::new(1, BlockKind::Callout(CalloutKind::Tip), "");
+        assert_eq!(callout_title(&b), "提示");
+        b.text = "看这里".to_string();
+        assert_eq!(callout_title(&b), "看这里");
     }
 }
