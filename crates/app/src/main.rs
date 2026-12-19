@@ -270,6 +270,8 @@ struct MarkDocs {
     word_cache: (u64, usize),
     /// 顶部菜单当前展开的那一组；`None` = 全部收起
     open_menu: Option<menu::MenuId>,
+    /// 菜单里展开的是哪一行的子菜单（现在是「文件 → 导出 ▸」这一行）
+    open_submenu: Option<usize>,
     /// 导出面板（Ctrl+Shift+B）是否打开
     export_panel_open: bool,
     /// 关于对话框是否打开
@@ -540,6 +542,7 @@ impl MarkDocs {
         // 菜单下拉 / 导出面板 / 关于：Esc 先收最上层的浮层，别顺手把查找也关了
         if self.open_menu.is_some() || self.export_panel_open || self.about_open {
             self.open_menu = None;
+            self.open_submenu = None;
             self.export_panel_open = false;
             self.about_open = false;
             cx.notify();
@@ -646,6 +649,9 @@ impl MarkDocs {
         let mut ed = Editor::from_source(&src);
         ed.inherit_metrics(&metrics);
         ed.revision = rev;
+        // 视口高度要接过来：新编辑器默认 0，`reveal_caret` 按 0 高的视口算
+        // 会把光标顶到屏幕最上面，切过去就像「跳到了文首」。
+        ed.viewport_height = self.editor.viewport_height;
         ed.set_markdown_offset(offset);
         ed.reveal_caret();
         self.editor = ed;
@@ -661,6 +667,7 @@ impl MarkDocs {
         let mut ed = Editor::from_markdown(&src);
         ed.inherit_metrics(&metrics);
         ed.revision = rev;
+        ed.viewport_height = self.editor.viewport_height;
         ed.set_markdown_offset(offset);
         ed.reveal_caret();
         self.editor = ed;
@@ -1001,6 +1008,7 @@ impl MarkDocs {
         self.export_panel_open = !self.export_panel_open;
         if self.export_panel_open {
             self.open_menu = None;
+            self.open_submenu = None;
         }
         cx.notify();
     }
@@ -1008,6 +1016,7 @@ impl MarkDocs {
     /// 顶部菜单项的统一分派：调用既有的动作方法，不复制编辑逻辑
     fn run_menu(&mut self, action: menu::MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu = None;
+        self.open_submenu = None;
         match action {
             menu::MenuAction::NewTab => self.new_tab(window, cx),
             menu::MenuAction::OpenFile | menu::MenuAction::Import => {
@@ -2204,6 +2213,7 @@ impl MarkDocs {
         // 菜单展开时点正文任意处：只收起菜单，不挪光标
         if self.open_menu.is_some() {
             self.open_menu = None;
+            self.open_submenu = None;
             cx.notify();
             return;
         }
@@ -3189,6 +3199,7 @@ fn main() {
                     draft_last: None,
                     word_cache: (u64::MAX, 0),
                     open_menu: None,
+                    open_submenu: None,
                     export_panel_open: std::env::var("MARKDOCS_EXPORT_PANEL")
                         .map(|v| v == "1")
                         .unwrap_or(false),
@@ -3591,10 +3602,17 @@ fn main() {
                             "file" | "文件" => Some(menu::MenuId::File),
                             "edit" | "编辑" => Some(menu::MenuId::Edit),
                             "view" | "视图" => Some(menu::MenuId::View),
-                            // 导出组已并入文件组，保留这个别名给老脚本用
+                            // 导出组已并入文件组：这个别名顺带把「导出 ▸」子菜单展开
                             "export" | "导出" => Some(menu::MenuId::File),
                             _ => None,
                         };
+                        if v.open_menu == Some(menu::MenuId::File)
+                            && matches!(spec.trim().to_ascii_lowercase().as_str(), "export" | "导出")
+                        {
+                            v.open_submenu = menu::items(menu::MenuId::File)
+                                .iter()
+                                .position(|e| e.children().is_some());
+                        }
                         cx.notify();
                     });
                 }

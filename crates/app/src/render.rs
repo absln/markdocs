@@ -292,146 +292,6 @@ impl Render for MarkDocs {
                             }))
                     })),
                     )
-                    // 中间：标签页长在标题栏上（Chrome 式），省掉原来那条独立标签栏
-                    .child({
-                        let entries = self.tab_entries();
-                        // 标签区宽度自己算：左边菜单、右边窗口按钮都占死了，
-                        // 用 `flex_1` 时 gpui 允许子元素溢出到兄弟节点上面去（会把窗口按钮盖住）。
-                        let left_w = if brand { menu::TITLE_W } else { 0.0 } + menus_w;
-                        let tabs_w = px((f32_w - left_w - right_w).max(0.0));
-                        // 每个标签等宽：宽了封顶 220，挤了就往 40 压——`overflow_hidden`
-                        // 在 gpui 0.3.0 里裁不住兄弟节点上的绘制，宽度必须自己保证「加起来不溢出」。
-                        let n = entries.len().max(1) as f32;
-                        let tab_w = (f32::from(tabs_w) / n).clamp(40.0, 220.0);
-                        let mut strip = div()
-                            .id("md-tabstrip")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .flex_none()
-                            .w(tabs_w)
-                            .h_full()
-                            .overflow_hidden()
-                            // 滚轮（上下或左右都算）在标签之间循环切换
-                            .on_scroll(cx.listener(
-                                |this, e: &gpui::ScrollEvent, _w, cx| {
-                                    let d = e.delta.pixel_delta(px(20.0));
-                                    let (dx, dy) = (f32::from(d.x), f32::from(d.y));
-                                    let d = if dx.abs() > dy.abs() { dx } else { dy };
-                                    if d.abs() < 1.0 {
-                                        return;
-                                    }
-                                    let n = this.tabs.len();
-                                    if n < 2 {
-                                        return;
-                                    }
-                                    let next = if d < 0.0 {
-                                        (this.active_tab + 1) % n
-                                    } else {
-                                        (this.active_tab + n - 1) % n
-                                    };
-                                    this.switch_tab(next);
-                                    cx.notify();
-                                },
-                            ));
-                        for (i, (name, dirty)) in entries.into_iter().enumerate() {
-                            let active = i == self.active_tab;
-                            strip = strip.child(
-                                div()
-                                    .id(format!("md-tab-{i}"))
-                                    .occlude()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1()
-                                    .h_full()
-                                    .flex_none()
-                                    // Chrome 一样的宽度区间：太窄看不见名字，太宽挤掉别人
-                                    .w(px(tab_w))
-                                    .px_2()
-                                    .cursor_pointer()
-                                    .border_r_1()
-                                    .border_color(rgb(th().status_sep))
-                                    .bg(rgb(if active { th().page } else { th().outline_bg }))
-                                    .border_t_2()
-                                    .border_color(rgb(if active {
-                                        th().accent
-                                    } else {
-                                        th().status_sep
-                                    }))
-                                    .child(div().text_xs().text_color(rgb(th().dirty)).child(
-                                        if dirty { "●" } else { "" },
-                                    ))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_sm()
-                                            .text_color(rgb(if active {
-                                                th().text
-                                            } else {
-                                                th().outline_text
-                                            }))
-                                            .child(name.clone()),
-                                    )
-                                    // 每个标签自带 ×：只关这一格
-                                    .child(
-                                        div()
-                                            .id(format!("md-tab-x-{i}"))
-                                            .occlude()
-                                            .px_1()
-                                            .rounded_md()
-                                            .text_xs()
-                                            .text_color(rgb(th().muted))
-                                            .hover(|s| {
-                                                s.bg(rgb(th().status_sep)).text_color(rgb(th().text))
-                                            })
-                                            .child("×")
-                                            .on_click(cx.listener(
-                                                move |this, _: &gpui::ClickEvent, window, cx| {
-                                                    // 别让点击冒泡到标签本体去切标签
-                                                    cx.stop_propagation();
-                                                    this.close_tab_at(i, window, cx);
-                                                },
-                                            )),
-                                    )
-                                    // 拖动标签本身可以把这一格挪到别的标签位置上
-                                    .on_drag(
-                                        TabDrag {
-                                            from: i,
-                                            name: name.clone(),
-                                        },
-                                        |v: &TabDrag, _, _, cx| {
-                                            let n = v.name.clone();
-                                            cx.new(|_| TabGhost { name: n })
-                                        },
-                                    )
-                                    .on_drop(cx.listener(
-                                        move |this, d: &TabDrag, _window, cx| {
-                                            this.move_tab(d.from, i, cx);
-                                        },
-                                    ))
-                                    .on_click(cx.listener(
-                                        move |this, _: &gpui::ClickEvent, _, cx| {
-                                            this.switch_tab(i);
-                                            cx.notify();
-                                        },
-                                    ))
-                                    // 鼠标中键点标签 = 关掉它（浏览器习惯）
-                                    .on_mouse_down(
-                                        MouseButton::Middle,
-                                        cx.listener(
-                                            move |this, _: &gpui::MouseDownEvent, window, cx| {
-                                                cx.stop_propagation();
-                                                this.close_tab_at(i, window, cx);
-                                            },
-                                        ),
-                                    ),
-                            );
-                        }
-                        strip
-                    })
                     // 右侧一组：项目名（可选）+ 窗口按钮，靠右摆
                     .child(
                         div()
@@ -519,6 +379,168 @@ impl Render for MarkDocs {
                     )
                 ),
             )
+            // 标签条：独立一行。标题栏只留品牌 / 菜单 / 主题 / 设置 / 窗口按钮
+            .child({
+                const TAB_H: f32 = 34.0;
+                let entries = self.tab_entries();
+                let n = entries.len().max(1) as f32;
+                // 每个标签等宽：宽了封顶 220，挤了往 40 压；末尾给「＋」留一格
+                let avail = (f32_w - 40.0).max(160.0);
+                let tab_w = (avail / n).clamp(40.0, 220.0);
+                let mut strip = div()
+                    .id("md-tabstrip")
+                    .w(bar_w)
+                    .h(px(TAB_H))
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .px_1()
+                    .bg(rgb(th().outline_bg))
+                    .border_b_1()
+                    .border_color(rgb(th().status_sep))
+                    .overflow_hidden()
+                    // 滚轮（上下或左右都算）在标签之间循环切换
+                    .on_scroll(cx.listener(
+                        |this, e: &gpui::ScrollEvent, _w, cx| {
+                            let d = e.delta.pixel_delta(px(20.0));
+                            let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+                            let d = if dx.abs() > dy.abs() { dx } else { dy };
+                            if d.abs() < 1.0 {
+                                return;
+                            }
+                            let n = this.tabs.len();
+                            if n < 2 {
+                                return;
+                            }
+                            let next = if d < 0.0 {
+                                (this.active_tab + 1) % n
+                            } else {
+                                (this.active_tab + n - 1) % n
+                            };
+                            this.switch_tab(next);
+                            cx.notify();
+                        },
+                    ));
+                        for (i, (name, dirty)) in entries.into_iter().enumerate() {
+                            let active = i == self.active_tab;
+                            strip = strip.child(
+                                div()
+                                    .id(format!("md-tab-{i}"))
+                                    .occlude()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1()
+                                    .h_full()
+                                    .flex_none()
+                                    // Chrome 一样的宽度区间：太窄看不见名字，太宽挤掉别人
+                                    .w(px(tab_w))
+                                    .px_2()
+                                    .cursor_pointer()
+                                    .border_r_1()
+                                    .border_color(rgb(th().status_sep))
+                                    .bg(rgb(if active { th().page } else { th().outline_bg }))
+                                    .border_t_2()
+                                    .border_color(rgb(if active {
+                                        th().accent
+                                    } else {
+                                        th().status_sep
+                                    }))
+                                    .child(div().text_xs().text_color(rgb(th().dirty)).child(
+                                        if dirty { "●" } else { "" },
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_sm()
+                                            .text_color(rgb(if active {
+                                                th().text
+                                            } else {
+                                                th().outline_text
+                                            }))
+                                            .child(name.clone()),
+                                    )
+                                    // 每个标签自带 ×：只关这一格
+                                    .child(
+                                        div()
+                                            .id(format!("md-tab-x-{i}"))
+                                            .occlude()
+                                            .px_1()
+                                            .rounded_md()
+                                            .text_xs()
+                                            .text_color(rgb(th().muted))
+                                            .hover(|s| {
+                                                s.bg(rgb(th().status_sep)).text_color(rgb(th().text))
+                                            })
+                                            .child("×")
+                                            .on_click(cx.listener(
+                                                move |this, _: &gpui::ClickEvent, window, cx| {
+                                                    // 别让点击冒泡到标签本体去切标签
+                                                    cx.stop_propagation();
+                                                    this.close_tab_at(i, window, cx);
+                                                },
+                                            )),
+                                    )
+                                    // 拖动标签本身可以把这一格挪到别的标签位置上
+                                    .on_drag(
+                                        TabDrag {
+                                            from: i,
+                                            name: name.clone(),
+                                        },
+                                        |v: &TabDrag, _, _, cx| {
+                                            let n = v.name.clone();
+                                            cx.new(|_| TabGhost { name: n })
+                                        },
+                                    )
+                                    .on_drop(cx.listener(
+                                        move |this, d: &TabDrag, _window, cx| {
+                                            this.move_tab(d.from, i, cx);
+                                        },
+                                    ))
+                                    .on_click(cx.listener(
+                                        move |this, _: &gpui::ClickEvent, _, cx| {
+                                            this.switch_tab(i);
+                                            cx.notify();
+                                        },
+                                    ))
+                                    // 鼠标中键点标签 = 关掉它（浏览器习惯）。
+                                    // 必须用 `on_aux_click`：gpui 只在元素注册了 aux 监听时
+                                    // 才记录非左键的按下，光挂 `on_mouse_down(Middle)` 收不到。
+                                    .on_aux_click(cx.listener(
+                                        move |this, ev: &gpui::ClickEvent, window, cx| {
+                                            if !ev.is_middle_click() {
+                                                return;
+                                            }
+                                            cx.stop_propagation();
+                                            this.close_tab_at(i, window, cx);
+                                        },
+                                    )),
+                            );
+                        }
+                strip = strip.child(
+                    div()
+                        .id("md-tab-new")
+                        .occlude()
+                        .w(px(28.0))
+                        .h(px(TAB_H - 8.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .rounded(px(4.0))
+                        .text_sm()
+                        .text_color(rgb(th().muted))
+                        .hover(|s| s.bg(rgb(th().code_bg)).text_color(rgb(th().text)))
+                        .child("+")
+                        .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
+                            this.new_tab(window, cx);
+                        })),
+                );
+                strip
+            })
             // 主体是左右分栏：左项目导航（有 project.md 才出现，可折叠）+ 右编辑区
             .child(
                 div()
@@ -759,16 +781,15 @@ impl Render for MarkDocs {
                     .flex_col()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
                 for (i, it) in items.iter().enumerate() {
-                    if it.sep_before {
+                    if it.sep_before() {
                         panel = panel.child(div().h(px(1.0)).my_1().bg(rgb(th().status_sep)));
                     }
-                    let act = it.action;
                     let label = it.label();
-                    let shortcut = it.shortcut;
+                    let shortcut = it.shortcut();
                     let mut row = div()
                         .id(format!("md-menu-item-{i}"))
                         .px_3()
-                        .py_1()
+                        .h(px(30.0))
                         .flex()
                         .flex_row()
                         .items_center()
@@ -778,7 +799,96 @@ impl Render for MarkDocs {
                         .text_sm()
                         .text_color(rgb(th().text))
                         .hover(|s| s.bg(rgb(th().code_bg)))
-                        .child(label.to_string());
+                        .child(div().flex().flex_row().items_center().gap_1().child(label.to_string()));
+                    if let Some(children) = it.children() {
+                        // 子菜单行：右侧一个 ▸，点击展开/收起，鼠标移上去也展开
+                        let open_here = self.open_submenu == Some(i);
+                        if open_here {
+                            row = row.bg(rgb(th().code_bg));
+                        }
+                        row = row
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(th().muted))
+                                    .child(if open_here { "▾" } else { "▸" }),
+                            )
+                            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                                if *hovered && this.open_submenu != Some(i) {
+                                    this.open_submenu = Some(i);
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _window, cx| {
+                                this.open_submenu = if this.open_submenu == Some(i) {
+                                    None
+                                } else {
+                                    Some(i)
+                                };
+                                cx.notify();
+                            }));
+                        if open_here {
+                            // 子菜单挂在这一行里用 absolute 贴右上角——
+                            // 靠「第几行 × 行高」推算位置会跟真实字体行高对不上
+                            let mut sub_panel = div()
+                                .id("md-submenu-panel")
+                                .occlude()
+                                .w(px(menu::PANEL_W))
+                                .py_1()
+                                .rounded(px(8.0))
+                                .bg(rgb(th().on_accent))
+                                .border_1()
+                                .border_color(rgb(th().status_sep))
+                                .shadow_lg()
+                                .line_height(px(20.0))
+                                .flex()
+                                .flex_col()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                            for (j, ch) in children.iter().enumerate() {
+                                if ch.sep_before {
+                                    sub_panel = sub_panel
+                                        .child(div().h(px(1.0)).my_1().bg(rgb(th().status_sep)));
+                                }
+                                let mut r = div()
+                                    .id(format!("md-submenu-item-{j}"))
+                                    .px_3()
+                                    .h(px(30.0))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_4()
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .text_color(rgb(th().text))
+                                    .hover(|s| s.bg(rgb(th().code_bg)))
+                                    .child(ch.label().to_string());
+                                if !ch.shortcut.is_empty() {
+                                    r = r.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(th().muted))
+                                            .child(ch.shortcut.to_string()),
+                                    );
+                                }
+                                let act = ch.action;
+                                sub_panel = sub_panel.child(r.on_click(cx.listener(
+                                    move |this, _: &gpui::ClickEvent, window, cx| {
+                                        this.run_menu(act, window, cx);
+                                    },
+                                )));
+                            }
+                            row = row.child(
+                                div()
+                                    .absolute()
+                                    .top(px(-8.0))
+                                    .left(px(menu::PANEL_W - 28.0))
+                                    .child(sub_panel),
+                            );
+                        }
+                        panel = panel.child(row);
+                        continue;
+                    }
                     if !shortcut.is_empty() {
                         row = row.child(
                             div()
@@ -787,6 +897,7 @@ impl Render for MarkDocs {
                                 .child(shortcut.to_string()),
                         );
                     }
+                    let act = it.action().expect("普通菜单行一定有动作");
                     panel = panel.child(row.on_click(cx.listener(
                         move |this, _: &gpui::ClickEvent, window, cx| {
                             this.run_menu(act, window, cx);

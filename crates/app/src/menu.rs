@@ -180,6 +180,69 @@ impl MenuItem {
     }
 }
 
+/// 一个可展开的子菜单：`导出 ▸`。悬停或点击父行展开，子项在右侧浮层里。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubMenu {
+    /// 父行文案键
+    pub key: &'static str,
+    pub sep_before: bool,
+    pub items: &'static [MenuItem],
+}
+
+impl SubMenu {
+    pub fn label(&self) -> &'static str {
+        crate::i18n::t(self.key)
+    }
+}
+
+/// 下拉框里的一行：普通动作，或者带子菜单的行
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    Action(MenuItem),
+    Sub(SubMenu),
+}
+
+impl Entry {
+    pub fn sep_before(&self) -> bool {
+        match self {
+            Entry::Action(i) => i.sep_before,
+            Entry::Sub(s) => s.sep_before,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Entry::Action(i) => i.label(),
+            Entry::Sub(s) => s.label(),
+        }
+    }
+
+    /// 右侧灰色快捷键提示；子菜单行留空（用 ▸ 代替）
+    pub fn shortcut(&self) -> &'static str {
+        match self {
+            Entry::Action(i) => i.shortcut,
+            Entry::Sub(_) => "",
+        }
+    }
+
+    pub fn action(&self) -> Option<MenuAction> {
+        match self {
+            Entry::Action(i) => Some(i.action),
+            Entry::Sub(_) => None,
+        }
+    }
+
+    pub fn children(&self) -> Option<&'static [MenuItem]> {
+        match self {
+            Entry::Action(_) => None,
+            Entry::Sub(s) => Some(s.items),
+        }
+    }
+}
+
+/// 下拉框宽度；子菜单紧贴在它右侧
+pub const PANEL_W: f32 = 248.0;
+
 const fn item(shortcut: &'static str, action: MenuAction) -> MenuItem {
     MenuItem {
         action,
@@ -196,58 +259,91 @@ const fn sep(shortcut: &'static str, action: MenuAction) -> MenuItem {
     }
 }
 
-const FILE_ITEMS: &[MenuItem] = &[
-    item("Ctrl+N", MenuAction::NewTab),
-    item("Ctrl+O", MenuAction::OpenFile),
-    item("Ctrl+Shift+R", MenuAction::OpenRecent),
-    sep("", MenuAction::Import),
-    sep("Ctrl+S", MenuAction::Save),
-    item("Ctrl+Shift+S", MenuAction::SaveAs),
-    item("Ctrl+Shift+M", MenuAction::RenameFile),
-    sep("Ctrl+W", MenuAction::CloseTab),
-    // 导出：原「导出」组整组并进来
+/// 「导出」子菜单的内容：各个导出目标 + 发布站点
+const EXPORT_ITEMS: &[MenuItem] = &[
     sep("Ctrl+Shift+B", MenuAction::ExportPanel),
     item("Ctrl+Shift+E", MenuAction::ExportHtml),
     item("", MenuAction::ExportDocx),
     item("", MenuAction::ExportPdf),
     item("", MenuAction::ExportEpub),
     item("", MenuAction::ExportSite),
-    item("", MenuAction::PublishSite),
+    sep("", MenuAction::PublishSite),
+];
+
+const EXPORT_SUB: SubMenu = SubMenu {
+    key: "menu.export",
+    sep_before: true,
+    items: EXPORT_ITEMS,
+};
+
+/// 子菜单里的全部导出动作（测试用）
+#[cfg(test)]
+pub fn export_actions() -> Vec<MenuAction> {
+    EXPORT_ITEMS.iter().map(|i| i.action).collect()
+}
+
+const fn act(shortcut: &'static str, action: MenuAction) -> Entry {
+    Entry::Action(item(shortcut, action))
+}
+
+const fn act_sep(shortcut: &'static str, action: MenuAction) -> Entry {
+    Entry::Action(sep(shortcut, action))
+}
+
+const FILE_ENTRIES: &[Entry] = &[
+    act("Ctrl+N", MenuAction::NewTab),
+    act("Ctrl+O", MenuAction::OpenFile),
+    act("Ctrl+Shift+R", MenuAction::OpenRecent),
+    act_sep("", MenuAction::Import),
+    act_sep("Ctrl+S", MenuAction::Save),
+    act("Ctrl+Shift+S", MenuAction::SaveAs),
+    act("Ctrl+Shift+M", MenuAction::RenameFile),
+    act_sep("Ctrl+W", MenuAction::CloseTab),
+    // 导出收进子菜单：文件组里只留一行「导出 ▸」
+    Entry::Sub(EXPORT_SUB),
     // 更新与退出留在最下面
-    sep("", MenuAction::CheckUpdate),
-    item("", MenuAction::InstallUpdate),
-    sep("", MenuAction::Exit),
+    act_sep("", MenuAction::CheckUpdate),
+    act("", MenuAction::InstallUpdate),
+    act_sep("", MenuAction::Exit),
 ];
 
-const EDIT_ITEMS: &[MenuItem] = &[
-    item("Ctrl+Z", MenuAction::Undo),
-    item("Ctrl+Shift+Z", MenuAction::Redo),
-    sep("Ctrl+F", MenuAction::Find),
-    item("Ctrl+H", MenuAction::Replace),
-    sep("Ctrl+A", MenuAction::SelectAll),
-    sep("Ctrl+B", MenuAction::Bold),
+const fn edit(shortcut: &'static str, action: MenuAction) -> Entry {
+    Entry::Action(item(shortcut, action))
+}
+
+const fn edit_sep(shortcut: &'static str, action: MenuAction) -> Entry {
+    Entry::Action(sep(shortcut, action))
+}
+
+const EDIT_ENTRIES: &[Entry] = &[
+    edit("Ctrl+Z", MenuAction::Undo),
+    edit("Ctrl+Shift+Z", MenuAction::Redo),
+    edit_sep("Ctrl+F", MenuAction::Find),
+    edit("Ctrl+H", MenuAction::Replace),
+    edit_sep("Ctrl+A", MenuAction::SelectAll),
+    edit_sep("Ctrl+B", MenuAction::Bold),
     // 本地图 → 图床（PicGo）。放在编辑组尾部：它改的是文档内容
-    item("", MenuAction::UploadImages),
+    edit("", MenuAction::UploadImages),
 ];
 
-const VIEW_ITEMS: &[MenuItem] = &[
-    item("Ctrl+Shift+N", MenuAction::ToggleNav),
-    item("Ctrl+Shift+O", MenuAction::ToggleOutline),
-    item("Ctrl+Shift+I", MenuAction::ToggleBacklinks),
-    item("Ctrl+/", MenuAction::ToggleSource),
-    sep("Ctrl+T", MenuAction::ToggleTheme),
-    item("Ctrl+=", MenuAction::ZoomIn),
-    item("Ctrl+-", MenuAction::ZoomOut),
-    item("Ctrl+0", MenuAction::ZoomReset),
-    sep("", MenuAction::About),
+const VIEW_ENTRIES: &[Entry] = &[
+    edit("Ctrl+Shift+N", MenuAction::ToggleNav),
+    edit("Ctrl+Shift+O", MenuAction::ToggleOutline),
+    edit("Ctrl+Shift+I", MenuAction::ToggleBacklinks),
+    edit("Ctrl+/", MenuAction::ToggleSource),
+    edit_sep("Ctrl+T", MenuAction::ToggleTheme),
+    edit("Ctrl+=", MenuAction::ZoomIn),
+    edit("Ctrl+-", MenuAction::ZoomOut),
+    edit("Ctrl+0", MenuAction::ZoomReset),
+    edit_sep("", MenuAction::About),
 ];
 
 /// 某一组菜单的条目
-pub fn items(id: MenuId) -> &'static [MenuItem] {
+pub fn items(id: MenuId) -> &'static [Entry] {
     match id {
-        MenuId::File => FILE_ITEMS,
-        MenuId::Edit => EDIT_ITEMS,
-        MenuId::View => VIEW_ITEMS,
+        MenuId::File => FILE_ENTRIES,
+        MenuId::Edit => EDIT_ENTRIES,
+        MenuId::View => VIEW_ENTRIES,
     }
 }
 
@@ -272,9 +368,21 @@ mod tests {
             let list = items(id);
             assert!(!list.is_empty(), "{:?} 组不能是空的", id);
             for it in list {
-                assert!(!it.label().is_empty());
-                assert!(!seen.contains(&it.action), "动作重复：{:?}", it.action);
-                seen.push(it.action);
+                assert!(!it.label().is_empty(), "{:?} 有一行没文案", id);
+                let mut take = |a: MenuAction| {
+                    assert!(!seen.contains(&a), "动作重复：{:?}", a);
+                    seen.push(a);
+                };
+                match it.children() {
+                    Some(children) => {
+                        assert!(!children.is_empty(), "子菜单不能是空的");
+                        for c in children {
+                            assert!(!c.label().is_empty());
+                            take(c.action);
+                        }
+                    }
+                    None => take(it.action().expect("普通行必须有动作")),
+                }
             }
         }
         assert_eq!(seen.len(), 34, "菜单动作总数变化时同步更新这里");
@@ -286,8 +394,18 @@ mod tests {
     }
 
     #[test]
-    fn export_items_live_in_file_group() {
-        let acts: Vec<MenuAction> = items(MenuId::File).iter().map(|i| i.action).collect();
+    fn export_is_a_submenu_of_file_group() {
+        let subs: Vec<&SubMenu> = items(MenuId::File)
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Sub(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(subs.len(), 1, "文件组只应有一个子菜单");
+        assert_eq!(subs[0].label(), crate::i18n::t("menu.export"));
+        let acts: Vec<MenuAction> = subs[0].items.iter().map(|i| i.action).collect();
+        assert_eq!(acts, export_actions());
         for a in [
             MenuAction::ExportPanel,
             MenuAction::ExportHtml,
@@ -297,7 +415,17 @@ mod tests {
             MenuAction::ExportSite,
             MenuAction::PublishSite,
         ] {
-            assert!(acts.contains(&a), "文件组缺导出动作 {:?}", a);
+            assert!(acts.contains(&a), "「导出」子菜单缺 {:?}", a);
+        }
+        // 文件组里不该再平铺导出动作
+        for e in items(MenuId::File) {
+            if let Some(a) = e.action() {
+                assert!(
+                    !export_actions().contains(&a),
+                    "{:?} 应该收在子菜单里",
+                    a
+                );
+            }
         }
     }
 

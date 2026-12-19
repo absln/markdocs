@@ -1336,8 +1336,21 @@ impl Editor {
     pub fn reveal_caret(&mut self) {
         // 大文档还在补排时，光标块的 y 可能按「未排 = 0 高」算出来，先把它上方补齐
         self.ensure_laid_out(self.caret.block);
-        let y = self.layout.y_of(self.caret.block);
-        let h = self.layout.height_of(self.caret.block);
+        let mut y = self.layout.y_of(self.caret.block);
+        let mut h = self.layout.height_of(self.caret.block);
+        // 源码模式整篇只有一个块：按块顶/块底滚，等于「永远跳到文首或文末」。
+        // 这里把光标换算成块内的行顶 y，用户切过去还停在原来那一行。
+        if self.source_mode {
+            if let Some(l) = self.layout.cache_peek(self.caret.block) {
+                let (line, _, ly) = l.locate(
+                    self.caret.byte,
+                    self.layout.metrics(),
+                    BlockKind::CodeFence(None),
+                );
+                y += ly as f64;
+                h = l.lines.get(line).map(|ln| ln.h as f64).unwrap_or(h).max(1.0);
+            }
+        }
         if y < self.scroll {
             self.scroll = y;
         } else if y + h > self.scroll + self.viewport_height {
