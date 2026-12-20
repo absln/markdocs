@@ -253,9 +253,18 @@ fn decode(bytes: &[u8]) -> Option<(Arc<RenderImage>, u32, u32)> {
 mod tests {
     use super::*;
 
+    /// 这两个用例都改全表的 `REMOTE_FAILS`，测试线程并行跑时互相清表就会假红，
+    /// 所以用一把锁把它们排成串行。
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// 失败表：两次之内不算冷却，达到上限后进入冷却；清掉就重来
     #[test]
     fn fail_table_counts_and_cools_down() {
+        let _guard = serial();
         let u = "https://example.invalid/a.png";
         clear_remote_fail(u);
         assert!(!remote_cooling(u));
@@ -273,6 +282,7 @@ mod tests {
 
     #[test]
     fn fail_table_is_capped() {
+        let _guard = serial();
         if let Ok(mut q) = REMOTE_FAILS.lock() {
             q.clear();
         }
