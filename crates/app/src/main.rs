@@ -278,6 +278,9 @@ struct MarkDocs {
     theme_menu: bool,
     /// ☰ 面板里展开的是哪一组（0 文件 / 1 编辑 / 2 视图）；`None` = 都没展开
     open_group: Option<usize>,
+    /// 设置 →「集成到操作系统」的关联现状缓存：`(已关联, UserChoice 里是谁)`。
+    /// 每帧都跑 `reg query` 会让设置窗发顿，只在打开/切页/装机后刷新一次。
+    assoc_cache: Option<(bool, Option<String>)>,
     /// 菜单里展开的是哪一行的子菜单（现在是「文件 → 导出 ▸」这一行）
     open_submenu: Option<usize>,
     /// 导出面板（Ctrl+Shift+B）是否打开
@@ -999,6 +1002,7 @@ impl MarkDocs {
             Ok(msg) => msg,
             Err(e) => format!("关联失败：{e}"),
         });
+        self.refresh_assoc_cache();
         cx.notify();
     }
 
@@ -1008,7 +1012,13 @@ impl MarkDocs {
             Ok(msg) => msg,
             Err(e) => format!("解除关联失败：{e}"),
         });
+        self.refresh_assoc_cache();
         cx.notify();
+    }
+
+    /// 刷一次 `.md` 关联现状（`reg query` 会起进程，只在开窗/切页/装机后调）
+    fn refresh_assoc_cache(&mut self) {
+        self.assoc_cache = Some((assoc::is_registered(), assoc::system_md_progid()));
     }
 
     /// 改行距：所有标签重排一遍再落盘
@@ -3303,6 +3313,7 @@ fn main() {
                     theme_menu: false,
                     open_group: None,
                     open_submenu: None,
+                    assoc_cache: None,
                     export_panel_open: std::env::var("MARKDOCS_EXPORT_PANEL")
                         .map(|v| v == "1")
                         .unwrap_or(false),

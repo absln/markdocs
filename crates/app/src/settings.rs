@@ -103,6 +103,8 @@ impl MarkDocs {
     /// 打开设置窗（标题栏 `⚙` 与 `Ctrl+,` 都走这里）
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.show_settings = true;
+        // 关联现状要跑 `reg query`：开窗时刷一次，之后只在切页/装机后刷
+        self.refresh_assoc_cache();
         cx.notify();
     }
 
@@ -135,6 +137,10 @@ impl MarkDocs {
                     .child(t.title())
                     .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
                         this.settings_tab = t;
+                        // 关联现状要读注册表：切到那一页时刷一次，不放进绘制路径
+                        if t == SettingsTab::Integration {
+                            this.refresh_assoc_cache();
+                        }
                         cx.notify();
                     })),
             );
@@ -407,9 +413,13 @@ impl MarkDocs {
 
     /// 集成到操作系统：`.md` 文件关联的现状 + 装机 / 卸掉
     fn settings_integration(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let installed = assoc::is_registered();
+        // 现状走缓存：绘制路径不跑 `reg query`（关联状态只在开窗 / 切页 / 装机后刷新）
+        let (installed, current) = self
+            .assoc_cache
+            .clone()
+            .unwrap_or((assoc::is_registered(), assoc::system_md_progid()));
         // 系统的「默认应用」记在 UserChoice 里，带哈希写不进去；只能提示用户去系统设置改
-        let hint = assoc::userchoice_hint(assoc::system_md_progid().as_deref());
+        let hint = assoc::userchoice_hint(current.as_deref());
         div()
             .flex()
             .flex_col()
