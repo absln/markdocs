@@ -35,3 +35,6 @@ windows = { version = "0.61", features = [
 [build-dependencies]
 # build.rs 用 windres 把 assets/logo.ico 与 VERSIONINFO 嵌进 exe（Windows 专用，见 build.rs）
 embed-resource = "3"
+
+[lints]
+workspace = true
