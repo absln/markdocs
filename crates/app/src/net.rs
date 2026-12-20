@@ -10,6 +10,9 @@
 //! - 只支持 http / https，其它 scheme 直接拒；
 //! - 非 2xx 一律当失败，把状态码写进错误里。
 
+/// Windows 的 WinHTTP 要宽字符串与裸指针；这两个只在那个后端用得到，
+/// 非 Windows 编译时留着就是 dead_code（CI 的 `-D warnings` 会红），所以按平台收起来。
+#[cfg(windows)]
 use std::ffi::c_void;
 
 /// 一次抓取的上限：超过就当失败（防止有人贴了个 200MB 的图把内存吃光）
@@ -18,11 +21,15 @@ pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 /// 网络错误，带人话
 pub type NetResult<T> = Result<T, String>;
 
+#[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// 把 URL 拆成 (是否 https, host, port, path)
+///
+/// 两个后端都用它：WinHTTP 要拆开喂 FFI，ureq 那边拿它做同一套入参校验，
+/// 所以测试里的几条断言在两平台上都算数。
 fn split_url(url: &str) -> NetResult<(bool, String, u16, String)> {
     let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
@@ -260,16 +267,54 @@ mod imp {
 mod imp {
     use super::*;
 
-    pub fn get(_url: &str, _timeout_ms: i32) -> NetResult<Vec<u8>> {
-        Err("这个平台还没接 HTTP 客户端".to_string())
+    /// 非 Windows 没有系统自带的 HTTP 客户端，用 ureq（阻塞 + rustls）。
+    /// 只在别的平台编进来，Windows 侧仍然零新增依赖、零体积增长。
+    fn agent(timeout_ms: i32) -> ureq::Agent {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_millis(
+                timeout_ms.max(1) as u64
+            )))
+            .build()
+            .into()
     }
 
-    pub fn post_json(_url: &str, _json: &str, _timeout_ms: i32) -> NetResult<Vec<u8>> {
-        Err("这个平台还没接 HTTP 客户端".to_string())
+    /// 统一收口：状态码非 2xx 当失败，正文按 `MAX_BYTES` 截停
+    fn finish(mut response: ureq::http::Response<ureq::Body>) -> NetResult<Vec<u8>> {
+        let status = response.status().as_u16();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_BYTES as u64)
+            .read_to_vec()
+            .map_err(|e| format!("读取响应失败：{e}"))?;
+        if !(200..300).contains(&status) {
+            return Err(format!("HTTP {status}"));
+        }
+        Ok(body)
     }
 
-    pub fn alive(_url: &str, _timeout_ms: i32) -> bool {
-        false
+    pub fn get(url: &str, timeout_ms: i32) -> NetResult<Vec<u8>> {
+        // 和 Windows 侧同一套校验：只认 http/https，必须有主机名
+        split_url(url)?;
+        let response = agent(timeout_ms)
+            .get(url)
+            .call()
+            .map_err(|e| format!("请求失败：{e}"))?;
+        finish(response)
+    }
+
+    pub fn post_json(url: &str, json: &str, timeout_ms: i32) -> NetResult<Vec<u8>> {
+        split_url(url)?;
+        let response = agent(timeout_ms)
+            .post(url)
+            .header("Content-Type", "application/json")
+            .send(json)
+            .map_err(|e| format!("请求失败：{e}"))?;
+        finish(response)
+    }
+
+    pub fn alive(url: &str, timeout_ms: i32) -> bool {
+        get(url, timeout_ms).is_ok()
     }
 }
 
