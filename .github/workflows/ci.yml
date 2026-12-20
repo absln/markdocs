@@ -12,7 +12,7 @@ env:
   APP: MarkDocs
   EXE: target/release/markdocs-app.exe
   MIN_MB: '5'
-  LINUX_PKGS: '-p markdocs-core'
+  LINUX_PKGS: '-p markdocs-core -p markdocs-app'   # Linux 腿连 GUI 壳一起编（缺 wayland/xkb 依赖时早红，别等发版才炸）
   # ==========================
 
 jobs:
@@ -38,6 +38,19 @@ jobs:
           rustup default "${channel:-stable}"
           rustup component add rustfmt clippy
           rustc --version && cargo --version
+      # GPUI 在 Linux 上要 X11/Wayland/xkbcommon/fontconfig 的头文件才能编；
+      # 与 release.yml 里那一段保持同一份包名，两边别漂。
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
+            libfontconfig1-dev libfreetype6-dev libgtk-3-dev \
+            libxcursor-dev pkg-config
       - uses: Swatinem/rust-cache@v2
       # GPUI 的 HLSL 着色器要在构建期调 Windows SDK 的 fxc.exe，runner 上它不在 PATH 里。
       # clippy 和 release build 都要编 GPUI，所以这一步必须排在它们前面。
