@@ -1031,7 +1031,11 @@ pub fn layout_block_ex(
     let is_code = matches!(block.kind, BlockKind::CodeFence(_));
     // 代码块头部：一行高的条带，放语言标签和折叠按钮。
     // 它必须计入块高，否则绘制时会挤在第一行代码上。
-    let header = if is_code && !metrics.bare_code { lh } else { 0.0 };
+    let header = if is_code && !metrics.bare_code {
+        lh
+    } else {
+        0.0
+    };
     let char_style = if is_code {
         Style {
             code: true,
@@ -1879,7 +1883,11 @@ impl LayoutCache {
 
     /// 某块的头部高度（代码块的语言条）；没排过就是 0
     pub fn header_of(&self, idx: usize) -> f32 {
-        self.cache.get(idx).and_then(|c| c.as_ref()).map(|l| l.header).unwrap_or(0.0)
+        self.cache
+            .get(idx)
+            .and_then(|c| c.as_ref())
+            .map(|l| l.header)
+            .unwrap_or(0.0)
     }
 
     /// 视口内可见的块（按需排版，不遍历全文）。

@@ -207,10 +207,7 @@ pub(crate) fn task_box_at(boxes: &[(usize, Bounds<Pixels>)], p: Point<Pixels>) -
 }
 
 /// 远程图占位框点中了哪一个：返回对应 url（点它 = 重试）
-pub(crate) fn image_box_at(
-    boxes: &[(Bounds<Pixels>, String)],
-    p: Point<Pixels>,
-) -> Option<String> {
+pub(crate) fn image_box_at(boxes: &[(Bounds<Pixels>, String)], p: Point<Pixels>) -> Option<String> {
     boxes
         .iter()
         .find(|(rect, _)| rect.contains(&p))
@@ -515,10 +512,12 @@ impl Element for DocElement {
                     strikethrough: None,
                 };
                 let px_size = px(fs() - 3.0);
-                let shaped =
-                    window
-                        .text_system()
-                        .shape_line(SharedString::from(label), px_size, &[run], None);
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(label),
+                    px_size,
+                    &[run],
+                    None,
+                );
                 image_fails.push((rect, shaped, url.clone()));
             }
             images.push((dx, top, w, h, data, url));
@@ -706,64 +705,65 @@ impl Element for DocElement {
                 // 语言标签（左）：点它换语言。没写语言就显示「纯文本」
                 // 源码模式没有头部条（`bare_code`），这一整套标签/角标都不画
                 if br.header > 0.0 {
-                let lang_text = fence_label(br);
-                let label_text = if br.folded {
-                    let n = br.text.lines().count();
-                    format!("{lang_text} · {n} 行")
-                } else {
-                    lang_text
-                };
-                let label_px = px((fs() * 0.78).max(11.0));
-                let label_len = label_text.len();
-                let label = window.text_system().shape_line(
-                    SharedString::from(label_text),
-                    label_px,
-                    &[TextRun {
-                        len: label_len,
-                        font: code_font.clone(),
-                        color: rgb(th().muted).into(),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    }],
-                    None,
-                );
-                let label_h = label_px.as_f32() * 1.3;
-                let label_y = br.top + (br.header - label_h) * 0.5;
-                cells.push((
-                    bounds.top() + px(label_y),
-                    content_x,
-                    label.clone(),
-                    label_h,
-                ));
-                // 折叠角标（右）：▸ 折着 / ▾ 展开着
-                let chev = if br.folded { "▸" } else { "▾" };
-                let chev_shaped = window.text_system().shape_line(
-                    SharedString::from(chev),
-                    label_px,
-                    &[TextRun {
-                        len: chev.len(),
-                        font: base_font.clone(),
-                        color: rgb(th().muted).into(),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    }],
-                    None,
-                );
-                let chev_x = col_right - px(18.0) - chev_shaped.width();
-                cells.push((bounds.top() + px(label_y), chev_x, chev_shaped, label_h));
-                // 命中区：整条头部 = 折叠/展开，左侧标签那一小片 = 换语言
-                // （`lang_at` 先查，所以点标签不会顺带折叠）
-                let head_rect = Bounds::new(point(left, top), size(box_w, px(br.header.max(1.0))));
-                fold_boxes.push((br.idx, head_rect));
-                lang_boxes.push((
-                    br.idx,
-                    Bounds::new(
-                        point(content_x - px(4.0), top),
-                        size(label.width() + px(10.0), px(br.header.max(1.0))),
-                    ),
-                ));
+                    let lang_text = fence_label(br);
+                    let label_text = if br.folded {
+                        let n = br.text.lines().count();
+                        format!("{lang_text} · {n} 行")
+                    } else {
+                        lang_text
+                    };
+                    let label_px = px((fs() * 0.78).max(11.0));
+                    let label_len = label_text.len();
+                    let label = window.text_system().shape_line(
+                        SharedString::from(label_text),
+                        label_px,
+                        &[TextRun {
+                            len: label_len,
+                            font: code_font.clone(),
+                            color: rgb(th().muted).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        }],
+                        None,
+                    );
+                    let label_h = label_px.as_f32() * 1.3;
+                    let label_y = br.top + (br.header - label_h) * 0.5;
+                    cells.push((
+                        bounds.top() + px(label_y),
+                        content_x,
+                        label.clone(),
+                        label_h,
+                    ));
+                    // 折叠角标（右）：▸ 折着 / ▾ 展开着
+                    let chev = if br.folded { "▸" } else { "▾" };
+                    let chev_shaped = window.text_system().shape_line(
+                        SharedString::from(chev),
+                        label_px,
+                        &[TextRun {
+                            len: chev.len(),
+                            font: base_font.clone(),
+                            color: rgb(th().muted).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        }],
+                        None,
+                    );
+                    let chev_x = col_right - px(18.0) - chev_shaped.width();
+                    cells.push((bounds.top() + px(label_y), chev_x, chev_shaped, label_h));
+                    // 命中区：整条头部 = 折叠/展开，左侧标签那一小片 = 换语言
+                    // （`lang_at` 先查，所以点标签不会顺带折叠）
+                    let head_rect =
+                        Bounds::new(point(left, top), size(box_w, px(br.header.max(1.0))));
+                    fold_boxes.push((br.idx, head_rect));
+                    lang_boxes.push((
+                        br.idx,
+                        Bounds::new(
+                            point(content_x - px(4.0), top),
+                            size(label.width() + px(10.0), px(br.header.max(1.0))),
+                        ),
+                    ));
                 }
             }
 
@@ -1360,7 +1360,10 @@ impl Element for DocElement {
             v.fold_boxes = fold_boxes;
             v.lang_boxes = lang_boxes;
             // 远程图占位框：点击 = 清掉失败记录重新抓
-            v.image_fail_boxes = image_fails.iter().map(|(b, _, u)| (*b, u.clone())).collect();
+            v.image_fail_boxes = image_fails
+                .iter()
+                .map(|(b, _, u)| (*b, u.clone()))
+                .collect();
             // 大文档打开时只排了首屏，剩下的在这里按帧预算补；
             // 还没排完就再要一帧（排完这一行就再也不进来了）
             let more = v.editor.warm(markdocs_core::editor::WARM_BUDGET_US);
@@ -1521,10 +1524,14 @@ impl Element for DocElement {
                     };
                     let (dw, dh) = (cw * s, ch * s);
                     let fitted = Bounds::new(
-                        point(rect.left() + px((w - dw) / 2.0), rect.top() + px((h - dh) / 2.0)),
+                        point(
+                            rect.left() + px((w - dw) / 2.0),
+                            rect.top() + px((h - dh) / 2.0),
+                        ),
                         size(px(dw), px(dh)),
                     );
-                    let _ = window.paint_image(fitted, fitted, gpui::Corners::default(), img, 0, false);
+                    let _ =
+                        window.paint_image(fitted, fitted, gpui::Corners::default(), img, 0, false);
                 }
                 // 加载失败也要占位，否则整块空白看起来像排版错乱
                 None => window.paint_quad(fill(rect, rgb(th().code_bg))),

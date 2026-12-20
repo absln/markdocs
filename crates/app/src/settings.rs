@@ -118,7 +118,13 @@ impl MarkDocs {
         let tab = self.settings_tab;
 
         // 左列分类
-        let mut nav = div().flex().flex_col().gap_1().w(px(168.0)).flex_none().p_3();
+        let mut nav = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w(px(168.0))
+            .flex_none()
+            .p_3();
         for t in SettingsTab::ALL {
             let active = t == tab;
             nav = nav.child(
@@ -330,12 +336,22 @@ impl MarkDocs {
                 div()
                     .flex()
                     .gap_1()
-                    .child(settings_button("md-cfg-font-minus", "A−".to_string(), cx, |this, cx| {
-                        this.zoom_by(-1.0, cx);
-                    }))
-                    .child(settings_button("md-cfg-font-plus", "A+".to_string(), cx, |this, cx| {
-                        this.zoom_by(1.0, cx);
-                    })),
+                    .child(settings_button(
+                        "md-cfg-font-minus",
+                        "A−".to_string(),
+                        cx,
+                        |this, cx| {
+                            this.zoom_by(-1.0, cx);
+                        },
+                    ))
+                    .child(settings_button(
+                        "md-cfg-font-plus",
+                        "A+".to_string(),
+                        cx,
+                        |this, cx| {
+                            this.zoom_by(1.0, cx);
+                        },
+                    )),
             ))
             .child(settings_row(
                 i18n::t("set.ratio"),
@@ -343,14 +359,24 @@ impl MarkDocs {
                 div()
                     .flex()
                     .gap_1()
-                    .child(settings_button("md-cfg-ratio-minus", "−".to_string(), cx, |this, cx| {
-                        let r = line_ratio() - 0.05;
-                        this.set_ratio_pref(r, cx);
-                    }))
-                    .child(settings_button("md-cfg-ratio-plus", "+".to_string(), cx, |this, cx| {
-                        let r = line_ratio() + 0.05;
-                        this.set_ratio_pref(r, cx);
-                    })),
+                    .child(settings_button(
+                        "md-cfg-ratio-minus",
+                        "−".to_string(),
+                        cx,
+                        |this, cx| {
+                            let r = line_ratio() - 0.05;
+                            this.set_ratio_pref(r, cx);
+                        },
+                    ))
+                    .child(settings_button(
+                        "md-cfg-ratio-plus",
+                        "+".to_string(),
+                        cx,
+                        |this, cx| {
+                            let r = line_ratio() + 0.05;
+                            this.set_ratio_pref(r, cx);
+                        },
+                    )),
             ))
             .child(settings_row(i18n::t("set.theme"), None, theme_seg))
             .child(settings_row(
@@ -403,7 +429,12 @@ impl MarkDocs {
                 }),
                 settings_button(
                     "md-cfg-autoupdate",
-                    if auto { i18n::t("set.off") } else { i18n::t("set.on") }.to_string(),
+                    if auto {
+                        i18n::t("set.off")
+                    } else {
+                        i18n::t("set.on")
+                    }
+                    .to_string(),
                     cx,
                     |this, cx| this.toggle_auto_update(cx),
                 ),
@@ -494,7 +525,13 @@ impl MarkDocs {
                         this.status = Some(format!(
                             "{} {}",
                             i18n::t("cfg.source"),
-                            if v == "github" { "GitHub" } else if v == "gitee" { "Gitee" } else { i18n::t("cfg.source_auto") }
+                            if v == "github" {
+                                "GitHub"
+                            } else if v == "gitee" {
+                                "Gitee"
+                            } else {
+                                i18n::t("cfg.source_auto")
+                            }
                         ));
                         cx.notify();
                     })),
@@ -504,9 +541,7 @@ impl MarkDocs {
         let phase_text = match &phase {
             update::Phase::Idle => i18n::t("cfg.idle").to_string(),
             update::Phase::Checking => i18n::t("update.checking").to_string(),
-            update::Phase::Downloading { ver } => {
-                i18n::fill(i18n::t("cfg.downloading"), "v", ver)
-            }
+            update::Phase::Downloading { ver } => i18n::fill(i18n::t("cfg.downloading"), "v", ver),
             update::Phase::Ready { ver, .. } => i18n::fill(i18n::t("update.ready"), "v", ver),
             update::Phase::Failed { msg } => i18n::fill(i18n::t("update.failed"), "e", msg),
         };
@@ -530,7 +565,11 @@ impl MarkDocs {
                     .child(i18n::t("cfg.tagline").to_string()),
             )
             .child(settings_row(
-                i18n::fill_vars(i18n::t("cfg.current_version"), &[("v", env!("CARGO_PKG_VERSION"))]).as_str(),
+                i18n::fill_vars(
+                    i18n::t("cfg.current_version"),
+                    &[("v", env!("CARGO_PKG_VERSION"))],
+                )
+                .as_str(),
                 None,
                 div(),
             ))
@@ -586,7 +625,12 @@ fn settings_row(label: &str, hint: Option<String>, control: impl IntoElement) ->
         .items_center()
         .gap_2()
         .min_w_0()
-        .child(div().text_sm().text_color(rgb(th().text)).child(label.to_string()));
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(th().text))
+                .child(label.to_string()),
+        );
     if let Some(h) = hint {
         left = left.child(
             div()
@@ -665,16 +709,12 @@ fn settings_button_enabled(
 /// 快捷键页：只读表格。分两列——三组竖着排会撑出内容区（560 高的框减去头尾只剩 424）。
 fn settings_shortcuts() -> AnyElement {
     let group_card = |group_key: &str, rows: &[(&str, &str)]| {
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(th().muted))
-                    .child(i18n::t(group_key).to_string()),
-            );
+        let mut card = div().flex().flex_col().gap_1().child(
+            div()
+                .text_xs()
+                .text_color(rgb(th().muted))
+                .child(i18n::t(group_key).to_string()),
+        );
         for (keys, label_key) in rows {
             card = card.child(
                 div()

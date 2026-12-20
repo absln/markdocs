@@ -417,11 +417,7 @@ mod tests {
         // 文件组里不该再平铺导出动作
         for e in items(MenuId::File) {
             if let Some(a) = e.action() {
-                assert!(
-                    !export_actions().contains(&a),
-                    "{:?} 应该收在子菜单里",
-                    a
-                );
+                assert!(!export_actions().contains(&a), "{:?} 应该收在子菜单里", a);
             }
         }
     }

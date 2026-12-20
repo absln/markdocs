@@ -236,7 +236,12 @@ impl Editor {
             }
         }
         let within = offset.saturating_sub(spans.get(block).copied().unwrap_or(0));
-        let len = self.doc.blocks.get(block).map(|b| b.text.len()).unwrap_or(0);
+        let len = self
+            .doc
+            .blocks
+            .get(block)
+            .map(|b| b.text.len())
+            .unwrap_or(0);
         self.set_caret(block, within.min(len));
     }
 
@@ -1348,7 +1353,12 @@ impl Editor {
                     BlockKind::CodeFence(None),
                 );
                 y += ly as f64;
-                h = l.lines.get(line).map(|ln| ln.h as f64).unwrap_or(h).max(1.0);
+                h = l
+                    .lines
+                    .get(line)
+                    .map(|ln| ln.h as f64)
+                    .unwrap_or(h)
+                    .max(1.0);
             }
         }
         if y < self.scroll {
@@ -1706,16 +1716,33 @@ mod tests {
 
     #[test]
     fn replace_image_url_hits_block_and_inline_images() {
-        let mut e = Editor::from_markdown("![标题](cover.png)\n\n正文里的 ![行内](cover.png) 也换\n");
+        let mut e =
+            Editor::from_markdown("![标题](cover.png)\n\n正文里的 ![行内](cover.png) 也换\n");
         // 图片地址根本不进正文文本（行内图只留一个 U+FFFC），所以 replace_all 一处也命不中
-        assert_eq!(e.replace_all("cover.png", "x.png"), 0, "search 看不到图片地址");
-        assert_eq!(e.replace_image_url("cover.png", "https://cdn/a.png"), 2, "块图 + 行内图各一处");
+        assert_eq!(
+            e.replace_all("cover.png", "x.png"),
+            0,
+            "search 看不到图片地址"
+        );
+        assert_eq!(
+            e.replace_image_url("cover.png", "https://cdn/a.png"),
+            2,
+            "块图 + 行内图各一处"
+        );
         let md = e.markdown();
-        assert_eq!(md.matches("https://cdn/a.png").count(), 2, "块图与行内图都换掉：{md}");
+        assert_eq!(
+            md.matches("https://cdn/a.png").count(),
+            2,
+            "块图与行内图都换掉：{md}"
+        );
         assert!(!md.contains("cover.png"), "旧地址不该残留：{md}");
         // 整篇一条撤销
         e.undo();
-        assert!(e.markdown().contains("cover.png"), "撤销一次应回到原样：{}", e.markdown());
+        assert!(
+            e.markdown().contains("cover.png"),
+            "撤销一次应回到原样：{}",
+            e.markdown()
+        );
     }
 
     #[test]

@@ -59,7 +59,6 @@ fn asset_is_for_this_platform(name: &str) -> bool {
     }
 }
 
-
 /// 清单请求超时：一个源 5s 没回话就换下一个，四个源最坏 20s，界面只在状态栏转圈
 const MANIFEST_TIMEOUT_MS: i32 = 5000;
 /// 安装包超时：十几兆的包在慢网下也得给足时间
@@ -248,7 +247,8 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
     }
     // ② release API：tag_name 带 `v` 前缀
     if text.contains("\"tag_name\"") {
-        let tag = json_str(text, "tag_name").ok_or_else(|| "release 里没有 tag_name".to_string())?;
+        let tag =
+            json_str(text, "tag_name").ok_or_else(|| "release 里没有 tag_name".to_string())?;
         let version = tag.trim().trim_start_matches('v').to_string();
         if version.is_empty() {
             return Err("release 的 tag_name 是空的".to_string());
@@ -298,7 +298,11 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
 
 /// 本机这一份的扩展名：Linux 出 `.tar.gz`，Windows 出 `.zip`
 fn platform_archive_ext() -> &'static str {
-    if PLATFORM.starts_with("linux") { ".tar.gz" } else { ".zip" }
+    if PLATFORM.starts_with("linux") {
+        ".tar.gz"
+    } else {
+        ".zip"
+    }
 }
 
 /// 按当前平台拼发布资产地址（模板里的 `win64` 只对 Windows x64 成立，四个平台得现拼）
@@ -460,7 +464,12 @@ const K: [u32; 64] = [
 fn sha256_into(state: &mut [u32; 8], block: &[u8]) {
     let mut w = [0u32; 64];
     for i in 0..16 {
-        w[i] = u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
+        w[i] = u32::from_be_bytes([
+            block[i * 4],
+            block[i * 4 + 1],
+            block[i * 4 + 2],
+            block[i * 4 + 3],
+        ]);
     }
     for i in 16..64 {
         let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -499,7 +508,8 @@ fn sha256_into(state: &mut [u32; 8], block: &[u8]) {
 /// 一段字节的 sha256（十六进制小写）
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut state: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
     ];
     let mut chunks = data.chunks_exact(64);
     for c in &mut chunks {
@@ -540,20 +550,21 @@ pub fn begin_check() {
     }
     set_phase(Phase::Checking);
     say("正在检查更新…");
-    std::thread::spawn(|| {
-        match check_and_download() {
-            Ok(Some((ver, zip))) => {
-                set_phase(Phase::Ready { ver: ver.clone(), zip });
-                say(format!("发现新版本 {ver}，可以从「文件 → 安装更新」装上"));
-            }
-            Ok(None) => {
-                set_phase(Phase::Idle);
-                say(format!("已是最新版本（{}）", current_version()));
-            }
-            Err(e) => {
-                set_phase(Phase::Failed { msg: e.clone() });
-                say(format!("检查更新失败：{e}"));
-            }
+    std::thread::spawn(|| match check_and_download() {
+        Ok(Some((ver, zip))) => {
+            set_phase(Phase::Ready {
+                ver: ver.clone(),
+                zip,
+            });
+            say(format!("发现新版本 {ver}，可以从「文件 → 安装更新」装上"));
+        }
+        Ok(None) => {
+            set_phase(Phase::Idle);
+            say(format!("已是最新版本（{}）", current_version()));
+        }
+        Err(e) => {
+            set_phase(Phase::Failed { msg: e.clone() });
+            say(format!("检查更新失败：{e}"));
         }
     });
 }
@@ -644,7 +655,9 @@ fn check_and_download() -> Result<Option<(String, PathBuf)>, String> {
         }
     };
 
-    set_phase(Phase::Downloading { ver: remote.clone() });
+    set_phase(Phase::Downloading {
+        ver: remote.clone(),
+    });
     say(format!("正在下载 {remote}…"));
     let bytes = fetch_first(
         &package_urls(&remote, m.zip_url.clone()),
@@ -751,7 +764,10 @@ pub fn set_auto_check(on: bool) {
 
 /// 自动检查的开关：`MARKDOCS_UPDATE_CHECK=1` 或 `ui.txt` 里 `update=1`
 pub fn auto_check_enabled() -> bool {
-    if std::env::var("MARKDOCS_UPDATE_CHECK").map(|v| v == "1").unwrap_or(false) {
+    if std::env::var("MARKDOCS_UPDATE_CHECK")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+    {
         return true;
     }
     let Some(ui) = crate::persist::ui_file() else {
@@ -883,7 +899,8 @@ mod tests {
             let urls = manifest_urls();
             assert!(urls[0].starts_with("https://gitee.com/"), "{:?}", urls);
             assert!(
-                urls.iter().any(|u| u.starts_with("https://api.github.com/")),
+                urls.iter()
+                    .any(|u| u.starts_with("https://api.github.com/")),
                 "{:?}",
                 urls
             );
@@ -894,7 +911,10 @@ mod tests {
     #[test]
     fn package_candidates_carry_both_hosts() {
         // 清单给的是 GitHub 地址时，也要留一条 Gitee 的路：这台机器连不上 github.com
-        let urls = package_urls("9.9.9", Some("https://github.com/x/y/releases/download/v9.9.9/a.zip".into()));
+        let urls = package_urls(
+            "9.9.9",
+            Some("https://github.com/x/y/releases/download/v9.9.9/a.zip".into()),
+        );
         assert_eq!(urls.len(), 3, "{:?}", urls);
         assert!(urls[0].contains("github.com/"));
         assert!(urls.iter().any(|u| u.contains("gitee.com/")), "{:?}", urls);
@@ -914,13 +934,20 @@ mod tests {
             asset_is_for_this_platform("MarkDocs-0.2.2-win64-arm64.zip"),
             PLATFORM == "win64-arm64"
         );
-        assert!(asset_is_for_this_platform(&format!("MarkDocs-0.2.2-{PLATFORM}.zip")));
+        assert!(asset_is_for_this_platform(&format!(
+            "MarkDocs-0.2.2-{PLATFORM}.zip"
+        )));
         assert!(!asset_is_for_this_platform("MarkDocs-0.2.2-macos-x64.zip"));
         // 校验文件（`.zip.sha256`）也算本平台
-        assert!(asset_is_for_this_platform(&format!("MarkDocs-0.2.2-{PLATFORM}.zip.sha256")));
+        assert!(asset_is_for_this_platform(&format!(
+            "MarkDocs-0.2.2-{PLATFORM}.zip.sha256"
+        )));
         // 四平台串必须和 release.yml 的 matrix 一一对应
         assert!(
-            matches!(PLATFORM, "win64" | "win64-arm64" | "linux-x64" | "linux-arm64"),
+            matches!(
+                PLATFORM,
+                "win64" | "win64-arm64" | "linux-x64" | "linux-arm64"
+            ),
             "PLATFORM={PLATFORM}"
         );
     }
@@ -928,7 +955,10 @@ mod tests {
     #[test]
     fn parses_sha_lines() {
         let a = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  MarkDocs.zip\n";
-        assert_eq!(parse_sha_line(a).unwrap(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(
+            parse_sha_line(a).unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
         assert!(parse_sha_line("# 注释\n没东西\n").is_none());
     }
 }

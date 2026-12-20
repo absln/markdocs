@@ -268,7 +268,10 @@ mod tests {
         note_remote_fail(u);
         assert!(remote_cooling(u), "两次都失败 → 冷却");
         clear_remote_fail(u);
-        assert!(!remote_cooling(u) && !remote_failed(u), "手动重试要能清掉记录");
+        assert!(
+            !remote_cooling(u) && !remote_failed(u),
+            "手动重试要能清掉记录"
+        );
     }
 
     #[test]

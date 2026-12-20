@@ -77,8 +77,7 @@ pub(crate) fn system_md_progid() -> Option<String> {
 
 /// `.md` 是不是已经指向本程序：UserChoice 优先，其次看 `HKCU\Software\Classes\.md`
 pub(crate) fn is_registered() -> bool {
-    let current = user_choice_progid()
-        .or_else(|| reg_query_default(r"HKCU\Software\Classes\.md"));
+    let current = user_choice_progid().or_else(|| reg_query_default(r"HKCU\Software\Classes\.md"));
     current.as_deref() == Some(PROG_ID)
 }
 

@@ -46,13 +46,16 @@ pub fn normalize(raw: &str) -> Result<String, String> {
         Some((h, p)) if p.parse::<u16>().is_ok() => (h, Some(p)),
         _ => (authority, None),
     };
-    let host_norm = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    let host_norm = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
     let host_norm = match host_norm.as_str() {
         "localhost" => "127.0.0.1".to_string(),
         other => other.to_string(),
     };
-    let loopback = matches!(host_norm.as_str(), "127.0.0.1" | "::1")
-        || host_norm.starts_with("127.");
+    let loopback =
+        matches!(host_norm.as_str(), "127.0.0.1" | "::1") || host_norm.starts_with("127.");
     if !loopback {
         return Err(format!(
             "只允许本机回环地址（127.0.0.1 / localhost / [::1]），不接受 {host}"
@@ -85,8 +88,8 @@ pub fn upload(ep: &str, path: &Path) -> Result<String, String> {
     let body = serde_json::json!({ "list": [abs_to_string(&abs)] }).to_string();
     let bytes = crate::net::post_json(&format!("{ep}/upload"), &body, 30_000)?;
     let text = String::from_utf8_lossy(&bytes);
-    let v: serde_json::Value =
-        serde_json::from_str(&text).map_err(|_| format!("PicGo 返回的不是 JSON：{}", clip(&text)))?;
+    let v: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|_| format!("PicGo 返回的不是 JSON：{}", clip(&text)))?;
     if v.get("success").and_then(|b| b.as_bool()) == Some(false) {
         let msg = v
             .get("message")
@@ -124,17 +127,35 @@ mod tests {
 
     #[test]
     fn accepts_loopback_and_normalizes_localhost() {
-        assert_eq!(normalize("http://localhost:36677").unwrap(), "http://127.0.0.1:36677");
-        assert_eq!(normalize("http://127.0.0.1:36677/").unwrap(), "http://127.0.0.1:36677");
-        assert_eq!(normalize("  http://[::1]:36677  ").unwrap(), "http://::1:36677");
-        assert_eq!(normalize("http://127.5.5.5:9999").unwrap(), "http://127.5.5.5:9999");
+        assert_eq!(
+            normalize("http://localhost:36677").unwrap(),
+            "http://127.0.0.1:36677"
+        );
+        assert_eq!(
+            normalize("http://127.0.0.1:36677/").unwrap(),
+            "http://127.0.0.1:36677"
+        );
+        assert_eq!(
+            normalize("  http://[::1]:36677  ").unwrap(),
+            "http://::1:36677"
+        );
+        assert_eq!(
+            normalize("http://127.5.5.5:9999").unwrap(),
+            "http://127.5.5.5:9999"
+        );
     }
 
     #[test]
     fn rejects_non_loopback_and_https() {
         assert!(normalize("https://127.0.0.1:36677").is_err(), "https 不收");
-        assert!(normalize("http://192.168.1.9:36677").is_err(), "局域网地址不收");
-        assert!(normalize("http://picgo.example.com:36677").is_err(), "域名不收");
+        assert!(
+            normalize("http://192.168.1.9:36677").is_err(),
+            "局域网地址不收"
+        );
+        assert!(
+            normalize("http://picgo.example.com:36677").is_err(),
+            "域名不收"
+        );
         assert!(normalize("127.0.0.1:36677").is_err(), "没有 scheme 不收");
     }
 }

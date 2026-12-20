@@ -49,8 +49,8 @@ mod net;
 mod outline;
 mod palette;
 mod pdf;
-mod picgo;
 mod persist;
+mod picgo;
 mod render;
 mod settings;
 mod single;
@@ -60,8 +60,8 @@ mod tab;
 mod tests_ui;
 mod theme;
 mod theme_file;
-mod util;
 mod update;
+mod util;
 mod window_chrome;
 
 use assoc::*;
@@ -519,12 +519,7 @@ impl MarkDocs {
     }
 
     /// Shift+Enter：查找面板里回到上一个命中；面板没开就当作普通回车
-    fn find_prev_action(
-        &mut self,
-        _: &FindPrev,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn find_prev_action(&mut self, _: &FindPrev, window: &mut Window, cx: &mut Context<Self>) {
         if self.search_open {
             self.find_prev();
             cx.notify();
@@ -2191,7 +2186,11 @@ impl MarkDocs {
         self.status = Some(format!(
             "{}：{}",
             i18n::t("cfg.auto_update"),
-            if on { i18n::t("set.on") } else { i18n::t("set.off") }
+            if on {
+                i18n::t("set.on")
+            } else {
+                i18n::t("set.off")
+            }
         ));
         cx.notify();
     }
@@ -2212,9 +2211,7 @@ impl MarkDocs {
                 match update::install(&zip) {
                     Ok(()) => {
                         self.save_session();
-                        self.status = Some(
-                            i18n::fill(i18n::t("update.installing"), "v", &ver),
-                        );
+                        self.status = Some(i18n::fill(i18n::t("update.installing"), "v", &ver));
                         cx.notify();
                         // helper 在等本进程退出：主动关窗，别让用户以为卡住了
                         window.remove_window();
@@ -3194,8 +3191,8 @@ fn main() {
             KeyBinding::new("ctrl-shift-n", ToggleNav, None),
             KeyBinding::new("ctrl-shift-i", ToggleBacklinks, None),
             KeyBinding::new("ctrl-shift-m", RenameFile, None),
-        KeyBinding::new("ctrl-/", ToggleSource, None),
-        KeyBinding::new("ctrl-,", OpenSettings, None),
+            KeyBinding::new("ctrl-/", ToggleSource, None),
+            KeyBinding::new("ctrl-,", OpenSettings, None),
         ]);
 
         // 初始窗口尺寸要乘显示器缩放：gpui 0.3.0 的 `Bounds::centered` 按**物理像素**开窗，
@@ -3336,7 +3333,10 @@ fn main() {
                     v.save_session();
                     // MARKDOCS_SOURCE=1：启动就进整篇源码模式（截图 / 冒烟用）
                     // =2：进源码再切回来，验一遍来回对位
-                    match std::env::var("MARKDOCS_SOURCE").unwrap_or_default().as_str() {
+                    match std::env::var("MARKDOCS_SOURCE")
+                        .unwrap_or_default()
+                        .as_str()
+                    {
                         "1" => v.enter_source_mode(),
                         "2" => {
                             v.enter_source_mode();
