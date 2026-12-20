@@ -70,6 +70,18 @@ fn user_choice_progid() -> Option<String> {
     )
 }
 
+/// 系统的 `.md` 默认程序（设置页「集成到操作系统」那一行要显示它）
+pub(crate) fn system_md_progid() -> Option<String> {
+    user_choice_progid()
+}
+
+/// `.md` 是不是已经指向本程序：UserChoice 优先，其次看 `HKCU\Software\Classes\.md`
+pub(crate) fn is_registered() -> bool {
+    let current = user_choice_progid()
+        .or_else(|| reg_query_default(r"HKCU\Software\Classes\.md"));
+    current.as_deref() == Some(PROG_ID)
+}
+
 /// 根据 UserChoice 的现状给一句人话提示（`None` 表示不用提示）。
 pub(crate) fn userchoice_hint(current: Option<&str>) -> Option<String> {
     match current {

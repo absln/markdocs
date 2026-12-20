@@ -105,6 +105,8 @@ pub(crate) fn ui_load() -> UiPrefs {
         let v = v.trim();
         match k.trim() {
             "dark" => p.dark = Some(v == "1"),
+            // 主题偏好三项：`system` / `light` / `dark`（老文件只有 `dark=0/1`）
+            "mode" if !v.is_empty() => p.theme_mode = Some(v.to_string()),
             "font" => {
                 p.font = v.parse::<f32>().ok().map(|f| f.clamp(FONT_MIN, FONT_MAX));
             }
@@ -129,6 +131,8 @@ pub(crate) fn ui_load() -> UiPrefs {
 #[derive(Default)]
 pub(crate) struct UiPrefs {
     pub(crate) dark: Option<bool>,
+    /// 主题偏好：`system` / `light` / `dark`；`None` = 老文件，按 `dark` 推
+    pub(crate) theme_mode: Option<String>,
     pub(crate) font: Option<f32>,
     pub(crate) ratio: Option<f32>,
     pub(crate) markup_always: Option<bool>,
@@ -146,8 +150,9 @@ pub(crate) fn ui_save() {
         let _ = std::fs::create_dir_all(dir);
     }
     let body = format!(
-        "dark={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\n",
+        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\n",
         u8::from(DARK_MODE.load(Ordering::Relaxed)),
+        crate::theme::mode().as_str(),
         fs(),
         line_ratio(),
         u8::from(markup_always()),

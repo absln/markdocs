@@ -240,8 +240,14 @@ impl Entry {
     }
 }
 
-/// 下拉框宽度；子菜单紧贴在它右侧
+/// 下拉框宽度；组面板与「导出」子面板同宽，一层层往右贴
 pub const PANEL_W: f32 = 248.0;
+
+/// 标题栏品牌区宽度（逻辑像素）；左边的 ☰ 图标另算（`window_chrome::ICON_BTN_W`）
+pub const TITLE_W: f32 = 132.0;
+
+/// ☰ 面板的左边距：贴着那个图标（图标本身 36 宽，面板从它的左沿稍微内缩）
+pub const PANEL_LEFT: f32 = 4.0;
 
 const fn item(shortcut: &'static str, action: MenuAction) -> MenuItem {
     MenuItem {
@@ -347,15 +353,6 @@ pub fn items(id: MenuId) -> &'static [Entry] {
     }
 }
 
-/// 菜单按钮宽度与标题区宽度（逻辑像素）；下拉框的左偏移按它计算。
-pub const TITLE_W: f32 = 132.0;
-pub const BUTTON_W: f32 = 52.0;
-
-/// 第 `idx` 组下拉框的左边距：对齐它的菜单按钮。
-pub fn dropdown_left(idx: usize) -> f32 {
-    TITLE_W + idx as f32 * BUTTON_W
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,12 +427,15 @@ mod tests {
     }
 
     #[test]
-    fn dropdown_offsets_align_with_buttons() {
-        assert_eq!(dropdown_left(0), TITLE_W);
-        assert_eq!(dropdown_left(1), TITLE_W + BUTTON_W);
+    fn menu_folds_into_a_single_icon() {
+        // 菜单收成一个 ☰ 之后：三组仍然存在、各自有名字，面板只从图标左边一点点开始
+        assert_eq!(MENUS.len(), 3);
+        assert!(PANEL_LEFT >= 0.0 && PANEL_LEFT < 40.0);
+        // 图标（36）+ 品牌（132）+ 面板（248）放得进 700 宽的窗口
+        let icon = 36.0;
         assert!(
-            dropdown_left(2) + 240.0 < 700.0,
-            "700 宽窗口里下拉框不能出界"
+            PANEL_LEFT + icon + TITLE_W + PANEL_W < 700.0,
+            "700 宽窗口里菜单与品牌不能出界"
         );
     }
 }

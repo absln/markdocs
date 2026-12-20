@@ -2,7 +2,7 @@
 //!
 //! 只是「把状态摆成 UI」，不放业务逻辑；正文交给 `DocElement`（见 `draw.rs`）。
 
-use gpui::{IntoElement, Render, Window, div, px};
+use gpui::{AnyElement, IntoElement, Render, Window, div, px};
 
 use crate::draw::*;
 use crate::*;
@@ -13,9 +13,15 @@ impl Render for MarkDocs {
         // gpui 0.3.0 的 `viewport_size()` 报的已经是**逻辑像素**（和布局同一套坐标），
         // 不要再除缩放比，否则 200% 屏上算出来的宽度只有一半，品牌区会被误判成「窄窗口」。
         let bar_w = px(f32::from(window.viewport_size().width));
+        // 主题偏好是「跟随系统」时，每帧按窗口外观校准明暗（系统换主题能当场跟上）
+        let system_dark = matches!(
+            window.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        );
+        theme::follow_system(system_dark);
         // 空间不够时先让品牌名（纯装饰）让位，把宽度留给标签：
-        // 品牌 132 + 菜单 208 + 按钮 120 之后，标签区不足 300 就把品牌收起来。
-        let menus_w = menu::BUTTON_W * menu::MENUS.len() as f32;
+        // ☰ 图标 36 + 品牌 132 + 按钮 120 之后，标签区不足 300 就把品牌收起来。
+        let menus_w = window_chrome::ICON_BTN_W;
         let right_w = window_chrome::BUTTONS_W
             + window_chrome::ICON_BTN_W * 2.0
             + if self.project_title.is_empty() {
@@ -229,18 +235,54 @@ impl Render for MarkDocs {
                     .bg(rgb(th().outline_bg))
                     .border_b_1()
                     .border_color(rgb(th().status_sep))
-                    // 左侧一组：品牌 + 四组菜单（固定宽，不参与分配）
+                    // 左侧一组：☰ 菜单图标 + 品牌（固定宽，不参与分配）
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
                             .flex_none()
+                            // ☰：三组菜单收进一个图标，尺寸和右边的主题 / 设置按钮一致
+                            .child(
+                                div()
+                                    .id("md-menu-btn")
+                                    .occlude()
+                                    .w(px(window_chrome::ICON_BTN_W))
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .bg(rgb(if self.menu_open {
+                                        th().code_bg
+                                    } else {
+                                        th().outline_bg
+                                    }))
+                                    .text_color(rgb(if self.menu_open {
+                                        th().accent
+                                    } else {
+                                        th().text
+                                    }))
+                                    .hover(|s| s.bg(rgb(th().code_bg)))
+                                    .child("☰")
+                                    .on_click(cx.listener(
+                                        |this, _: &gpui::ClickEvent, _, cx| {
+                                            this.menu_open = !this.menu_open;
+                                            this.theme_menu = false;
+                                            if !this.menu_open {
+                                                this.open_group = None;
+                                                this.open_submenu = None;
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                            )
                             .when(!narrow, |g| {
                                 g.child(
                         div()
                             .w(px(menu::TITLE_W))
-                            .pl_3()
+                            .pl_2()
                             .flex()
                             .flex_row()
                             .items_center()
@@ -261,37 +303,6 @@ impl Render for MarkDocs {
                             ),
                                 )
                             })
-                    .children(menu::MENUS.iter().enumerate().map(|(i, mid)| {
-                        let mid = *mid;
-                        let label = mid.name();
-                        let active = self.open_menu == Some(mid);
-                        div()
-                            .id(format!("md-menu-{i}"))
-                            .occlude()
-                            .w(px(menu::BUTTON_W))
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_sm()
-                            .bg(rgb(if active {
-                                th().code_bg
-                            } else {
-                                th().outline_bg
-                            }))
-                            .text_color(rgb(if active { th().accent } else { th().text }))
-                            .hover(|s| s.bg(rgb(th().code_bg)))
-                            .child(label)
-                            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                                this.open_menu = if this.open_menu == Some(mid) {
-                                    None
-                                } else {
-                                    Some(mid)
-                                };
-                                cx.notify();
-                            }))
-                    })),
                     )
                     // 右侧一组：项目名（可选）+ 窗口按钮，靠右摆
                     .child(
@@ -314,14 +325,28 @@ impl Render for MarkDocs {
                                     .justify_center()
                                     .cursor_pointer()
                                     .text_sm()
-                                    .text_color(rgb(th().muted))
+                                    .bg(rgb(if self.theme_menu {
+                                        th().code_bg
+                                    } else {
+                                        th().outline_bg
+                                    }))
+                                    .text_color(rgb(if self.theme_menu {
+                                        th().accent
+                                    } else {
+                                        th().muted
+                                    }))
                                     .hover(|s| {
                                         s.bg(rgb(th().code_bg)).text_color(rgb(th().text))
                                     })
-                                    .child("◐")
+                                    // 跟随系统 ◐ / 明色 ☀ / 暗色 ☾
+                                    .child(theme_glyph())
                                     .on_click(cx.listener(
                                         |this, _: &gpui::ClickEvent, _, cx| {
-                                            this.flip_theme(cx);
+                                            this.theme_menu = !this.theme_menu;
+                                            this.menu_open = false;
+                                            this.open_group = None;
+                                            this.open_submenu = None;
+                                            cx.notify();
                                         },
                                     )),
                             )
@@ -762,14 +787,14 @@ impl Render for MarkDocs {
             )
         )
         )
-            // 顶部菜单下拉：对齐对应菜单按钮，点条目执行，点正文收起
-            .child(if let Some(id) = self.open_menu {
-                let idx = menu::MENUS.iter().position(|m| *m == id).unwrap_or(0);
-                let items = menu::items(id);
+            // 顶部菜单下拉：☰ 一个图标 → 三组（文件 / 编辑 / 视图）→ 组内条目
+            // 两级而不是一张长列表：34 条平铺会撑出窗高，而在可滚动容器里
+            // 「导出 ▸」那种贴行浮层会被 overflow 裁掉。
+            .child(if self.menu_open {
                 let mut panel = div()
                     .id("md-menu-panel")
                     .occlude()
-                    .w(px(248.0))
+                    .w(px(menu::PANEL_W))
                     .py_1()
                     .rounded(px(8.0))
                     .bg(rgb(th().on_accent))
@@ -781,14 +806,11 @@ impl Render for MarkDocs {
                     .flex()
                     .flex_col()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-                for (i, it) in items.iter().enumerate() {
-                    if it.sep_before() {
-                        panel = panel.child(div().h(px(1.0)).my_1().bg(rgb(th().status_sep)));
-                    }
-                    let label = it.label();
-                    let shortcut = it.shortcut();
+                for (gi, mid) in menu::MENUS.iter().enumerate() {
+                    let mid = *mid;
+                    let open_here = self.open_group == Some(gi);
                     let mut row = div()
-                        .id(format!("md-menu-item-{i}"))
+                        .id(format!("md-menu-group-{gi}"))
                         .px_3()
                         .h(px(30.0))
                         .flex()
@@ -798,121 +820,205 @@ impl Render for MarkDocs {
                         .gap_4()
                         .cursor_pointer()
                         .text_sm()
-                        .text_color(rgb(th().text))
+                        .text_color(rgb(if open_here { th().accent } else { th().text }))
+                        .when(open_here, |r| r.bg(rgb(th().code_bg)))
                         .hover(|s| s.bg(rgb(th().code_bg)))
-                        .child(div().flex().flex_row().items_center().gap_1().child(label.to_string()));
-                    if let Some(children) = it.children() {
-                        // 子菜单行：右侧一个 ▸，点击展开/收起，鼠标移上去也展开
-                        let open_here = self.open_submenu == Some(i);
-                        if open_here {
-                            row = row.bg(rgb(th().code_bg));
-                        }
-                        row = row
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(th().muted))
-                                    .child(if open_here { "▾" } else { "▸" }),
-                            )
-                            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
-                                if *hovered && this.open_submenu != Some(i) {
-                                    this.open_submenu = Some(i);
-                                    cx.notify();
-                                }
-                            }))
-                            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _window, cx| {
-                                this.open_submenu = if this.open_submenu == Some(i) {
-                                    None
-                                } else {
-                                    Some(i)
-                                };
-                                cx.notify();
-                            }));
-                        if open_here {
-                            // 子菜单挂在这一行里用 absolute 贴右上角——
-                            // 靠「第几行 × 行高」推算位置会跟真实字体行高对不上
-                            let mut sub_panel = div()
-                                .id("md-submenu-panel")
-                                .occlude()
-                                .w(px(menu::PANEL_W))
-                                .py_1()
-                                .rounded(px(8.0))
-                                .bg(rgb(th().on_accent))
-                                .border_1()
-                                .border_color(rgb(th().status_sep))
-                                .shadow_lg()
-                                .line_height(px(20.0))
-                                .flex()
-                                .flex_col()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-                            for (j, ch) in children.iter().enumerate() {
-                                if ch.sep_before {
-                                    sub_panel = sub_panel
-                                        .child(div().h(px(1.0)).my_1().bg(rgb(th().status_sep)));
-                                }
-                                let mut r = div()
-                                    .id(format!("md-submenu-item-{j}"))
-                                    .px_3()
-                                    .h(px(30.0))
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_4()
-                                    .cursor_pointer()
-                                    .text_sm()
-                                    .text_color(rgb(th().text))
-                                    .hover(|s| s.bg(rgb(th().code_bg)))
-                                    .child(ch.label().to_string());
-                                if !ch.shortcut.is_empty() {
-                                    r = r.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(th().muted))
-                                            .child(ch.shortcut.to_string()),
-                                    );
-                                }
-                                let act = ch.action;
-                                sub_panel = sub_panel.child(r.on_click(cx.listener(
-                                    move |this, _: &gpui::ClickEvent, window, cx| {
-                                        this.run_menu(act, window, cx);
-                                    },
-                                )));
-                            }
-                            row = row.child(
-                                div()
-                                    .absolute()
-                                    .top(px(-8.0))
-                                    .left(px(menu::PANEL_W - 28.0))
-                                    .child(sub_panel),
-                            );
-                        }
-                        panel = panel.child(row);
-                        continue;
-                    }
-                    if !shortcut.is_empty() {
-                        row = row.child(
+                        .child(mid.name())
+                        .child(
                             div()
                                 .text_xs()
                                 .text_color(rgb(th().muted))
-                                .child(shortcut.to_string()),
+                                .child(if open_here { "▾" } else { "▸" }),
+                        )
+                        .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                            if *hovered && this.open_group != Some(gi) {
+                                this.open_group = Some(gi);
+                                this.open_submenu = None;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _window, cx| {
+                            this.open_group = if this.open_group == Some(gi) {
+                                None
+                            } else {
+                                Some(gi)
+                            };
+                            this.open_submenu = None;
+                            cx.notify();
+                        }));
+                    if open_here {
+                        let mut group_panel = div()
+                            .id("md-menu-group-panel")
+                            .occlude()
+                            .w(px(menu::PANEL_W))
+                            .py_1()
+                            .rounded(px(8.0))
+                            .bg(rgb(th().on_accent))
+                            .border_1()
+                            .border_color(rgb(th().status_sep))
+                            .shadow_lg()
+                            .line_height(px(20.0))
+                            .flex()
+                            .flex_col()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                        for (i, it) in menu::items(mid).iter().enumerate() {
+                            if it.sep_before() {
+                                group_panel = group_panel
+                                    .child(div().h(px(1.0)).my_1().bg(rgb(th().status_sep)));
+                            }
+                            let label = it.label();
+                            let shortcut = it.shortcut();
+                            let mut irow = div()
+                                .id(format!("md-menu-item-{gi}-{i}"))
+                                .px_3()
+                                .h(px(30.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_4()
+                                .cursor_pointer()
+                                .text_sm()
+                                .text_color(rgb(th().text))
+                                .hover(|s| s.bg(rgb(th().code_bg)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(label.to_string()),
+                                );
+                            if let Some(children) = it.children() {
+                                // 子菜单行（导出）：右侧一个 ▸，悬停或点击展开
+                                let sub_here = self.open_submenu == Some(i);
+                                if sub_here {
+                                    irow = irow.bg(rgb(th().code_bg));
+                                }
+                                irow = irow
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(th().muted))
+                                            .child(if sub_here { "▾" } else { "▸" }),
+                                    )
+                                    .on_hover(cx.listener(
+                                        move |this, hovered: &bool, _window, cx| {
+                                            if *hovered && this.open_submenu != Some(i) {
+                                                this.open_submenu = Some(i);
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                    .on_click(cx.listener(
+                                        move |this, _: &gpui::ClickEvent, _window, cx| {
+                                            this.open_submenu = if this.open_submenu == Some(i) {
+                                                None
+                                            } else {
+                                                Some(i)
+                                            };
+                                            cx.notify();
+                                        },
+                                    ));
+                                if sub_here {
+                                    // 贴在这一行右上角：靠「第几行 × 行高」推算会跟真实字体行高对不上
+                                    let mut sub_panel = div()
+                                        .id("md-submenu-panel")
+                                        .occlude()
+                                        .w(px(menu::PANEL_W))
+                                        .py_1()
+                                        .rounded(px(8.0))
+                                        .bg(rgb(th().on_accent))
+                                        .border_1()
+                                        .border_color(rgb(th().status_sep))
+                                        .shadow_lg()
+                                        .line_height(px(20.0))
+                                        .flex()
+                                        .flex_col()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        });
+                                    for (j, ch) in children.iter().enumerate() {
+                                        if ch.sep_before {
+                                            sub_panel = sub_panel.child(
+                                                div().h(px(1.0)).my_1().bg(rgb(th().status_sep)),
+                                            );
+                                        }
+                                        let mut r = div()
+                                            .id(format!("md-submenu-item-{j}"))
+                                            .px_3()
+                                            .h(px(30.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_4()
+                                            .cursor_pointer()
+                                            .text_sm()
+                                            .text_color(rgb(th().text))
+                                            .hover(|s| s.bg(rgb(th().code_bg)))
+                                            .child(ch.label().to_string());
+                                        if !ch.shortcut.is_empty() {
+                                            r = r.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(th().muted))
+                                                    .child(ch.shortcut.to_string()),
+                                            );
+                                        }
+                                        let act = ch.action;
+                                        sub_panel = sub_panel.child(r.on_click(cx.listener(
+                                            move |this, _: &gpui::ClickEvent, window, cx| {
+                                                this.run_menu(act, window, cx);
+                                            },
+                                        )));
+                                    }
+                                    irow = irow.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(-8.0))
+                                            .left(px(menu::PANEL_W - 8.0))
+                                            .child(sub_panel),
+                                    );
+                                }
+                                group_panel = group_panel.child(irow);
+                                continue;
+                            }
+                            if !shortcut.is_empty() {
+                                irow = irow.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(th().muted))
+                                        .child(shortcut.to_string()),
+                                );
+                            }
+                            let act = it.action().expect("普通菜单行一定有动作");
+                            group_panel = group_panel.child(irow.on_click(cx.listener(
+                                move |this, _: &gpui::ClickEvent, window, cx| {
+                                    this.run_menu(act, window, cx);
+                                },
+                            )));
+                        }
+                        row = row.child(
+                            div()
+                                .absolute()
+                                .top(px(-8.0))
+                                .left(px(menu::PANEL_W - 8.0))
+                                .child(group_panel),
                         );
                     }
-                    let act = it.action().expect("普通菜单行一定有动作");
-                    panel = panel.child(row.on_click(cx.listener(
-                        move |this, _: &gpui::ClickEvent, window, cx| {
-                            this.run_menu(act, window, cx);
-                        },
-                    )));
+                    panel = panel.child(row);
                 }
                 div()
                     .absolute()
                     .top(px(30.0))
-                    .left(px(menu::dropdown_left(idx)))
+                    .left(px(menu::PANEL_LEFT))
                     .child(panel)
             } else {
                 div()
             })
+            // 标题栏主题下拉：跟随系统 / 明色 / 暗色，当前项打勾
+            .child(theme_menu_overlay(self.theme_menu, f32_w, cx))
             // 设置浮层（标题栏 `⚙`）：字号 / 行距 / 主题 / 语法标记，改完立刻生效并落 ui.txt
             // 设置对话框（标题栏 `⚙` / `Ctrl+,`）：居中一块，盖住正文，见 `settings.rs`
             .child(if self.show_settings && !self.pending_close {
@@ -1919,4 +2025,76 @@ impl Render for MarkDocs {
                 div()
             })
     }
+}
+
+/// 标题栏主题按钮的图标：跟随系统 ◐ / 明色 ☀ / 暗色 ☾
+fn theme_glyph() -> &'static str {
+    match theme::mode() {
+        theme::ThemeMode::System => "◐",
+        theme::ThemeMode::Light => "☀",
+        theme::ThemeMode::Dark => "☾",
+    }
+}
+
+/// 标题栏「主题样式」下拉：跟随系统 / 明色 / 暗色，当前项打勾。
+/// 位置按「窗口右端 − 窗口按钮 − 设置按钮」算，右对齐到主题按钮。
+fn theme_menu_overlay(open: bool, f32_w: f32, cx: &mut Context<MarkDocs>) -> AnyElement {
+    if !open {
+        return div().into_any_element();
+    }
+    const W: f32 = 156.0;
+    let now = theme::mode();
+    let mut items: Vec<AnyElement> = Vec::with_capacity(3);
+    for m in [
+        theme::ThemeMode::System,
+        theme::ThemeMode::Light,
+        theme::ThemeMode::Dark,
+    ] {
+        let active = now == m;
+        items.push(
+            div()
+                .id(format!("md-theme-{}", m.as_str()))
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .h(px(30.0))
+                .text_sm()
+                .text_color(rgb(if active { th().accent } else { th().text }))
+                .when(active, |s| s.bg(rgb(th().code_bg)))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(th().code_bg)))
+                .child(match m {
+                    theme::ThemeMode::System => i18n::t("set.system"),
+                    theme::ThemeMode::Light => i18n::t("set.light"),
+                    theme::ThemeMode::Dark => i18n::t("set.dark"),
+                })
+                .child(if active { "✓" } else { "" })
+                .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                    this.theme_menu = false;
+                    this.set_theme_mode(m, cx);
+                }))
+                .into_any_element(),
+        );
+    }
+
+    let right_edge = window_chrome::BUTTONS_W + window_chrome::ICON_BTN_W;
+    let left = (f32_w - right_edge - W).max(4.0);
+    div()
+        .absolute()
+        .top(px(30.0))
+        .left(px(left))
+        .w(px(W))
+        .py_1()
+        .rounded(px(8.0))
+        .bg(rgb(th().on_accent))
+        .border_1()
+        .border_color(rgb(th().status_sep))
+        .shadow_lg()
+        .line_height(px(20.0))
+        .flex()
+        .flex_col()
+        .occlude()
+        .children(items)
+        .into_any_element()
 }

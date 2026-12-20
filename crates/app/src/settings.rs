@@ -10,17 +10,17 @@
 
 use gpui::{AnyElement, Context, Window, div, px, relative, rgb, rgba};
 
-use crate::theme::{DARK_MODE, fs, line_ratio, markup_always, th};
+use crate::theme::{fs, line_ratio, markup_always, th};
 use crate::update;
 use crate::*;
 
-/// 设置窗左侧的分类
+/// 设置窗左侧的分类。四项，顺序固定：
+/// 通用 → 快捷键 → 集成到操作系统 → 关于（「关于」里放检查更新，更新源支持 Gitee）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum SettingsTab {
     General,
-    Appearance,
-    Update,
     Shortcuts,
+    Integration,
     About,
 }
 
@@ -31,20 +31,18 @@ impl Default for SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 5] = [
+    const ALL: [SettingsTab; 4] = [
         SettingsTab::General,
-        SettingsTab::Appearance,
-        SettingsTab::Update,
         SettingsTab::Shortcuts,
+        SettingsTab::Integration,
         SettingsTab::About,
     ];
 
     fn title(self) -> &'static str {
         match self {
             SettingsTab::General => i18n::t("cfg.general"),
-            SettingsTab::Appearance => i18n::t("cfg.appearance"),
-            SettingsTab::Update => i18n::t("cfg.update"),
             SettingsTab::Shortcuts => i18n::t("cfg.shortcuts"),
+            SettingsTab::Integration => i18n::t("cfg.integration"),
             SettingsTab::About => i18n::t("cfg.about"),
         }
     }
@@ -52,9 +50,8 @@ impl SettingsTab {
     fn id(self) -> &'static str {
         match self {
             SettingsTab::General => "md-cfg-nav-general",
-            SettingsTab::Appearance => "md-cfg-nav-appearance",
-            SettingsTab::Update => "md-cfg-nav-update",
             SettingsTab::Shortcuts => "md-cfg-nav-shortcuts",
+            SettingsTab::Integration => "md-cfg-nav-integration",
             SettingsTab::About => "md-cfg-nav-about",
         }
     }
@@ -146,10 +143,9 @@ impl MarkDocs {
         // 右侧内容
         let body = match tab {
             SettingsTab::General => self.settings_general(cx),
-            SettingsTab::Appearance => self.settings_appearance(cx),
-            SettingsTab::Update => self.settings_update(cx),
             SettingsTab::Shortcuts => settings_shortcuts(),
-            SettingsTab::About => settings_about(),
+            SettingsTab::Integration => self.settings_integration(cx),
+            SettingsTab::About => self.settings_about(cx),
         };
 
         let panel = div()
@@ -270,11 +266,44 @@ impl MarkDocs {
             .into_any_element()
     }
 
-    /// 常规：语言、语法标记、启动时自动检查更新
+    /// 通用：语言、字号、行距、主题样式、主题文件、语法标记、启动时自动检查更新
     fn settings_general(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let dark = DARK_MODE.load(Ordering::Relaxed);
-        let _ = dark;
+        let fs_now = fs();
+        let ratio = line_ratio();
         let auto = update::auto_check_enabled();
+        let theme_name =
+            theme_file::active_name().unwrap_or_else(|| i18n::t("set.builtin").to_string());
+
+        // 主题样式三选一：跟随系统 / 明色 / 暗色（和标题栏 ☀ 下拉是同一份状态）
+        let mut theme_seg = div().flex().flex_row().gap_1();
+        for m in [
+            theme::ThemeMode::System,
+            theme::ThemeMode::Light,
+            theme::ThemeMode::Dark,
+        ] {
+            let picked = theme::mode() == m;
+            theme_seg = theme_seg.child(
+                div()
+                    .id(format!("md-cfg-mode-{}", m.as_str()))
+                    .px_3()
+                    .py_1()
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(rgb(if picked { th().on_accent } else { th().text }))
+                    .bg(rgb(if picked { th().accent } else { th().code_bg }))
+                    .hover(|s| s.bg(rgb(th().status_sep)))
+                    .child(match m {
+                        theme::ThemeMode::System => i18n::t("set.system"),
+                        theme::ThemeMode::Light => i18n::t("set.light"),
+                        theme::ThemeMode::Dark => i18n::t("set.dark"),
+                    })
+                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                        this.set_theme_mode(m, cx);
+                    })),
+            );
+        }
+
         div()
             .flex()
             .flex_col()
@@ -288,6 +317,58 @@ impl MarkDocs {
                     cx,
                     |this, cx| this.cycle_lang(cx),
                 ),
+            ))
+            .child(settings_row(
+                i18n::t("set.font"),
+                Some(format!("{fs_now:.0}")),
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(settings_button("md-cfg-font-minus", "A−".to_string(), cx, |this, cx| {
+                        this.zoom_by(-1.0, cx);
+                    }))
+                    .child(settings_button("md-cfg-font-plus", "A+".to_string(), cx, |this, cx| {
+                        this.zoom_by(1.0, cx);
+                    })),
+            ))
+            .child(settings_row(
+                i18n::t("set.ratio"),
+                Some(format!("{ratio:.2}×")),
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(settings_button("md-cfg-ratio-minus", "−".to_string(), cx, |this, cx| {
+                        let r = line_ratio() - 0.05;
+                        this.set_ratio_pref(r, cx);
+                    }))
+                    .child(settings_button("md-cfg-ratio-plus", "+".to_string(), cx, |this, cx| {
+                        let r = line_ratio() + 0.05;
+                        this.set_ratio_pref(r, cx);
+                    })),
+            ))
+            .child(settings_row(i18n::t("set.theme"), None, theme_seg))
+            .child(settings_row(
+                i18n::t("set.theme_file"),
+                Some(theme_name),
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(settings_button(
+                        "md-cfg-theme-next",
+                        i18n::t("set.next").to_string(),
+                        cx,
+                        |this, cx| {
+                            this.cycle_theme(cx);
+                        },
+                    ))
+                    .child(settings_button(
+                        "md-cfg-theme-reload",
+                        i18n::t("set.reload").to_string(),
+                        cx,
+                        |this, cx| {
+                            this.reload_theme(cx);
+                        },
+                    )),
             ))
             .child(settings_row(
                 i18n::t("cfg.markup"),
@@ -324,79 +405,59 @@ impl MarkDocs {
             .into_any_element()
     }
 
-    /// 外观：字号、行距、深浅色、外置主题
-    fn settings_appearance(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let fs_now = fs();
-        let ratio = line_ratio();
-        let theme_name = theme_file::active_name().unwrap_or_else(|| i18n::t("set.builtin").to_string());
+    /// 集成到操作系统：`.md` 文件关联的现状 + 装机 / 卸掉
+    fn settings_integration(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let installed = assoc::is_registered();
+        // 系统的「默认应用」记在 UserChoice 里，带哈希写不进去；只能提示用户去系统设置改
+        let hint = assoc::userchoice_hint(assoc::system_md_progid().as_deref());
         div()
             .flex()
             .flex_col()
             .gap_3()
             .child(settings_row(
-                i18n::t("set.font"),
-                Some(format!("{fs_now:.0}")),
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(settings_button("md-cfg-font-minus", "A−".to_string(), cx, |this, cx| {
-                        this.zoom_by(-1.0, cx);
-                    }))
-                    .child(settings_button("md-cfg-font-plus", "A+".to_string(), cx, |this, cx| {
-                        this.zoom_by(1.0, cx);
-                    })),
-            ))
-            .child(settings_row(
-                i18n::t("set.ratio"),
-                Some(format!("{ratio:.2}×")),
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(settings_button("md-cfg-ratio-minus", "−".to_string(), cx, |this, cx| {
-                        let r = line_ratio() - 0.05;
-                        this.set_ratio_pref(r, cx);
-                    }))
-                    .child(settings_button("md-cfg-ratio-plus", "+".to_string(), cx, |this, cx| {
-                        let r = line_ratio() + 0.05;
-                        this.set_ratio_pref(r, cx);
-                    })),
-            ))
-            .child(settings_row(
-                i18n::t("set.theme"),
+                i18n::t("cfg.assoc"),
                 Some(
-                    if DARK_MODE.load(Ordering::Relaxed) {
-                        i18n::t("set.dark")
+                    if installed {
+                        i18n::t("cfg.assoc_on")
                     } else {
-                        i18n::t("set.light")
+                        i18n::t("cfg.assoc_off")
                     }
                     .to_string(),
                 ),
-                settings_button("md-cfg-theme", i18n::t("set.switch").to_string(), cx, |this, cx| {
-                    this.flip_theme(cx);
-                }),
-            ))
-            .child(settings_row(
-                i18n::t("set.theme_file"),
-                Some(theme_name),
                 div()
                     .flex()
                     .gap_1()
-                    .child(settings_button("md-cfg-theme-next", i18n::t("set.next").to_string(), cx, |this, cx| {
-                        this.cycle_theme(cx);
-                    }))
-                    .child(settings_button("md-cfg-theme-reload", i18n::t("set.reload").to_string(), cx, |this, cx| {
-                        this.reload_theme(cx);
-                    })),
+                    .child(settings_button(
+                        "md-cfg-assoc-install",
+                        i18n::t("cfg.assoc_install").to_string(),
+                        cx,
+                        |this, cx| this.install_assoc(cx),
+                    ))
+                    .child(settings_button(
+                        "md-cfg-assoc-remove",
+                        i18n::t("cfg.assoc_remove").to_string(),
+                        cx,
+                        |this, cx| this.remove_assoc(cx),
+                    )),
             ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(th().muted))
+                    .child(i18n::t("cfg.assoc_tip").to_string()),
+            )
+            .when_some(hint, |col, hint| {
+                col.child(div().text_xs().text_color(rgb(th().muted)).child(hint))
+            })
             .into_any_element()
     }
 
-    /// 更新：当前版本、更新源、检查 / 安装
-    fn settings_update(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// 关于：名称 / 版本 / 许可 / 主页 + 检查更新（更新源支持 Gitee）
+    fn settings_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let pref = update::source_pref();
         let phase = update::phase();
 
-        // 三段式源选择：自动 / Gitee / GitHub
+        // 三段式源选择：自动（Gitee 优先）/ Gitee / GitHub
         let mut seg = div().flex().flex_row().gap_1();
         for (value, label) in [
             ("auto", i18n::t("cfg.source_auto")),
@@ -445,15 +506,41 @@ impl MarkDocs {
             .flex()
             .flex_col()
             .gap_3()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(th().text))
+                    .child("MarkDocs"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(th().muted))
+                    .child(i18n::t("cfg.tagline").to_string()),
+            )
             .child(settings_row(
                 i18n::fill_vars(i18n::t("cfg.current_version"), &[("v", env!("CARGO_PKG_VERSION"))]).as_str(),
                 None,
                 div(),
             ))
+            .child(settings_row(
+                i18n::t("cfg.license"),
+                None,
+                div().text_sm().text_color(rgb(th().text)).child("MIT"),
+            ))
+            .child(settings_row(
+                i18n::t("cfg.repo"),
+                None,
+                div()
+                    .text_sm()
+                    .text_color(rgb(th().accent))
+                    .child("github.com/absln/markdocs · gitee.com/absln/markdocs"),
+            ))
+            .child(div().h(px(1.0)).my_1().bg(rgb(th().status_sep)))
             .child(settings_row(i18n::t("cfg.source"), None, seg))
             .child(
                 div()
-                    .mt_1()
                     .text_sm()
                     .text_color(rgb(th().muted))
                     .child(phase_text),
@@ -632,46 +719,6 @@ fn settings_shortcuts() -> AnyElement {
                 .min_w_0()
                 .child(group_card(SHORTCUTS[2].0, SHORTCUTS[2].1)),
         )
-        .into_any_element()
-}
-
-/// 关于页
-fn settings_about() -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .text_lg()
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(rgb(th().text))
-                .child("MarkDocs"),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(rgb(th().muted))
-                .child(i18n::t("cfg.tagline").to_string()),
-        )
-        .child(settings_row(
-            i18n::fill_vars(i18n::t("cfg.current_version"), &[("v", env!("CARGO_PKG_VERSION"))]).as_str(),
-            None,
-            div(),
-        ))
-        .child(settings_row(
-            i18n::t("cfg.license"),
-            None,
-            div().text_sm().text_color(rgb(th().text)).child("MIT"),
-        ))
-        .child(settings_row(
-            i18n::t("cfg.repo"),
-            None,
-            div()
-                .text_sm()
-                .text_color(rgb(th().accent))
-                .child("github.com/absln/markdocs · gitee.com/absln/markdocs"),
-        ))
         .into_any_element()
 }
 

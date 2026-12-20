@@ -197,6 +197,76 @@ pub(crate) const DARK: Theme = Theme {
 
 pub(crate) static DARK_MODE: AtomicBool = AtomicBool::new(false);
 
+/// 主题偏好：跟随系统 / 明色 / 暗色。`DARK_MODE` 只是「现在实际画哪套配色」，
+/// 这里记的是用户选的那一项——跟随系统时明暗由窗口外观每帧校准（见 `follow_system`）。
+static THEME_MODE: std::sync::Mutex<ThemeMode> = std::sync::Mutex::new(ThemeMode::System);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    /// 存盘 / 命令行用的标识：`system` / `light` / `dark`
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            ThemeMode::System => "system",
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+        }
+    }
+
+    pub(crate) fn parse(s: &str) -> ThemeMode {
+        match s {
+            "light" => ThemeMode::Light,
+            "dark" => ThemeMode::Dark,
+            _ => ThemeMode::System,
+        }
+    }
+
+    /// 这一项钉死的明暗；跟随系统是 `None`
+    fn pinned(self) -> Option<bool> {
+        match self {
+            ThemeMode::System => None,
+            ThemeMode::Light => Some(false),
+            ThemeMode::Dark => Some(true),
+        }
+    }
+}
+
+pub(crate) fn mode() -> ThemeMode {
+    THEME_MODE.lock().map(|m| *m).unwrap_or_default()
+}
+
+/// 换主题偏好。明色/暗色立刻生效；跟随系统交给 `follow_system` 按窗口外观校准。
+pub(crate) fn set_mode(m: ThemeMode) {
+    if let Ok(mut g) = THEME_MODE.lock() {
+        *g = m;
+    }
+    if let Some(dark) = m.pinned() {
+        set_dark(dark);
+    }
+}
+
+/// 跟随系统时按窗口外观校准明暗；不是「跟随系统」就什么都不做。
+/// 每帧调一次，系统换主题能当场跟上（不必重启）。
+pub(crate) fn follow_system(system_dark: bool) {
+    if mode() == ThemeMode::System {
+        set_dark(system_dark);
+    }
+}
+
+/// 设成指定的明暗；真的变了才重算配色（`refresh` 会新泄漏一张表）。
+fn set_dark(dark: bool) {
+    if DARK_MODE.load(Ordering::Relaxed) != dark {
+        DARK_MODE.store(dark, Ordering::Relaxed);
+        refresh();
+    }
+}
+
 /// 字段名 ↔ `Theme` 字段的映射：外置主题是「按 key 覆盖」，靠它把 JSON 里的名字落到结构体上。
 ///
 /// 用一个宏生成而不是手写 30 多个 match 分支：漏一个字段就是「那个颜色改了没反应」，
@@ -255,13 +325,6 @@ define_field_access!(
 /// 这个名字是不是 `Theme` 的字段（外置主题校验用，不用真的构造一份表）。
 pub(crate) fn field_mut_at(k: &str) -> Option<()> {
     field_names().contains(&k).then_some(())
-}
-
-pub(crate) fn flip_dark() {
-    let dark = !DARK_MODE.load(Ordering::Relaxed);
-    DARK_MODE.store(dark, Ordering::Relaxed);
-    // 换底色之后要按新的内置表 + 同样的覆盖项重算一遍
-    refresh();
 }
 
 /// 外置主题的覆盖项（字段名 + 颜色值）。空 = 全用内置色。

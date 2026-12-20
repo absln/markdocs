@@ -272,8 +272,12 @@ struct MarkDocs {
     /// 字数缓存：(revision, 字数)。只在 revision 变化时重算——
     /// 100 万字文档每帧全量数一遍会把输入延迟拉起来。
     word_cache: (u64, usize),
-    /// 顶部菜单当前展开的那一组；`None` = 全部收起
-    open_menu: Option<menu::MenuId>,
+    /// 标题栏左上角那个 ☰ 菜单是否展开（三组菜单收进同一个面板）
+    menu_open: bool,
+    /// 标题栏主题下拉（跟随系统 / 明色 / 暗色）是否展开
+    theme_menu: bool,
+    /// ☰ 面板里展开的是哪一组（0 文件 / 1 编辑 / 2 视图）；`None` = 都没展开
+    open_group: Option<usize>,
     /// 菜单里展开的是哪一行的子菜单（现在是「文件 → 导出 ▸」这一行）
     open_submenu: Option<usize>,
     /// 导出面板（Ctrl+Shift+B）是否打开
@@ -543,12 +547,20 @@ impl MarkDocs {
             cx.notify();
             return;
         }
-        // 菜单下拉 / 导出面板 / 关于：Esc 先收最上层的浮层，别顺手把查找也关了
-        if self.open_menu.is_some() || self.export_panel_open || self.about_open {
-            self.open_menu = None;
+        // 菜单下拉 / 主题下拉 / 导出面板 / 关于：Esc 先收最上层的浮层，别顺手把查找也关了
+        if self.menu_open
+            || self.theme_menu
+            || self.export_panel_open
+            || self.about_open
+            || self.show_settings
+        {
+            self.menu_open = false;
+            self.theme_menu = false;
             self.open_submenu = None;
+            self.open_group = None;
             self.export_panel_open = false;
             self.about_open = false;
+            self.show_settings = false;
             cx.notify();
             return;
         }
@@ -884,11 +896,31 @@ impl MarkDocs {
         self.flip_theme(cx);
     }
 
-    /// 明暗互换（菜单项和标题栏 `◐` 按钮共用这一条路径）
+    /// 明暗互换（菜单项 Ctrl+T 和设置页里那一行共用这一条路径）。
+    /// 从「跟随系统」按下去等于明确选了当前明暗的反面，所以偏好会落成 `light` / `dark`。
     fn flip_theme(&mut self, cx: &mut Context<Self>) {
-        theme::flip_dark();
-        let dark = DARK_MODE.load(Ordering::Relaxed);
-        self.status = Some(if dark { "深色主题" } else { "浅色主题" }.to_string());
+        let dark = !DARK_MODE.load(Ordering::Relaxed);
+        self.set_theme_mode(
+            if dark {
+                theme::ThemeMode::Dark
+            } else {
+                theme::ThemeMode::Light
+            },
+            cx,
+        );
+    }
+
+    /// 换主题偏好：`跟随系统` 交给每帧校准，明色/暗色立刻生效
+    fn set_theme_mode(&mut self, m: theme::ThemeMode, cx: &mut Context<Self>) {
+        theme::set_mode(m);
+        self.status = Some(
+            match m {
+                theme::ThemeMode::System => "主题：跟随系统",
+                theme::ThemeMode::Light => "主题：明色",
+                theme::ThemeMode::Dark => "主题：暗色",
+            }
+            .to_string(),
+        );
         // 记住选择：下次启动不用再切一次
         ui_save();
         cx.notify();
@@ -961,6 +993,24 @@ impl MarkDocs {
         }
     }
 
+    /// 设置 → 集成到操作系统：把 `.md` 关联到本程序（当前用户级，不需要管理员）
+    fn install_assoc(&mut self, cx: &mut Context<Self>) {
+        self.status = Some(match register_extension() {
+            Ok(msg) => msg,
+            Err(e) => format!("关联失败：{e}"),
+        });
+        cx.notify();
+    }
+
+    /// 设置 → 集成到操作系统：还原 `.md` 原来的关联
+    fn remove_assoc(&mut self, cx: &mut Context<Self>) {
+        self.status = Some(match unregister_extension() {
+            Ok(msg) => msg,
+            Err(e) => format!("解除关联失败：{e}"),
+        });
+        cx.notify();
+    }
+
     /// 改行距：所有标签重排一遍再落盘
     fn set_ratio_pref(&mut self, ratio: f32, cx: &mut Context<Self>) {
         set_line_ratio(ratio);
@@ -1020,16 +1070,19 @@ impl MarkDocs {
     ) {
         self.export_panel_open = !self.export_panel_open;
         if self.export_panel_open {
-            self.open_menu = None;
+            self.menu_open = false;
+            self.theme_menu = false;
             self.open_submenu = None;
+            self.open_group = None;
         }
         cx.notify();
     }
 
     /// 顶部菜单项的统一分派：调用既有的动作方法，不复制编辑逻辑
     fn run_menu(&mut self, action: menu::MenuAction, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_menu = None;
+        self.menu_open = false;
         self.open_submenu = None;
+        self.open_group = None;
         match action {
             menu::MenuAction::NewTab => self.new_tab(window, cx),
             menu::MenuAction::OpenFile | menu::MenuAction::Import => {
@@ -2235,10 +2288,12 @@ impl MarkDocs {
         {
             return;
         }
-        // 菜单展开时点正文任意处：只收起菜单，不挪光标
-        if self.open_menu.is_some() {
-            self.open_menu = None;
+        // 菜单 / 主题下拉展开时点正文任意处：只收起它们，不挪光标
+        if self.menu_open || self.theme_menu {
+            self.menu_open = false;
+            self.theme_menu = false;
             self.open_submenu = None;
+            self.open_group = None;
             cx.notify();
             return;
         }
@@ -2964,11 +3019,26 @@ fn main() {
     let _ = files;
     // 主题、字号、行距、语法标记：命令行环境变量优先（截图取证用），否则读上次的选择
     let saved = ui_load();
+    // 主题偏好：新文件有 `mode=`；老文件只有 `dark=0/1`，按它推成 light / dark
+    match &saved.theme_mode {
+        Some(m) => theme::set_mode(theme::ThemeMode::parse(m)),
+        None => {
+            if let Some(d) = saved.dark {
+                theme::set_mode(if d {
+                    theme::ThemeMode::Dark
+                } else {
+                    theme::ThemeMode::Light
+                });
+            }
+        }
+    }
     match std::env::var("MARKDOCS_DARK") {
         Ok(v) => DARK_MODE.store(v != "0", Ordering::Relaxed),
         Err(_) => {
-            if let Some(d) = saved.dark {
-                DARK_MODE.store(d, Ordering::Relaxed);
+            if saved.theme_mode.is_none() {
+                if let Some(d) = saved.dark {
+                    DARK_MODE.store(d, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -3229,7 +3299,9 @@ fn main() {
                     confirm_overwrite: false,
                     draft_last: None,
                     word_cache: (u64::MAX, 0),
-                    open_menu: None,
+                    menu_open: false,
+                    theme_menu: false,
+                    open_group: None,
                     open_submenu: None,
                     export_panel_open: std::env::var("MARKDOCS_EXPORT_PANEL")
                         .map(|v| v == "1")
@@ -3625,21 +3697,15 @@ fn main() {
                         cx.notify();
                     });
                 }
-                // 调试入口：MARKDOCS_MENU="file|edit|view|export" 启动即展开对应菜单
+                // 调试入口：MARKDOCS_MENU="1"（或 file/edit/view/export）启动即展开左上角菜单
                 // （菜单截图用；合成点击在 CI 里打不到真实窗口）
                 if let Ok(spec) = std::env::var("MARKDOCS_MENU") {
                     view.update(cx, |v, cx| {
-                        v.open_menu = match spec.trim().to_ascii_lowercase().as_str() {
-                            "file" | "文件" => Some(menu::MenuId::File),
-                            "edit" | "编辑" => Some(menu::MenuId::Edit),
-                            "view" | "视图" => Some(menu::MenuId::View),
-                            // 导出组已并入文件组：这个别名顺带把「导出 ▸」子菜单展开
-                            "export" | "导出" => Some(menu::MenuId::File),
-                            _ => None,
-                        };
-                        if v.open_menu == Some(menu::MenuId::File)
-                            && matches!(spec.trim().to_ascii_lowercase().as_str(), "export" | "导出")
-                        {
+                        let spec = spec.trim().to_ascii_lowercase();
+                        // 菜单已经收成一个 ☰：任何非空值都只是「打开它」
+                        v.menu_open = !spec.is_empty() && spec != "0";
+                        // 导出组在文件组里：这个别名顺带把「导出 ▸」子菜单展开
+                        if v.menu_open && matches!(spec.as_str(), "export" | "导出") {
                             v.open_submenu = menu::items(menu::MenuId::File)
                                 .iter()
                                 .position(|e| e.children().is_some());
