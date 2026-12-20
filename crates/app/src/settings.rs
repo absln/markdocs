@@ -8,7 +8,7 @@
 //! 2. 主题、语言、更新源这类东西是「偶尔进来改一次」，放在常驻浮层里反而挡视线；
 //! 3. 快捷键和关于本来没地方放，现在归位。
 
-use gpui::{AnyElement, Context, Window, div, px, rgb, rgba};
+use gpui::{AnyElement, Context, Window, div, px, relative, rgb, rgba};
 
 use crate::theme::{DARK_MODE, fs, line_ratio, markup_always, th};
 use crate::update;
@@ -158,6 +158,9 @@ impl MarkDocs {
             .occlude()
             .w(px(860.0))
             .h(px(560.0))
+            // 窗口被拉小的时候整块跟着缩：面板比窗口还高就会把底部的「关闭」裁掉
+            .max_w(relative(0.94))
+            .max_h(relative(0.92))
             .flex()
             .flex_col()
             .rounded(px(12.0))
