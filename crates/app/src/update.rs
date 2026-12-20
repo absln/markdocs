@@ -17,7 +17,6 @@ use std::time::Duration;
 /// Gitee 镜像仓库（`gitee.com/absln/markdocs`）。国内网络下 `github.com`、
 /// `raw.githubusercontent.com`、`objects.githubusercontent.com` 经常整段超时，
 /// 只有 `api.github.com` 与 `gitee.com` 稳定可达，所以 Gitee 排在所有源前面。
-pub const GITEE_ROOT: &str = "https://gitee.com/absln/markdocs";
 /// 清单源①：Gitee 仓库根上的 `latest-gitee.json`（Gitee 侧的包地址与 sha256，一份独立清单，
 /// 免得同一份清单里混着两个域的下载地址、哪边挂了都要重发）
 pub const GITEE_MANIFEST: &str = "https://gitee.com/absln/markdocs/raw/master/latest-gitee.json";
@@ -90,6 +89,33 @@ pub fn take_message() -> Option<String> {
     MSG.lock().ok().and_then(|mut m| m.take())
 }
 
+/// 用户在「设置 → 更新」里选的源：`auto` / `gitee` / `github`。
+///
+/// 只影响**顺序**，不影响集合：排在后面的源仍然兜底，所以选了 GitHub 也不会在
+/// github 不通时彻底查不到更新。启动时从 `ui.txt` 的 `source=` 读回这个值。
+static SOURCE_PREF: Mutex<String> = Mutex::new(String::new());
+
+/// 记住用户选的源（`auto` / `gitee` / `github`，别的值一律当 `auto`）
+pub fn set_source_pref(value: &str) {
+    let v = match value {
+        "gitee" | "github" | "auto" => value,
+        _ => "auto",
+    };
+    if let Ok(mut g) = SOURCE_PREF.lock() {
+        *g = v.to_string();
+    }
+}
+
+/// 当前生效的源偏好；没设过就是 `auto`
+pub fn source_pref() -> String {
+    SOURCE_PREF
+        .lock()
+        .map(|g| g.clone())
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "auto".to_string())
+}
+
 /// 本次要依次尝试的清单地址。
 ///
 /// 顺序是有讲究的：`MARKDOCS_UPDATE_URL` 一旦显式给了就只认它（演练 / 内网镜像不能被
@@ -101,13 +127,21 @@ pub fn manifest_urls() -> Vec<String> {
             return vec![custom];
         }
     }
-    vec![
-        GITEE_MANIFEST.to_string(),
-        API_MANIFEST.to_string(),
-        DEFAULT_MANIFEST.to_string(),
-        JSDELIVR_MANIFEST.to_string(),
-        CARGO_MANIFEST.to_string(),
-    ]
+    // 选了 GitHub 时把 GitHub 那几条提前，但 Gitee 仍留在最后兜底；
+    // `auto` 与 `gitee` 都把 Gitee 放最前（这台机器上它最可能通）。
+    let gitee_first = source_pref() != "github";
+    let mut out = Vec::with_capacity(5);
+    if gitee_first {
+        out.push(GITEE_MANIFEST.to_string());
+    }
+    out.push(API_MANIFEST.to_string());
+    out.push(DEFAULT_MANIFEST.to_string());
+    out.push(JSDELIVR_MANIFEST.to_string());
+    out.push(CARGO_MANIFEST.to_string());
+    if !gitee_first {
+        out.push(GITEE_MANIFEST.to_string());
+    }
+    out
 }
 
 /// 从清单文本里抽一个 `"key": "value"` 字符串（不引 JSON 库：这几个源的结构固定，
@@ -599,6 +633,34 @@ pub fn install(zip: &std::path::Path) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("起 helper 失败：{e}"))?;
     Ok(())
+}
+
+/// 改「启动时自动检查」这个开关：直接改 `ui.txt` 的 `update=` 行，别的行原样保留。
+///
+/// 不走 `ui_save`：那个函数只写它认识的那几个键，会把这一行冲掉。
+pub fn set_auto_check(on: bool) {
+    let Some(path) = crate::persist::ui_file() else {
+        return;
+    };
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    let line = format!("update={}", u8::from(on));
+    let mut out: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for l in old.lines() {
+        if l.trim_start().starts_with("update=") {
+            out.push(line.clone());
+            replaced = true;
+        } else {
+            out.push(l.to_string());
+        }
+    }
+    if !replaced {
+        out.push(line);
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&path, out.join("\n") + "\n");
 }
 
 /// 自动检查的开关：`MARKDOCS_UPDATE_CHECK=1` 或 `ui.txt` 里 `update=1`

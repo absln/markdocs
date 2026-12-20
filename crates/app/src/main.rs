@@ -52,6 +52,7 @@ mod pdf;
 mod picgo;
 mod persist;
 mod render;
+mod settings;
 mod single;
 mod status;
 mod tab;
@@ -249,6 +250,8 @@ struct MarkDocs {
     show_recent: bool,
     /// 标题栏右下角 `⚙` 的设置浮层是否显示
     show_settings: bool,
+    /// 设置窗当前分类（`settings.rs`）
+    settings_tab: settings::SettingsTab,
     /// Ctrl+P 快速打开：项目全库索引 + 过滤串
     palette: palette::Palette,
     /// 标签栏：每格对应一个标签，**当前活动那一格是 `None`**（它的状态在下面的活动字段里）。
@@ -944,8 +947,12 @@ impl MarkDocs {
 
     /// 标题栏 `⚙`：设置浮层开关
     fn toggle_settings(&mut self, cx: &mut Context<Self>) {
-        self.show_settings = !self.show_settings;
-        cx.notify();
+        if self.show_settings {
+            self.show_settings = false;
+            cx.notify();
+        } else {
+            self.open_settings(cx);
+        }
     }
 
     /// 改行距：所有标签重排一遍再落盘
@@ -2108,6 +2115,18 @@ impl MarkDocs {
         cx.notify();
     }
 
+    /// 切「启动时自动检查更新」：只改 `ui.txt` 的 `update=`，下次启动生效
+    fn toggle_auto_update(&mut self, cx: &mut Context<Self>) {
+        let on = !update::auto_check_enabled();
+        update::set_auto_check(on);
+        self.status = Some(format!(
+            "{}：{}",
+            i18n::t("cfg.auto_update"),
+            if on { i18n::t("set.on") } else { i18n::t("set.off") }
+        ));
+        cx.notify();
+    }
+
     /// 装更新：先把内存里「开着哪些标签」落盘（新版本起来照着恢复），有脏标签直接拒绝。
     fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match update::phase() {
@@ -2960,6 +2979,10 @@ fn main() {
     if let Some(m) = saved.markup_always {
         set_markup_always(m);
     }
+    // 更新源偏好（`ui.txt` 的 `source=`）：只影响清单的尝试顺序，见 `update::manifest_urls`
+    if let Some(src) = &saved.update_source {
+        update::set_source_pref(src);
+    }
     // 外置主题：先把目录和示例备好，再把上次选的那套装回去（都没有就用内置配色）
     theme_file::seed_example();
     if let Some(t) = &saved.theme {
@@ -3189,6 +3212,7 @@ fn main() {
                         && !recent_load().is_empty(),
                     tabs: vec![None],
                     active_tab: 0,
+                    settings_tab: settings::SettingsTab::default(),
                     show_settings: std::env::var("MARKDOCS_SETTINGS")
                         .map(|v| v == "1")
                         .unwrap_or(false),
