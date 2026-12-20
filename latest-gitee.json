@@ -1,1 +1,31 @@
-{"version":"0.2.2","url":"https://gitee.com/absln/markdocs/releases/download/v0.2.2/MarkDocs-0.2.2-win64.zip","sha256":"76e1c409b2e49c7265f64b94cbfbcbe743373886fb7552490f656b4a34b28cc6","sha256_url":"https://gitee.com/absln/markdocs/releases/download/v0.2.2/MarkDocs-0.2.2-win64.zip.sha256","size":5978614}
+{
+  "schema": 1,
+  "releases": [
+    {
+      "version": "0.2.4",
+      "date": "2026-12-20T11:07:40Z",
+      "assets": [
+        {
+          "name": "MarkDocs-0.2.4-linux-arm64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.4/MarkDocs-0.2.4-linux-arm64.tar.gz",
+          "digest": "sha256:c98d53511e47cab6126fbb3e895705c89c6b861076f15e41bb71f64e7c51cc69"
+        },
+        {
+          "name": "MarkDocs-0.2.4-linux-x64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.4/MarkDocs-0.2.4-linux-x64.tar.gz",
+          "digest": "sha256:1816d6c354cf1154aa161cabb60abc20573dc3ea1811f90236c146b5442f2a39"
+        },
+        {
+          "name": "MarkDocs-0.2.4-win64-arm64.zip",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.4/MarkDocs-0.2.4-win64-arm64.zip",
+          "digest": "sha256:9a4af49118c19f2d5d78ae1f40944a150466a7388914c8024b3f8dce57d809ec"
+        },
+        {
+          "name": "MarkDocs-0.2.4-win64.zip",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.4/MarkDocs-0.2.4-win64.zip",
+          "digest": "sha256:ae87ed235c04f5ee0629a0273f8f3fa49d3696046a5a9a4bfb57e88a14a4bd42"
+        }
+      ]
+    }
+  ]
+}
