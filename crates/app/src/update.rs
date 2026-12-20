@@ -20,6 +20,10 @@ use std::time::Duration;
 /// 清单源①：Gitee 仓库根上的 `latest-gitee.json`（Gitee 侧的包地址与 sha256，一份独立清单，
 /// 免得同一份清单里混着两个域的下载地址、哪边挂了都要重发）
 pub const GITEE_MANIFEST: &str = "https://gitee.com/absln/markdocs/raw/master/latest-gitee.json";
+/// 清单源⓪：CNB 镜像（`cnb.cool/absln/markdocs`）的 `latest` release 里那份，由 `Sync to CNB`
+/// 现产，资产地址指回 cnb.cool。走腾讯云 CDN，国内很少超时，所以排在最前面。
+pub const CNB_MANIFEST: &str =
+    "https://cnb.cool/absln/markdocs/-/releases/latest/download/latest.json";
 /// 清单源②：GitHub REST API 的「最新 release」。这是 GitHub 侧唯一稳定可达的域名，
 /// 缺点是有 60 次/小时的匿名配额，正常一天查几次完全够。
 pub const API_MANIFEST: &str = "https://api.github.com/repos/absln/markdocs/releases/latest";
@@ -104,16 +108,16 @@ pub fn take_message() -> Option<String> {
     MSG.lock().ok().and_then(|mut m| m.take())
 }
 
-/// 用户在「设置 → 更新」里选的源：`auto` / `gitee` / `github`。
+/// 用户在「设置 → 更新」里选的源：`auto` / `cnb` / `gitee` / `github`。
 ///
 /// 只影响**顺序**，不影响集合：排在后面的源仍然兜底，所以选了 GitHub 也不会在
 /// github 不通时彻底查不到更新。启动时从 `ui.txt` 的 `source=` 读回这个值。
 static SOURCE_PREF: Mutex<String> = Mutex::new(String::new());
 
-/// 记住用户选的源（`auto` / `gitee` / `github`，别的值一律当 `auto`）
+/// 记住用户选的源（`auto` / `cnb` / `gitee` / `github`，别的值一律当 `auto`）
 pub fn set_source_pref(value: &str) {
     let v = match value {
-        "gitee" | "github" | "auto" => value,
+        "gitee" | "github" | "cnb" | "auto" => value,
         _ => "auto",
     };
     if let Ok(mut g) = SOURCE_PREF.lock() {
@@ -134,27 +138,42 @@ pub fn source_pref() -> String {
 /// 本次要依次尝试的清单地址。
 ///
 /// 顺序是有讲究的：`MARKDOCS_UPDATE_URL` 一旦显式给了就只认它（演练 / 内网镜像不能被
-/// 线上源抢跑），否则按「国内可达性」从高到低排——Gitee 清单 → API → release 静态清单
-/// → jsDelivr → raw。Gitee 排第一是因为它在这台机器上是唯一稳定可达的托管站。
+/// 线上源抢跑），否则按「国内可达性」从高到低排——CNB 清单 → Gitee 清单 → API →
+/// release 静态清单 → jsDelivr → raw。CNB 与 Gitee 排前面是因为它们在这台机器上最稳。
 pub fn manifest_urls() -> Vec<String> {
     if let Ok(custom) = std::env::var("MARKDOCS_UPDATE_URL") {
         if !custom.trim().is_empty() {
             return vec![custom];
         }
     }
-    // 选了 GitHub 时把 GitHub 那几条提前，但 Gitee 仍留在最后兜底；
-    // `auto` 与 `gitee` 都把 Gitee 放最前（这台机器上它最可能通）。
-    let gitee_first = source_pref() != "github";
-    let mut out = Vec::with_capacity(5);
-    if gitee_first {
-        out.push(GITEE_MANIFEST.to_string());
-    }
-    out.push(API_MANIFEST.to_string());
-    out.push(DEFAULT_MANIFEST.to_string());
-    out.push(JSDELIVR_MANIFEST.to_string());
-    out.push(CARGO_MANIFEST.to_string());
-    if !gitee_first {
-        out.push(GITEE_MANIFEST.to_string());
+    // 选中哪条就把它提到最前，其余按可达性兜底；`auto` 走 CNB 打头这条路。
+    let mut out = Vec::with_capacity(6);
+    match source_pref().as_str() {
+        "github" => {
+            out.push(API_MANIFEST.to_string());
+            out.push(DEFAULT_MANIFEST.to_string());
+            out.push(JSDELIVR_MANIFEST.to_string());
+            out.push(CARGO_MANIFEST.to_string());
+            out.push(CNB_MANIFEST.to_string());
+            out.push(GITEE_MANIFEST.to_string());
+        }
+        "gitee" => {
+            out.push(GITEE_MANIFEST.to_string());
+            out.push(CNB_MANIFEST.to_string());
+            out.push(API_MANIFEST.to_string());
+            out.push(DEFAULT_MANIFEST.to_string());
+            out.push(JSDELIVR_MANIFEST.to_string());
+            out.push(CARGO_MANIFEST.to_string());
+        }
+        // `auto` 与 `cnb`
+        _ => {
+            out.push(CNB_MANIFEST.to_string());
+            out.push(GITEE_MANIFEST.to_string());
+            out.push(API_MANIFEST.to_string());
+            out.push(DEFAULT_MANIFEST.to_string());
+            out.push(JSDELIVR_MANIFEST.to_string());
+            out.push(CARGO_MANIFEST.to_string());
+        }
     }
     out
 }
@@ -305,23 +324,24 @@ fn platform_archive_ext() -> &'static str {
     }
 }
 
+/// 三个镜像站的下载根：路径形状（`releases/download/<tag>/<asset>`）三家一致，
+/// 所以只换主机名就能拼出同一个资产的三个地址。
+const HOST_CNB: &str = "https://cnb.cool/absln/markdocs/-/releases/download";
+const HOST_GITEE: &str = "https://gitee.com/absln/markdocs/releases/download";
+const HOST_GITHUB: &str = "https://github.com/absln/markdocs/releases/download";
+
 /// 按当前平台拼发布资产地址（模板里的 `win64` 只对 Windows x64 成立，四个平台得现拼）
-fn release_url_for(ver: &str, gitee: bool) -> String {
-    let host = if gitee {
-        "https://gitee.com/absln/markdocs/releases/download"
-    } else {
-        "https://github.com/absln/markdocs/releases/download"
-    };
+fn release_url_for(ver: &str, host: &str) -> String {
     format!(
         "{host}/v{ver}/MarkDocs-{ver}-{PLATFORM}{}",
         platform_archive_ext()
     )
 }
 
-/// 安装包要依次尝试的地址：清单自带的那个排第一，然后 Gitee 模板、GitHub 模板。
+/// 安装包要依次尝试的地址：清单自带的那个排第一，然后 CNB、Gitee、GitHub 模板。
 ///
-/// 为什么两个模板都留着：清单可能是 GitHub 侧给的（`latest.json` 里写死了 github.com），
-/// 而这台机器根本连不上 github.com——这时换成同版本同名的 Gitee 资产就能下下来。
+/// 为什么模板都留着：清单可能是 GitHub 侧给的（`latest.json` 里写死了 github.com），
+/// 而这台机器根本连不上 github.com——这时换成同版本同名的 CNB / Gitee 资产就能下下来。
 /// `MARKDOCS_UPDATE_PKG` 一旦显式给了就只认它（演练用）。
 pub fn package_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
     if let Ok(custom) = std::env::var("MARKDOCS_UPDATE_PKG") {
@@ -335,8 +355,9 @@ pub fn package_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
             out.push(u);
         }
     }
-    out.push(release_url_for(ver, true));
-    out.push(release_url_for(ver, false));
+    out.push(release_url_for(ver, HOST_CNB));
+    out.push(release_url_for(ver, HOST_GITEE));
+    out.push(release_url_for(ver, HOST_GITHUB));
     out.dedup();
     out.retain(|u| !u.is_empty());
     out
@@ -355,8 +376,9 @@ pub fn sha_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
             out.push(u);
         }
     }
-    out.push(format!("{}.sha256", release_url_for(ver, true)));
-    out.push(format!("{}.sha256", release_url_for(ver, false)));
+    out.push(format!("{}.sha256", release_url_for(ver, HOST_CNB)));
+    out.push(format!("{}.sha256", release_url_for(ver, HOST_GITEE)));
+    out.push(format!("{}.sha256", release_url_for(ver, HOST_GITHUB)));
     out.dedup();
     out.retain(|u| !u.is_empty());
     out
@@ -893,36 +915,38 @@ mod tests {
     }
 
     #[test]
-    fn manifest_sources_start_with_gitee() {
-        // 没设 MARKDOCS_UPDATE_URL 时首个源必须是 Gitee（这台机器上唯一稳定可达的托管站），
-        // 之后才是 GitHub 的三条路 + Cargo.toml 兜底
+    fn manifest_sources_start_with_cnb() {
+        // 没设 MARKDOCS_UPDATE_URL 时首个源必须是 CNB（腾讯云 CDN，国内最稳），
+        // 之后才是 Gitee、GitHub 的三条路 + Cargo.toml 兜底
         if std::env::var("MARKDOCS_UPDATE_URL").is_err() {
             let urls = manifest_urls();
-            assert!(urls[0].starts_with("https://gitee.com/"), "{:?}", urls);
+            assert!(urls[0].starts_with("https://cnb.cool/"), "{:?}", urls);
+            assert!(urls[1].starts_with("https://gitee.com/"), "{:?}", urls);
             assert!(
                 urls.iter()
                     .any(|u| u.starts_with("https://api.github.com/")),
                 "{:?}",
                 urls
             );
-            assert_eq!(urls.len(), 5);
+            assert_eq!(urls.len(), 6);
         }
     }
 
     #[test]
     fn package_candidates_carry_both_hosts() {
-        // 清单给的是 GitHub 地址时，也要留一条 Gitee 的路：这台机器连不上 github.com
+        // 清单给的是 GitHub 地址时，也要留 CNB / Gitee 的路：这台机器连不上 github.com
         let urls = package_urls(
             "9.9.9",
             Some("https://github.com/x/y/releases/download/v9.9.9/a.zip".into()),
         );
-        assert_eq!(urls.len(), 3, "{:?}", urls);
+        assert_eq!(urls.len(), 4, "{:?}", urls);
         assert!(urls[0].contains("github.com/"));
         assert!(urls.iter().any(|u| u.contains("gitee.com/")), "{:?}", urls);
+        assert!(urls.iter().any(|u| u.contains("cnb.cool/")), "{:?}", urls);
         assert!(urls.iter().all(|u| u.contains("9.9.9")), "{:?}", urls);
-        // 清单没给地址：Gitee 在前、GitHub 在后
+        // 清单没给地址：CNB 在前，Gitee、GitHub 跟着
         let plain = package_urls("9.9.9", None);
-        assert!(plain[0].starts_with("https://gitee.com/"), "{:?}", plain);
+        assert!(plain[0].starts_with("https://cnb.cool/"), "{:?}", plain);
         let sha = sha_urls("9.9.9", None);
         assert!(sha[0].ends_with(".sha256"), "{:?}", sha);
         assert!(sha.iter().all(|u| u.contains(PLATFORM)), "{:?}", sha);
