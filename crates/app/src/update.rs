@@ -184,14 +184,52 @@ pub struct Manifest {
     pub version: String,
     pub zip_url: Option<String>,
     pub sha_url: Option<String>,
+    /// schema 1 清单里内联的摘要（`sha256:<hex>`）。有它就不用再拉 `.sha256` 文件，
+    /// 三款应用（FastCompare / DbGlass / MarkDocs）共用一份清单格式。
+    pub digest: Option<String>,
 }
 
-/// 解析清单文本。支持三种真实存在的形状：
+/// 解析清单文本。支持四种真实存在的形状：
+/// - 统一的 `latest.json`（`{"schema":1,"releases":[{"version","assets":[{"name","url","digest"}]}]}`）
 /// - GitHub release API 的 JSON（`tag_name` + `assets[].browser_download_url`）
-/// - 我们自己发布的 `latest.json`（`version` + `url` + `sha256`）
+/// - 老的自产 `latest.json`（`version` + `url` + `sha256_url`，0.2.2 及更早）
 /// - 仓库根 `Cargo.toml`（只有版本，包地址回落到模板）
 pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
-    // ① release API：tag_name 带 `v` 前缀
+    // ① 统一清单（schema 1）：三款应用同一个形状，摘要内联，不再依赖 `.sha256` 资产
+    if text.contains("\"schema\"") && text.contains("\"releases\"") {
+        let version = json_str(text, "version")
+            .ok_or_else(|| "清单里没有 version".to_string())?
+            .trim_start_matches('v')
+            .to_string();
+        // assets 只取第一个 http 地址；多平台时优先带 win64 / windows 的那个
+        let urls: Vec<String> = {
+            let mut out = Vec::new();
+            let mut rest = text;
+            while let Some(v) = json_str(rest, "url") {
+                if v.starts_with("http") && !out.contains(&v) {
+                    out.push(v.clone());
+                }
+                match rest.find(&v) {
+                    Some(i) => rest = &rest[i + v.len()..],
+                    None => break,
+                }
+            }
+            out
+        };
+        let zip_url = urls
+            .iter()
+            .find(|u| u.contains("win64") || u.contains("windows"))
+            .or_else(|| urls.first())
+            .cloned();
+        let digest = json_str(text, "digest").filter(|d| d.starts_with("sha256:"));
+        return Ok(Manifest {
+            version,
+            zip_url,
+            sha_url: None,
+            digest,
+        });
+    }
+    // ② release API：tag_name 带 `v` 前缀
     if text.contains("\"tag_name\"") {
         let tag = json_str(text, "tag_name").ok_or_else(|| "release 里没有 tag_name".to_string())?;
         let version = tag.trim().trim_start_matches('v').to_string();
@@ -213,9 +251,10 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
             version,
             zip_url,
             sha_url,
+            digest: None,
         });
     }
-    // ② 自产 latest.json
+    // ③ 老的扁平 latest.json（0.2.2 及更早发的那种）
     if text.contains("\"version\"") && !text.contains("[workspace.package]") {
         let version = json_str(text, "version").ok_or_else(|| "清单里没有 version".to_string())?;
         let zip_url = json_str(text, "url")
@@ -228,13 +267,15 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
             version,
             zip_url,
             sha_url,
+            digest: None,
         });
     }
-    // ③ Cargo.toml
+    // ④ Cargo.toml
     Ok(Manifest {
         version: version_from_manifest(text)?,
         zip_url: None,
         sha_url: None,
+        digest: None,
     })
 }
 
@@ -548,15 +589,25 @@ fn check_and_download() -> Result<Option<(String, PathBuf)>, String> {
     if compare_versions(&remote, current_version()) != std::cmp::Ordering::Greater {
         return Ok(None);
     }
-    let sha_text = fetch_first(
-        &sha_urls(&remote, m.sha_url.clone()),
-        MANIFEST_TIMEOUT_MS,
-        "校验文件",
-    )
-    .map_err(|e| format!("{e}（先确认 v{remote} 的 release 里挂了 .sha256）"))?;
-    netlog(&format!("校验文件到手 {} 字节", sha_text.len()));
-    let want = parse_sha_line(&String::from_utf8_lossy(&sha_text))
-        .ok_or_else(|| "校验文件里没有 sha256".to_string())?;
+    // 摘要优先用清单内联的那份（schema 1）；老清单没有才去拉 `.sha256`
+    let want = match m.digest.clone() {
+        Some(d) => {
+            let hex = d.trim_start_matches("sha256:").trim().to_ascii_lowercase();
+            netlog("摘要来自清单（schema 1）");
+            hex
+        }
+        None => {
+            let sha_text = fetch_first(
+                &sha_urls(&remote, m.sha_url.clone()),
+                MANIFEST_TIMEOUT_MS,
+                "校验文件",
+            )
+            .map_err(|e| format!("{e}（先确认 v{remote} 的 release 里挂了 .sha256）"))?;
+            netlog(&format!("校验文件到手 {} 字节", sha_text.len()));
+            parse_sha_line(&String::from_utf8_lossy(&sha_text))
+                .ok_or_else(|| "校验文件里没有 sha256".to_string())?
+        }
+    };
 
     set_phase(Phase::Downloading { ver: remote.clone() });
     say(format!("正在下载 {remote}…"));
@@ -743,6 +794,32 @@ mod tests {
         assert_eq!(m.version, "0.2.2");
         assert!(m.zip_url.unwrap().ends_with("MarkDocs-0.2.2-win64.zip"));
         assert!(m.sha_url.unwrap().ends_with(".sha256"));
+    }
+
+    #[test]
+    fn parses_schema1_manifest() {
+        // 三款应用统一后的清单：摘要内联，不再挂 .sha256 资产
+        let text = r#"{
+  "schema": 1,
+  "releases": [
+    {
+      "version": "0.3.0",
+      "date": "2026-12-20",
+      "assets": [
+        {
+          "name": "MarkDocs-0.3.0-win64.zip",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.3.0/MarkDocs-0.3.0-win64.zip",
+          "digest": "sha256:3f1c0d"
+        }
+      ]
+    }
+  ]
+}"#;
+        let m = parse_manifest(text).unwrap();
+        assert_eq!(m.version, "0.3.0");
+        assert!(m.zip_url.unwrap().ends_with("MarkDocs-0.3.0-win64.zip"));
+        assert_eq!(m.sha_url, None);
+        assert_eq!(m.digest.as_deref(), Some("sha256:3f1c0d"));
     }
 
     #[test]

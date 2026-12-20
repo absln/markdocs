@@ -1,60 +1,98 @@
-# 发布与更新
+# 发布与部署契约（FastCompare / DbGlass / MarkDocs 三仓共用）
 
-自更新链路只有三样东西，名字都不能改：
+三款应用是同一套基础架构的三个实例：同样的 crate 分层（`*-core` + `*-app`）、同样的
+版本真源、同样的打包脚本、同样的清单格式、同样的 CI/release 两个作业。
+**下面这些文件在三仓库里逐字节相同**，改一处就必须三处一起改：
 
-| 角色 | 位置 |
+| 文件 | 作用 |
 | --- | --- |
-| 版本清单 | `https://raw.githubusercontent.com/absln/markdocs/master/Cargo.toml` 里 `[workspace.package] version` |
-| 发布包 | GitHub Release `v<版本>` 下的 `MarkDocs-<版本>-win64.zip` |
-| 校验文件 | 同上的 `MarkDocs-<版本>-win64.zip.sha256` |
+| `tools/release/make-manifest.mjs` | 生成 `schema 1` 清单（`latest.json` / `latest-gitee.json`） |
+| `scripts/release.ps1` | 本地一条命令出包（编译 → 打包 → 清单 → 可选打 tag 推送） |
+| `scripts/ci/locate-fxc.ps1` | CI 上找 Windows SDK 的 `fxc.exe`（GPUI 的 HLSL 要用）+ 路径重映射 |
+| `.github/workflows/ci.yml` | fmt + clippy（带注解）+ test（带注解）+ audit + Windows release 闸门 |
+| `.github/workflows/release.yml` | `build`（调 `scripts/release.ps1`）→ `publish`（发版 + 提交清单） |
 
-客户端（`crates/app/src/update.rs`）的顺序是：读清单 → 比版本 → 下 sha256 → 下 zip → 校验 → 等退出后替换 exe →
+每个仓库只允许在两处写自己的名字：`scripts/release.ps1` 顶部的 `$cfg`，
+以及两个 workflow 顶部的 `env:` 块。除此之外不应该有差异。
 
-重启恢复标签。**下载失败就不提示「有新版本」**，所以发版漏了资产只会表现为「检查更新失败」，不会把人引到一个空链接。
+## 版本真源
 
-## 发一个版本
+只有一处：根 `Cargo.toml` 的 `[workspace.package].version`。
+应用内比较、git tag、清单里的 `version`、发布资产名，四处必须是同一个数；
+`release.yml` 的 `Check version matches the tag` 和 `scripts/release.ps1 -Push` 都会校这一条。
 
-1. 改 `Cargo.toml` 的 `[workspace.package] version`（唯一的版本真源），`docs/CHANGELOG.md` 补一节。
-2. 本地过一遍：`cargo test --workspace`。
-3. 提交后打标签并推：
+## 产物与命名
 
-   ```powershell
-   git tag v0.2.0
-   git push origin master --tags
-   ```
-
-4. `.github/workflows/release.yml` 自动跑：测试 → `package.ps1` → 校验「标签 == Cargo.toml 版本」→ 建 Release 并上传 zip 与 `.sha256`。
-   标签和版本不一致会直接失败，避免发出去的包和清单对不上。
-
-`master` 上的 `Cargo.toml` 一改，客户端就会认为有新版本；所以**先确认能打包，再改版本号推上去**，或者干脆在补丁分支上调好再合。
-
-## 本地打包
-
-```powershell
-.\package.ps1              # 构建 + 出 dist\MarkDocs-<版本>-win64.zip 与 .sha256
-.\package.ps1 -SkipBuild   # 已经有 target\release\markdocs-app.exe 时
+```
+<App>-<version>-<platform>.zip        # Windows 绿色包
+<App>-<version>-<platform>.zip.sha256 # 与 sha256sum 输出同格式
+latest.json                            # 清单（GitHub 下载地址）
+latest-gitee.json                      # 清单（Gitee 下载地址，DbGlass 换成 CNB）
 ```
 
-zip 根目录是 `MarkDocs.exe` + `README.md`（+ `LICENSE`），helper 就是按这个结构找 exe 的。
+`<platform>` 目前是 `windows-x64`（FastCompare / DbGlass）和 `win64`（MarkDocs），
+客户端就是按资产名里的这个子串认领自己那一份，**不要随手改**。
 
-## 演练自更新（不动线上）
+## 清单格式（schema 1）
 
-用假发布服务器顶掉三个地址即可，不用真的发版：
-
-```powershell
-$env:MARKDOCS_UPDATE_URL = 'http://127.0.0.1:18081/Cargo.toml'
-$env:MARKDOCS_UPDATE_PKG = 'http://127.0.0.1:18081/MarkDocs-{ver}-win64.zip'
-$env:MARKDOCS_UPDATE_SHA = 'http://127.0.0.1:18081/MarkDocs-{ver}-win64.zip.sha256'
-$env:MARKDOCS_UPDATE_CHECK = '1'
-$env:MARKDOCS_NETLOG = '1'     # 日志写到 %TEMP%\markdocs-net.log
+```json
+{
+  "schema": 1,
+  "releases": [
+    {
+      "version": "0.1.4",
+      "date": "2026-12-20T00:00:00Z",
+      "assets": [
+        { "name": "MarkDocs-0.1.4-win64.zip",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.1.4/MarkDocs-0.1.4-win64.zip",
+          "digest": "sha256:…" }
+      ]
+    }
+  ]
+}
 ```
 
-## 自动检查
+只列本次版本的资产（`make-manifest.mjs` 会按 `-<version>-` 过滤，dist 里留着的历史包不会混进来）。
+客户端装之前核对 `digest`，所以换 CDN、走镜像都不影响安全性。
 
-`%APPDATA%\MarkDocs\ui.txt` 里加一行 `update=1`，或设 `MARKDOCS_UPDATE_CHECK=1`，启动 5 秒后静查一次；有新版本只更新状态栏，不弹窗。
+三款应用的解析都在各自 `crates/*-app/src/update.rs`，都吃这份 schema 1；
+MarkDocs 还额外兼容 0.2.2 及更早发的那种扁平 `{version,url,sha256_url}`，老用户不会卡住。
 
-## 已知边界
+## 发一次版
 
-- 只发 Windows x64 绿色包，没有安装器；用户自己解压到哪儿都行。
-- 替换依赖 PowerShell（`Expand-Archive`），系统自带；helper 失败时原 exe 保持不动，重启即可重试。
-- 更新会重启进程，未保存的标签会被拒绝安装而不是静默丢改动。
+```powershell
+# 1. 改版本（唯一真源）
+#    Cargo.toml -> [workspace.package] version = "0.1.4"
+# 2. 出本地包并直接发布
+pwsh -File .\scripts\release.ps1 -Push
+```
+
+不带 `-Push` 只在本地产出 `dist\` 下的 zip / `.sha256` / 两份清单 / `VERSION.txt`；
+带 `-Push` 会校版本 → 打 `v<version>` tag → 推分支与 tag → 由 `release.yml` 出正式 release。
+
+`-SkipBuild` 复用已有 `target\release\` 产物，`-Register` 打完顺手注册文件关联（MarkDocs）。
+
+## 镜像
+
+- **Gitee**：`publish` 作业把 `latest.json` / `latest-gitee.json` 提交回默认分支，
+  客户端先读 raw 清单（国内直连 github.com 常常不通），下载地址换成 gitee。
+- **CNB**（目前只有 DbGlass）：`sync-cnb.yml` + `.github/scripts/sync-cnb-release.mjs`，
+  用 `make-manifest.mjs` 以 CNB 下载地址重出一份清单再上传。要接到另外两个仓库，
+  复制这两个文件并把 `CNB_REPOSITORY` 改成对应仓库即可。
+
+## 本地与 CI 必须同构
+
+`scripts/release.ps1` 是唯一的打包实现：本地跑它、CI 的 `build` 作业也跑它。
+所以本地包和 CI 包同名、同结构、同摘要口径，出问题可以直接对照。
+不要在 workflow 里另写一段打包 PowerShell——那是上一代的写法，已经清掉了。
+
+## 本仓差异（其余按上面的契约）
+
+- 资产名用 `win64`（`MarkDocs-<ver>-win64.zip`），历史上就是这个串，客户端按它认领，别改成 `windows-x64`。
+- 仍然同时发布 `<zip>.sha256`：0.2.2 及更早的客户端只会「下清单 → 比版本 → 下 .sha256 → 下 zip」，
+  靠这个文件校验；新客户端改成直接读清单里的 `digest`，两代都能跑。
+- 清单除 release 资产外还放在仓库根（`latest.json` / `latest-gitee.json`）：Gitee raw 与 jsDelivr
+  都读根目录那份，`scripts/release.ps1` 的 `CopyManifestToRoot` 负责同步。
+- 老客户端（≤0.2.2）还能从 `Cargo.toml` 的 `[workspace.package] version` 取版本，
+  所以**先确认能打包，再改版本号推上去**，否则 master 一改就等于对外宣布有新版本。
+- `package.ps1` 现在只是 `scripts/release.ps1` 的兼容入口（`-SkipBuild` / `-Register` 照旧可用）。
