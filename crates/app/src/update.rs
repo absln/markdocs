@@ -511,18 +511,19 @@ pub fn sha256_hex(data: &[u8]) -> String {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
     ];
-    let mut chunks = data.chunks_exact(64);
-    for c in &mut chunks {
+    // as_chunks 让编译器知道块长是 64 的常量，省掉运行期的余数检查
+    let (blocks, rest) = data.as_chunks::<64>();
+    for c in blocks {
         sha256_into(&mut state, c);
     }
-    let rest = chunks.remainder();
     let mut tail: Vec<u8> = rest.to_vec();
     tail.push(0x80);
     while tail.len() % 64 != 56 {
         tail.push(0);
     }
     tail.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
-    for c in tail.chunks_exact(64) {
+    let (tail_blocks, _) = tail.as_chunks::<64>();
+    for c in tail_blocks {
         sha256_into(&mut state, c);
     }
     state.iter().map(|w| format!("{w:08x}")).collect()

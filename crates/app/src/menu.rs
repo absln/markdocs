@@ -426,7 +426,8 @@ mod tests {
     fn menu_folds_into_a_single_icon() {
         // 菜单收成一个 ☰ 之后：三组仍然存在、各自有名字，面板只从图标左边一点点开始
         assert_eq!(MENUS.len(), 3);
-        assert!(PANEL_LEFT >= 0.0 && PANEL_LEFT < 40.0);
+        let panel_left = PANEL_LEFT;
+        assert!((0.0..40.0).contains(&panel_left));
         // 图标（36）+ 品牌（132）+ 面板（248）放得进 700 宽的窗口
         let icon = 36.0;
         assert!(

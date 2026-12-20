@@ -929,7 +929,7 @@ impl MarkDocs {
         match theme_file::set_active(name.as_deref()) {
             Ok(()) => {
                 self.status = Some(match &name {
-                    Some(n) => i18n::fill(i18n::t("status.theme"), "name", &n),
+                    Some(n) => i18n::fill(i18n::t("status.theme"), "name", n),
                     None => i18n::fill(i18n::t("status.theme"), "name", i18n::t("set.builtin")),
                 });
             }
@@ -1471,7 +1471,7 @@ impl MarkDocs {
             }
         }
         let md = self.editor.document_text();
-        let ok = match std::fs::write(&path, md) {
+        match std::fs::write(&path, md) {
             Ok(_) => {
                 self.saved_rev = self.editor.revision;
                 // 换了目录，相对路径图片的解析基准也要跟着换
@@ -1497,8 +1497,7 @@ impl MarkDocs {
                 self.status = Some(format!("保存失败{hint}：{e} · Ctrl+S 重试"));
                 false
             }
-        };
-        ok
+        }
     }
 
     /// 脏内容写一份崩溃草稿。节流规则：同一 revision 不写、两版之间至少 3 秒。

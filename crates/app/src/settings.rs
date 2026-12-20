@@ -16,18 +16,13 @@ use crate::*;
 
 /// 设置窗左侧的分类。四项，顺序固定：
 /// 通用 → 快捷键 → 集成到操作系统 → 关于（「关于」里放检查更新，更新源支持 Gitee）。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum SettingsTab {
+    #[default]
     General,
     Shortcuts,
     Integration,
     About,
-}
-
-impl Default for SettingsTab {
-    fn default() -> Self {
-        SettingsTab::General
-    }
 }
 
 impl SettingsTab {

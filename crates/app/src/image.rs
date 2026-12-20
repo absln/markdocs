@@ -165,10 +165,7 @@ pub(crate) fn load_image(
 
 /// 远程图：抓字节 → 解码。失败写表，冷却期内调用方连这里都不该进。
 pub(crate) fn load_remote(url: &str) -> Option<Arc<RenderImage>> {
-    match fetch_remote(url) {
-        Ok(img) => Some(img),
-        Err(()) => None,
-    }
+    fetch_remote(url).ok()
 }
 
 /// 抓 + 解码，失败顺手记表。返回 Err 表示「这次没拿到」，具体原因不细分
