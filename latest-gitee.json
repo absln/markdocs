@@ -2,28 +2,28 @@
   "schema": 1,
   "releases": [
     {
-      "version": "0.2.4",
-      "date": "2026-12-20T11:07:40Z",
+      "version": "0.2.5",
+      "date": "2026-12-20T12:29:21Z",
       "assets": [
         {
-          "name": "MarkDocs-0.2.4-linux-arm64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.4/MarkDocs-0.2.4-linux-arm64.tar.gz",
-          "digest": "sha256:c98d53511e47cab6126fbb3e895705c89c6b861076f15e41bb71f64e7c51cc69"
+          "name": "MarkDocs-0.2.5-linux-arm64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.5/MarkDocs-0.2.5-linux-arm64.tar.gz",
+          "digest": "sha256:5285d83e52f8468391d502775c6cb1835bc361f7cf5ab6fba01ff4a009dfa6f3"
         },
         {
-          "name": "MarkDocs-0.2.4-linux-x64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.4/MarkDocs-0.2.4-linux-x64.tar.gz",
-          "digest": "sha256:1816d6c354cf1154aa161cabb60abc20573dc3ea1811f90236c146b5442f2a39"
+          "name": "MarkDocs-0.2.5-linux-x64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.5/MarkDocs-0.2.5-linux-x64.tar.gz",
+          "digest": "sha256:609f96d238be7f976cbbc748ae0975ffcf6a0b72860b493ba10e53eace99169c"
         },
         {
-          "name": "MarkDocs-0.2.4-win64-arm64.zip",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.4/MarkDocs-0.2.4-win64-arm64.zip",
-          "digest": "sha256:9a4af49118c19f2d5d78ae1f40944a150466a7388914c8024b3f8dce57d809ec"
+          "name": "MarkDocs-0.2.5-win64-arm64.zip",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.5/MarkDocs-0.2.5-win64-arm64.zip",
+          "digest": "sha256:07b93cbf2efb918ce43564b6e4b5036b061d4cb2d914e477395a2a01d627a230"
         },
         {
-          "name": "MarkDocs-0.2.4-win64.zip",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.4/MarkDocs-0.2.4-win64.zip",
-          "digest": "sha256:ae87ed235c04f5ee0629a0273f8f3fa49d3696046a5a9a4bfb57e88a14a4bd42"
+          "name": "MarkDocs-0.2.5-win64.zip",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.5/MarkDocs-0.2.5-win64.zip",
+          "digest": "sha256:f8d6e68cdeb8e109ffdaff233a8a44ebdd5f304807b08fc7dae126b86a18f892"
         }
       ]
     }
