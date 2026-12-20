@@ -60,7 +60,8 @@ impl SettingsTab {
     }
 }
 
-/// 快捷键表：`(分组, 键, 说明键)`。只列真正绑了的，别把「计划中的」写进来。
+/// 快捷键表：`(分组, 键, 说明键)`。只列真正绑了的（`main.rs` 的 `cx.bind_keys` 是唯一真相，
+/// 这里抄错就会在界面上骗人——有测试盯着 `Ctrl+` 和「说明键存在」两条）。
 const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "cfg.sc.file",
@@ -70,6 +71,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+S", "menu.save"),
             ("Ctrl+Shift+S", "menu.save_as"),
             ("Ctrl+W", "menu.close_tab"),
+            ("Ctrl+Tab", "cfg.sc.next_tab"),
         ],
     ),
     (
@@ -81,19 +83,21 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+H", "menu.replace"),
             ("Ctrl+A", "menu.select_all"),
             ("Ctrl+B", "menu.bold"),
+            ("Ctrl+P", "cfg.sc.palette"),
         ],
     ),
     (
         "cfg.sc.view",
         &[
-            ("Ctrl+/", "cfg.sc.source"),
+            ("Ctrl+/", "menu.source"),
             ("Ctrl+Shift+O", "menu.outline"),
-            ("Ctrl+Shift+E", "menu.nav"),
-            ("Ctrl+Shift+B", "cfg.sc.export"),
+            ("Ctrl+Shift+N", "menu.nav"),
+            ("Ctrl+Shift+B", "menu.export_panel"),
+            ("Ctrl+T", "menu.theme_toggle"),
             ("Ctrl+,", "cfg.title"),
-            ("Ctrl+=", "cfg.sc.zoom_in"),
-            ("Ctrl+-", "cfg.sc.zoom_out"),
-            ("Ctrl+0", "cfg.sc.zoom_reset"),
+            ("Ctrl+=", "menu.zoom_in"),
+            ("Ctrl+-", "menu.zoom_out"),
+            ("Ctrl+0", "menu.zoom_reset"),
         ],
     ),
 ];

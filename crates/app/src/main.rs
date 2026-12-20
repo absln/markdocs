@@ -130,6 +130,7 @@ actions!(
         ToggleBacklinks,
         RenameFile,
         ToggleSource,
+        OpenSettings,
     ]
 );
 
@@ -946,6 +947,11 @@ impl MarkDocs {
     }
 
     /// 标题栏 `⚙`：设置浮层开关
+    /// Ctrl+,：设置窗的键盘入口（标题栏 ⚙ 和它同一处）
+    fn open_settings_action(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(cx);
+    }
+
     fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         if self.show_settings {
             self.show_settings = false;
@@ -3109,6 +3115,7 @@ fn main() {
             KeyBinding::new("ctrl-shift-i", ToggleBacklinks, None),
             KeyBinding::new("ctrl-shift-m", RenameFile, None),
         KeyBinding::new("ctrl-/", ToggleSource, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
         ]);
 
         // 初始窗口尺寸要乘显示器缩放：gpui 0.3.0 的 `Bounds::centered` 按**物理像素**开窗，

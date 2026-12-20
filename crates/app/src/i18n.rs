@@ -167,6 +167,8 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("cfg.sc.view", "视图", "View"),
     ("cfg.sc.source", "整篇源码 / 渲染互切", "Toggle source mode"),
     ("cfg.sc.export", "导出面板", "Export panel"),
+    ("cfg.sc.next_tab", "下一个标签", "Next tab"),
+    ("cfg.sc.palette", "命令面板", "Command palette"),
     ("cfg.sc.zoom_in", "放大字号", "Zoom in"),
     ("cfg.sc.zoom_out", "缩小字号", "Zoom out"),
     ("cfg.sc.zoom_reset", "字号复位", "Reset zoom"),
