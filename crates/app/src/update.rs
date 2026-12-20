@@ -32,17 +32,33 @@ pub const JSDELIVR_MANIFEST: &str = "https://cdn.jsdelivr.net/gh/absln/markdocs@
 pub const CARGO_MANIFEST: &str =
     "https://raw.githubusercontent.com/absln/markdocs/master/Cargo.toml";
 
-/// 发布包模板（由 .github/workflows/release.yml 产出，文件名不能改）
-pub const RELEASE_URL: &str =
-    "https://github.com/absln/markdocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip";
-/// 校验文件（同目录，内容 `sha256  文件名`，由 package.ps1 生成）
-pub const SHA_URL: &str =
-    "https://github.com/absln/markdocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip.sha256";
-/// Gitee 侧的同一份包与校验文件（资产名一致，方便两边互为备份）
-pub const GITEE_RELEASE_URL: &str =
-    "https://gitee.com/absln/markdocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip";
-pub const GITEE_SHA_URL: &str =
-    "https://gitee.com/absln/markdocs/releases/download/v{ver}/MarkDocs-{ver}-win64.zip.sha256";
+/// 本机要下载哪个包：资产名里带这个子串的那份就是它。
+/// 发布流水线按同样的四个串出包（`-Platform win64` 这种），两边必须一致。
+pub const PLATFORM: &str = if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+    "win64"
+} else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+    "win64-arm64"
+} else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    "linux-x64"
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    "linux-arm64"
+} else {
+    // macOS 等暂不发布：给一个不会命中任何资产的名字，检查更新时就报「没有这个平台的包」
+    "unsupported"
+};
+
+/// 资产名是否属于本机这一份：`PLATFORM` 之后必须紧跟扩展名。
+/// `win64` 不能把 `win64-arm64` 也认走——这正是加 arm64 之后最容易踩的坑。
+fn asset_is_for_this_platform(name: &str) -> bool {
+    match name.find(PLATFORM) {
+        Some(i) => {
+            let rest = &name[i + PLATFORM.len()..];
+            rest.starts_with(".zip") || rest.starts_with(".tar.gz")
+        }
+        None => false,
+    }
+}
+
 
 /// 清单请求超时：一个源 5s 没回话就换下一个，四个源最坏 20s，界面只在状态栏转圈
 const MANIFEST_TIMEOUT_MS: i32 = 5000;
@@ -201,7 +217,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
             .ok_or_else(|| "清单里没有 version".to_string())?
             .trim_start_matches('v')
             .to_string();
-        // assets 只取第一个 http 地址；多平台时优先带 win64 / windows 的那个
+        // assets 里挑本机那一份（win64 / win64-arm64 / linux-x64 / linux-arm64）
         let urls: Vec<String> = {
             let mut out = Vec::new();
             let mut rest = text;
@@ -218,7 +234,8 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
         };
         let zip_url = urls
             .iter()
-            .find(|u| u.contains("win64") || u.contains("windows"))
+            .find(|u| asset_is_for_this_platform(u))
+            .or_else(|| urls.iter().find(|u| u.ends_with(".zip")))
             .or_else(|| urls.first())
             .cloned();
         let digest = json_str(text, "digest").filter(|d| d.starts_with("sha256:"));
@@ -239,12 +256,12 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
         let urls = download_urls(text);
         let zip_url = urls
             .iter()
-            .find(|u| u.ends_with(".zip") && u.contains("win64"))
+            .find(|u| asset_is_for_this_platform(u))
             .or_else(|| urls.iter().find(|u| u.ends_with(".zip")))
             .cloned();
         let sha_url = urls
             .iter()
-            .find(|u| u.ends_with(".zip.sha256") && u.contains("win64"))
+            .find(|u| u.ends_with(".sha256") && asset_is_for_this_platform(u))
             .or_else(|| urls.iter().find(|u| u.ends_with(".sha256")))
             .cloned();
         return Ok(Manifest {
@@ -279,6 +296,24 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
     })
 }
 
+/// 本机这一份的扩展名：Linux 出 `.tar.gz`，Windows 出 `.zip`
+fn platform_archive_ext() -> &'static str {
+    if PLATFORM.starts_with("linux") { ".tar.gz" } else { ".zip" }
+}
+
+/// 按当前平台拼发布资产地址（模板里的 `win64` 只对 Windows x64 成立，四个平台得现拼）
+fn release_url_for(ver: &str, gitee: bool) -> String {
+    let host = if gitee {
+        "https://gitee.com/absln/markdocs/releases/download"
+    } else {
+        "https://github.com/absln/markdocs/releases/download"
+    };
+    format!(
+        "{host}/v{ver}/MarkDocs-{ver}-{PLATFORM}{}",
+        platform_archive_ext()
+    )
+}
+
 /// 安装包要依次尝试的地址：清单自带的那个排第一，然后 Gitee 模板、GitHub 模板。
 ///
 /// 为什么两个模板都留着：清单可能是 GitHub 侧给的（`latest.json` 里写死了 github.com），
@@ -296,8 +331,8 @@ pub fn package_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
             out.push(u);
         }
     }
-    out.push(GITEE_RELEASE_URL.replace("{ver}", ver));
-    out.push(RELEASE_URL.replace("{ver}", ver));
+    out.push(release_url_for(ver, true));
+    out.push(release_url_for(ver, false));
     out.dedup();
     out.retain(|u| !u.is_empty());
     out
@@ -316,8 +351,8 @@ pub fn sha_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
             out.push(u);
         }
     }
-    out.push(GITEE_SHA_URL.replace("{ver}", ver));
-    out.push(SHA_URL.replace("{ver}", ver));
+    out.push(format!("{}.sha256", release_url_for(ver, true)));
+    out.push(format!("{}.sha256", release_url_for(ver, false)));
     out.dedup();
     out.retain(|u| !u.is_empty());
     out
@@ -868,7 +903,26 @@ mod tests {
         let plain = package_urls("9.9.9", None);
         assert!(plain[0].starts_with("https://gitee.com/"), "{:?}", plain);
         let sha = sha_urls("9.9.9", None);
-        assert!(sha[0].ends_with(".zip.sha256"), "{:?}", sha);
+        assert!(sha[0].ends_with(".sha256"), "{:?}", sha);
+        assert!(sha.iter().all(|u| u.contains(PLATFORM)), "{:?}", sha);
+    }
+
+    #[test]
+    fn platform_pick_does_not_confuse_arm64_with_x64() {
+        // `win64` 是 `win64-arm64` 的前缀：必须靠「紧跟扩展名」把两者分开
+        assert_eq!(
+            asset_is_for_this_platform("MarkDocs-0.2.2-win64-arm64.zip"),
+            PLATFORM == "win64-arm64"
+        );
+        assert!(asset_is_for_this_platform(&format!("MarkDocs-0.2.2-{PLATFORM}.zip")));
+        assert!(!asset_is_for_this_platform("MarkDocs-0.2.2-macos-x64.zip"));
+        // 校验文件（`.zip.sha256`）也算本平台
+        assert!(asset_is_for_this_platform(&format!("MarkDocs-0.2.2-{PLATFORM}.zip.sha256")));
+        // 四平台串必须和 release.yml 的 matrix 一一对应
+        assert!(
+            matches!(PLATFORM, "win64" | "win64-arm64" | "linux-x64" | "linux-arm64"),
+            "PLATFORM={PLATFORM}"
+        );
     }
 
     #[test]
