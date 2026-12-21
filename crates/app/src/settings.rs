@@ -1,18 +1,35 @@
-//! 系统设置对话框（对齐 DbGlass 的形状）：点标题栏的 `⚙` 弹出一个居中的框，
-//! 左边是分类，右边是那一页的内容，底部只有「关闭」——
-//! 每一项都是「改完立刻生效」，没有「应用 / 取消」两套状态。
+//! 设置：**独立子窗口**（对齐 DbGlass 的 Options 窗）。
 //!
-//! 为什么从「标题栏下的小浮层」改成对话框：
-//! 1. 条目已经涨到十来个（字号、行距、主题、主题文件、语言、语法标记、更新源、自动检查、
-//!    快捷键、关于），浮层再往下长会把正文挤掉；
-//! 2. 主题、语言、更新源这类东西是「偶尔进来改一次」，放在常驻浮层里反而挡视线；
-//! 3. 快捷键和关于本来没地方放，现在归位。
+//! 以前它是一个盖在主窗上的居中浮层，两个毛病都出在「浮层」这个形态上：
+//! 1. 浮层只能让主窗重画——打开那一帧要跑 `.md` 关联检查（三次 `reg query`），整窗当场僵住；
+//! 2. 浮层盖不到标题栏就没法关，盖到了就连最小化 / 最大化 / 关闭一起遮掉，
+//!    用户看到的是「一开设置，窗口按钮全没了」。
+//!
+//! 换成独立窗口之后这两件事都不成立：开窗只是拉起第二个 HWND，主窗该画什么画什么；
+//! 设置窗自带标题栏与三个窗口按钮（`window_chrome::window_buttons`），Esc / 「关闭」都能收。
+//!
+//! 状态怎么分：
+//! - 视图状态（当前在哪一页）在 `SettingsWindow` 自己身上；
+//! - 真正被改的东西（主题、字号、语言、关联、更新）都还在 `MarkDocs` 上，
+//!   所以设置窗持一个 `WeakEntity<MarkDocs>`，按一下就把动作甩回主视图，
+//!   主视图 `cx.notify()` 自己的窗口、设置窗 `cx.notify()` 自己——两边同一帧刷新。
 
-use gpui::{AnyElement, Context, Window, div, px, relative, rgb, rgba};
+use gpui::{
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, IntoElement, Render, WeakEntity, Window,
+    WindowBounds, WindowOptions, div, px, rgb, size,
+};
 
 use crate::theme::{fs, line_ratio, markup_always, th};
 use crate::update;
 use crate::*;
+
+/// 设置窗默认尺寸（逻辑像素）。880×640 和 DbGlass 的 860×620 同一量级：
+/// 左边分类 172，右边正文还剩 700，八行设置不会挤成两行。
+const SETTINGS_W: f32 = 880.0;
+const SETTINGS_H: f32 = 640.0;
+/// 再小就没法放「标签 + 右侧控件」了
+const SETTINGS_MIN_W: f32 = 720.0;
+const SETTINGS_MIN_H: f32 = 480.0;
 
 /// 设置窗左侧的分类。四项，顺序固定：
 /// 通用 → 快捷键 → 集成到操作系统 → 关于（「关于」里放检查更新，更新源支持 CNB / Gitee / GitHub）。
@@ -94,32 +111,47 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
-impl MarkDocs {
-    /// 打开设置窗（标题栏 `⚙` 与 `Ctrl+,` 都走这里）
-    pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
-        self.show_settings = true;
-        // 关联现状要跑 `reg query`：开窗时刷一次，之后只在切页/装机后刷
-        self.refresh_assoc_cache();
-        cx.notify();
+/// 设置窗的视图。只持有「在哪一页」和焦点句柄，设置项本身都在 `MarkDocs` 上。
+pub(crate) struct SettingsWindow {
+    /// 主视图。窗口关掉时 `MarkDocs` 可能先没了，所以用弱引用。
+    app: WeakEntity<MarkDocs>,
+    tab: SettingsTab,
+    focus: FocusHandle,
+}
+
+impl SettingsWindow {
+    fn new(app: WeakEntity<MarkDocs>, tab: SettingsTab, cx: &mut Context<Self>) -> Self {
+        Self {
+            app,
+            tab,
+            focus: cx.focus_handle(),
+        }
     }
 
-    /// 整块设置对话框。调用方把它挂在根节点最后，盖住正文。
-    pub(crate) fn settings_dialog(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let th = *th();
-        let tab = self.settings_tab;
+    fn markdocs(&self) -> Option<Entity<MarkDocs>> {
+        self.app.upgrade()
+    }
 
-        // 左列分类
+    /// 关设置窗：把主视图上的句柄清掉，再关这个窗口（句柄留着会指向已死的窗口）。
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(app) = self.markdocs() {
+            app.update(cx, |app, _| app.settings_window = None);
+        }
+        window.remove_window();
+    }
+
+    /// 左列分类
+    fn nav(&self, cx: &mut Context<Self>) -> AnyElement {
+        let th = *th();
+        let tab = self.tab;
         let mut nav = div()
             .flex()
             .flex_col()
             .gap_1()
-            .w(px(168.0))
+            .w(px(172.0))
             .flex_none()
-            .p_3();
+            .py_3()
+            .px_2();
         for t in SettingsTab::ALL {
             let active = t == tab;
             nav = nav.child(
@@ -133,153 +165,34 @@ impl MarkDocs {
                     .cursor_pointer()
                     .text_sm()
                     .text_color(rgb(if active { th.accent } else { th.text }))
-                    .bg(rgb(if active { th.code_bg } else { th.on_accent }))
+                    .bg(rgb(if active { th.code_bg } else { th.page }))
                     .hover(|s| s.bg(rgb(th.code_bg)))
                     .child(t.title())
-                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                        this.settings_tab = t;
-                        // 关联现状要读注册表：切到那一页时刷一次，不放进绘制路径
-                        if t == SettingsTab::Integration {
-                            this.refresh_assoc_cache();
+                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                        this.tab = t;
+                        // 关联现状要读注册表：切到那一页时后台刷一次，不放绘制路径、也不卡点击
+                        if t == SettingsTab::Integration
+                            && let Some(app) = this.markdocs()
+                        {
+                            app.update(cx, |app, cx| app.refresh_assoc_cache_async(window, cx));
                         }
                         cx.notify();
                     })),
             );
         }
-
-        // 右侧内容
-        let body = match tab {
-            SettingsTab::General => self.settings_general(cx),
-            SettingsTab::Shortcuts => settings_shortcuts(),
-            SettingsTab::Integration => self.settings_integration(cx),
-            SettingsTab::About => self.settings_about(cx),
-        };
-
-        let panel = div()
-            .id("md-settings-panel")
-            // 面板必须自己吃掉点击：底下的正文会顺手把光标挪走
-            .occlude()
-            .w(px(860.0))
-            .h(px(560.0))
-            // 窗口被拉小的时候整块跟着缩：面板比窗口还高就会把底部的「关闭」裁掉
-            .max_w(relative(0.94))
-            .max_h(relative(0.92))
-            .flex()
-            .flex_col()
-            .rounded(px(12.0))
-            .bg(rgb(th.on_accent))
-            .shadow_lg()
-            .border_1()
+        nav.border_r_1()
             .border_color(rgb(th.status_sep))
-            // 标题条
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .h(px(48.0))
-                    .flex_none()
-                    .border_b_1()
-                    .border_color(rgb(th.status_sep))
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(rgb(th.text))
-                            .child(i18n::t("cfg.title")),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(th.muted))
-                            .child(format!("MarkDocs {}", env!("CARGO_PKG_VERSION"))),
-                    ),
-            )
-            // 主体：左分类 + 右内容
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .child(nav.border_r_1().border_color(rgb(th.status_sep)))
-                    .child(
-                        div()
-                            .id("md-cfg-body")
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .flex_1()
-                            .min_w_0()
-                            .p_4()
-                            .overflow_hidden()
-                            .child(body),
-                    ),
-            )
-            // 底部
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .h(px(56.0))
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(rgb(th.status_sep))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(th.muted))
-                            .child(i18n::t("set.hint")),
-                    )
-                    .child(
-                        div()
-                            .id("md-cfg-close")
-                            .px_4()
-                            .py_1()
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .text_sm()
-                            .text_color(rgb(th.on_accent))
-                            .bg(rgb(th.accent))
-                            .child(i18n::t("cfg.close"))
-                            .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                                this.show_settings = false;
-                                cx.notify();
-                            })),
-                    ),
-            );
-
-        // 遮罩：点空白处关掉
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(th.mask))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
-                    this.show_settings = false;
-                    cx.notify();
-                }),
-            )
-            .child(panel)
             .into_any_element()
     }
 
     /// 通用：语言、字号、行距、主题样式、主题文件、语法标记、启动时自动检查更新
-    fn settings_general(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn page_general(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let fs_now = fs();
         let ratio = line_ratio();
         let auto = update::auto_check_enabled();
         let theme_name =
             theme_file::active_name().unwrap_or_else(|| i18n::t("set.builtin").to_string());
+        let app = self.app.clone();
 
         // 主题样式三选一：跟随系统 / 明色 / 暗色（和标题栏 ☀ 下拉是同一份状态）
         let mut theme_seg = div().flex().flex_row().gap_1();
@@ -289,6 +202,7 @@ impl MarkDocs {
             theme::ThemeMode::Dark,
         ] {
             let picked = theme::mode() == m;
+            let weak = app.clone();
             theme_seg = theme_seg.child(
                 div()
                     .id(format!("md-cfg-mode-{}", m.as_str()))
@@ -305,8 +219,11 @@ impl MarkDocs {
                         theme::ThemeMode::Light => i18n::t("set.light"),
                         theme::ThemeMode::Dark => i18n::t("set.dark"),
                     })
-                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                        this.set_theme_mode(m, cx);
+                    .on_click(cx.listener(move |_this, _: &gpui::ClickEvent, _, cx| {
+                        if let Some(app) = weak.upgrade() {
+                            app.update(cx, |app, cx| app.set_theme_mode(m, cx));
+                        }
+                        cx.notify();
                     })),
             );
         }
@@ -321,8 +238,9 @@ impl MarkDocs {
                 settings_button(
                     "md-cfg-lang",
                     i18n::t("set.next").to_string(),
+                    &app,
                     cx,
-                    |this, cx| this.cycle_lang(cx),
+                    |app, cx| app.cycle_lang(cx),
                 ),
             ))
             .child(settings_row(
@@ -334,18 +252,16 @@ impl MarkDocs {
                     .child(settings_button(
                         "md-cfg-font-minus",
                         "A−".to_string(),
+                        &app,
                         cx,
-                        |this, cx| {
-                            this.zoom_by(-1.0, cx);
-                        },
+                        |app, cx| app.zoom_by(-1.0, cx),
                     ))
                     .child(settings_button(
                         "md-cfg-font-plus",
                         "A+".to_string(),
+                        &app,
                         cx,
-                        |this, cx| {
-                            this.zoom_by(1.0, cx);
-                        },
+                        |app, cx| app.zoom_by(1.0, cx),
                     )),
             ))
             .child(settings_row(
@@ -357,19 +273,21 @@ impl MarkDocs {
                     .child(settings_button(
                         "md-cfg-ratio-minus",
                         "−".to_string(),
+                        &app,
                         cx,
-                        |this, cx| {
+                        |app, cx| {
                             let r = line_ratio() - 0.05;
-                            this.set_ratio_pref(r, cx);
+                            app.set_ratio_pref(r, cx);
                         },
                     ))
                     .child(settings_button(
                         "md-cfg-ratio-plus",
                         "+".to_string(),
+                        &app,
                         cx,
-                        |this, cx| {
+                        |app, cx| {
                             let r = line_ratio() + 0.05;
-                            this.set_ratio_pref(r, cx);
+                            app.set_ratio_pref(r, cx);
                         },
                     )),
             ))
@@ -383,18 +301,16 @@ impl MarkDocs {
                     .child(settings_button(
                         "md-cfg-theme-next",
                         i18n::t("set.next").to_string(),
+                        &app,
                         cx,
-                        |this, cx| {
-                            this.cycle_theme(cx);
-                        },
+                        |app, cx| app.cycle_theme(cx),
                     ))
                     .child(settings_button(
                         "md-cfg-theme-reload",
                         i18n::t("set.reload").to_string(),
+                        &app,
                         cx,
-                        |this, cx| {
-                            this.reload_theme(cx);
-                        },
+                        |app, cx| app.reload_theme(cx),
                     )),
             ))
             .child(settings_row(
@@ -411,8 +327,9 @@ impl MarkDocs {
                     } else {
                         i18n::t("set.on").to_string()
                     },
+                    &app,
                     cx,
-                    |this, cx| this.toggle_markup_always(cx),
+                    |app, cx| app.toggle_markup_always(cx),
                 ),
             ))
             .child(settings_row(
@@ -430,57 +347,68 @@ impl MarkDocs {
                         i18n::t("set.on")
                     }
                     .to_string(),
+                    &app,
                     cx,
-                    |this, cx| this.toggle_auto_update(cx),
+                    |app, cx| app.toggle_auto_update(cx),
                 ),
             ))
             .into_any_element()
     }
 
     /// 集成到操作系统：`.md` 文件关联的现状 + 装机 / 卸掉
-    fn settings_integration(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // 现状走缓存：绘制路径不跑 `reg query`（关联状态只在开窗 / 切页 / 装机后刷新）
-        let (installed, current) = self
-            .assoc_cache
-            .clone()
-            .unwrap_or((assoc::is_registered(), assoc::system_md_progid()));
+    fn page_integration(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // 现状走缓存：绘制路径绝不跑 `reg query`。缓存还没回来（开窗/切页的头一两帧）
+        // 就显示「检查中」，不要在绘制里补一次同步查询——那正是之前开设置卡顿的来源。
+        let cached = self
+            .markdocs()
+            .map(|app| app.read(cx).assoc_cache.clone())
+            .unwrap_or(None);
+        let installed = cached
+            .as_ref()
+            .map(|(installed, _)| *installed)
+            .unwrap_or(false);
+        let state_text = if cached.is_none() {
+            i18n::t("cfg.assoc_checking")
+        } else if installed {
+            i18n::t("cfg.assoc_on")
+        } else {
+            i18n::t("cfg.assoc_off")
+        };
         // 系统的「默认应用」记在 UserChoice 里，带哈希写不进去；只能提示用户去系统设置改
-        let hint = assoc::userchoice_hint(current.as_deref());
+        let hint = cached
+            .as_ref()
+            .and_then(|(_, current)| assoc::userchoice_hint(current.as_deref()));
+        let app = self.app.clone();
         div()
             .flex()
             .flex_col()
             .gap_3()
             .child(settings_row(
                 i18n::t("cfg.assoc"),
-                Some(
-                    if installed {
-                        i18n::t("cfg.assoc_on")
-                    } else {
-                        i18n::t("cfg.assoc_off")
-                    }
-                    .to_string(),
-                ),
+                Some(state_text.to_string()),
                 div()
                     .flex()
                     .gap_1()
                     .child(settings_button(
                         "md-cfg-assoc-install",
                         i18n::t("cfg.assoc_install").to_string(),
+                        &app,
                         cx,
-                        |this, cx| this.install_assoc(cx),
+                        |app, cx| app.install_assoc(cx),
                     ))
                     .child(settings_button(
                         "md-cfg-assoc-remove",
                         i18n::t("cfg.assoc_remove").to_string(),
+                        &app,
                         cx,
-                        |this, cx| this.remove_assoc(cx),
+                        |app, cx| app.remove_assoc(cx),
                     )),
             ))
             .child(
                 div()
                     .text_xs()
                     .text_color(rgb(th().muted))
-                    .child(i18n::t("cfg.assoc_tip").to_string()),
+                    .child(i18n::t("cfg.assoc_tip")),
             )
             .when_some(hint, |col, hint| {
                 col.child(div().text_xs().text_color(rgb(th().muted)).child(hint))
@@ -489,9 +417,10 @@ impl MarkDocs {
     }
 
     /// 关于：名称 / 版本 / 许可 / 主页 + 检查更新（更新源支持 CNB / Gitee / GitHub）
-    fn settings_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn page_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let pref = update::source_pref();
         let phase = update::phase();
+        let app = self.app.clone();
 
         // 四段式源选择：自动（CNB 优先）/ CNB / Gitee / GitHub
         let mut seg = div().flex().flex_row().gap_1();
@@ -503,6 +432,7 @@ impl MarkDocs {
         ] {
             let picked = pref == value;
             let v = value.to_string();
+            let weak = app.clone();
             seg = seg.child(
                 div()
                     .id(format!("md-cfg-src-{value}"))
@@ -515,22 +445,21 @@ impl MarkDocs {
                     .bg(rgb(if picked { th().accent } else { th().code_bg }))
                     .hover(|s| s.bg(rgb(th().status_sep)))
                     .child(label)
-                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |_this, _: &gpui::ClickEvent, _, cx| {
                         update::set_source_pref(&v);
                         crate::persist::ui_save();
-                        this.status = Some(format!(
-                            "{} {}",
-                            i18n::t("cfg.source"),
-                            if v == "github" {
-                                "GitHub"
-                            } else if v == "gitee" {
-                                "Gitee"
-                            } else if v == "cnb" {
-                                "CNB"
-                            } else {
-                                i18n::t("cfg.source_auto")
-                            }
-                        ));
+                        let name = match v.as_str() {
+                            "github" => "GitHub",
+                            "gitee" => "Gitee",
+                            "cnb" => "CNB",
+                            _ => i18n::t("cfg.source_auto"),
+                        };
+                        if let Some(app) = weak.upgrade() {
+                            app.update(cx, |app, cx| {
+                                app.status = Some(format!("{} {}", i18n::t("cfg.source"), name));
+                                cx.notify();
+                            });
+                        }
                         cx.notify();
                     })),
             );
@@ -560,7 +489,7 @@ impl MarkDocs {
                 div()
                     .text_sm()
                     .text_color(rgb(th().muted))
-                    .child(i18n::t("cfg.tagline").to_string()),
+                    .child(i18n::t("cfg.tagline")),
             )
             .child(settings_row(
                 i18n::fill_vars(
@@ -600,18 +529,218 @@ impl MarkDocs {
                     .child(settings_button(
                         "md-cfg-check",
                         i18n::t("cfg.check").to_string(),
+                        &app,
                         cx,
-                        |this, cx| this.check_update(cx),
+                        |app, cx| app.check_update(cx),
                     ))
                     .child(settings_button_enabled(
                         "md-cfg-install",
                         i18n::t("cfg.install").to_string(),
                         can_install,
+                        &app,
                         cx,
-                        |this, window, cx| this.install_update(window, cx),
+                        |app, cx| app.install_update(cx),
                     )),
             )
             .into_any_element()
+    }
+}
+
+impl Render for SettingsWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = *th();
+        let tab = self.tab;
+        let nav = self.nav(cx);
+        let body = match tab {
+            SettingsTab::General => self.page_general(cx),
+            SettingsTab::Shortcuts => settings_shortcuts(),
+            SettingsTab::Integration => self.page_integration(cx),
+            SettingsTab::About => self.page_about(cx),
+        };
+
+        div()
+            .id("md-settings-window")
+            // 焦点放整窗：Esc 关窗靠它收键盘事件，按钮不抢焦点
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(th.page))
+            .text_color(rgb(th.text))
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    this.close(window, cx);
+                }
+            }))
+            // 标题栏：整行可拖，右边三个窗口按钮（最小化 / 最大化 / 关闭）
+            .child(window_chrome::make_draggable(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .h(px(window_chrome::TITLEBAR_H))
+                    .w_full()
+                    .flex_none()
+                    .bg(rgb(th.outline_bg))
+                    .border_b_1()
+                    .border_color(rgb(th.status_sep))
+                    .line_height(px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .pl_3()
+                            .child(div().text_xs().text_color(rgb(th.accent)).child("◆"))
+                            .child(div().text_xs().text_color(rgb(th.muted)).child("MarkDocs"))
+                            .child(div().text_xs().text_color(rgb(th.muted)).child("·"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(th.text))
+                                    .child(i18n::t("cfg.title")),
+                            ),
+                    )
+                    .child(window_chrome::window_buttons(th)),
+            ))
+            // 主体：左分类 + 右内容（内容能滚：窗口被拉小也不会把最后几行裁掉）
+            .child(
+                div().flex().flex_row().flex_1().min_h_0().child(nav).child(
+                    div().flex().flex_col().flex_1().min_w_0().min_h_0().child(
+                        div()
+                            .id("md-cfg-body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(div().flex().flex_col().gap_2().p_4().child(body)),
+                    ),
+                ),
+            )
+            // 底部：提示 + 关闭
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px_4()
+                    .h(px(56.0))
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(rgb(th.status_sep))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(th.muted))
+                            .child(i18n::t("set.hint")),
+                    )
+                    .child(
+                        div()
+                            .id("md-cfg-close")
+                            .px_4()
+                            .py_1()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .text_sm()
+                            .text_color(rgb(th.on_accent))
+                            .bg(rgb(th.accent))
+                            .child(i18n::t("cfg.close"))
+                            .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
+                                this.close(window, cx)
+                            })),
+                    ),
+            )
+    }
+}
+
+impl MarkDocs {
+    /// 主窗要关了：把设置窗一并收掉。它是独立窗口，不跟着主窗走；
+    /// 留着的话「关掉主窗」后进程还在，用户会以为没退干净。
+    pub(crate) fn close_settings_window(&mut self, cx: &mut App) {
+        if let Some(handle) = self.settings_window.take() {
+            // 从主窗的关窗回调里直接关另一个窗口会重入 gpui 的窗口表，挪到下一拍
+            cx.defer(move |cx: &mut App| {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+    }
+
+    /// 设置窗现在开着吗（标题栏 `⚙` 的高亮用）。句柄指向已关掉的窗口时算没开。
+    pub(crate) fn settings_window_open(&self, cx: &App) -> bool {
+        self.settings_window
+            .as_ref()
+            .map(|h| h.read(cx).is_ok())
+            .unwrap_or(false)
+    }
+
+    /// 打开设置窗（标题栏 `⚙` / `Ctrl+,` / 菜单都走这里）。
+    ///
+    /// 已经开着就抬到最前，不再开第二个；句柄失效（用户拿 ✕ 关的）就当作没开。
+    /// 开窗用 `cx.defer` 挪到下一拍：在「当前窗口的 update」里再开窗口会重入窗口借用。
+    pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_window.take() {
+            let alive = handle
+                .update(cx, |_, window, _| {
+                    window.activate_window();
+                    window.refresh();
+                })
+                .is_ok();
+            if alive {
+                self.settings_window = Some(handle);
+                return;
+            }
+        }
+
+        // `.md` 关联现状要读注册表（几次进程启动）：后台算，别摆在开窗路径上
+        self.refresh_assoc_cache_async(window, cx);
+
+        let weak = cx.weak_entity();
+        let tab = self.settings_tab;
+        cx.defer(move |cx: &mut App| {
+            if weak.upgrade().is_none() {
+                return;
+            }
+            let bounds = Bounds::centered(None, size(px(SETTINGS_W), px(SETTINGS_H)), cx);
+            let for_view = weak.clone();
+            let for_store = weak.clone();
+            let opened = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(SETTINGS_MIN_W), px(SETTINGS_MIN_H))),
+                    titlebar: Some(gpui::TitlebarOptions {
+                        title: Some(format!("MarkDocs · {}", i18n::t("cfg.title")).into()),
+                        appears_transparent: true,
+                        traffic_light_position: None,
+                    }),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    window_chrome::install_resize(window);
+                    // `open_window` 不会把自己抬到前面，得手动激活一次
+                    window.activate_window();
+                    let view = cx.new(|cx| SettingsWindow::new(for_view.clone(), tab, cx));
+                    let focus = view.read(cx).focus.clone();
+                    window.focus(&focus, cx);
+                    view
+                },
+            );
+            // `open_window` 返回 Task：丢掉就等于取消开窗，所以必须等它并记下句柄
+            cx.spawn(async move |cx| {
+                let opened = opened.await;
+                let _ = cx.update(|cx| {
+                    for_store.update(cx, |app, cx| {
+                        match opened {
+                            Ok(handle) => app.settings_window = Some(handle),
+                            Err(e) => app.status = Some(format!("设置窗打不开：{e}")),
+                        }
+                        cx.notify();
+                    })
+                });
+            })
+            .detach();
+        });
     }
 }
 
@@ -650,13 +779,15 @@ fn settings_row(label: &str, hint: Option<String>, control: impl IntoElement) ->
         .into_any_element()
 }
 
-/// 一个普通按钮
+/// 一个普通按钮：点了就把动作甩回 `MarkDocs`，然后两边的窗口各刷一帧。
 fn settings_button(
     id: &'static str,
     label: String,
-    cx: &mut Context<MarkDocs>,
-    action: fn(&mut MarkDocs, &mut Context<MarkDocs>),
+    app: &WeakEntity<MarkDocs>,
+    cx: &mut Context<SettingsWindow>,
+    action: impl Fn(&mut MarkDocs, &mut Context<MarkDocs>) + 'static,
 ) -> AnyElement {
+    let weak = app.clone();
     div()
         .id(id)
         .px_3()
@@ -668,40 +799,39 @@ fn settings_button(
         .bg(rgb(th().code_bg))
         .hover(|s| s.bg(rgb(th().status_sep)))
         .child(label)
-        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-            action(this, cx);
+        .on_click(cx.listener(move |_this, _: &gpui::ClickEvent, _, cx| {
+            if let Some(app) = weak.upgrade() {
+                app.update(cx, |app, cx| {
+                    action(app, cx);
+                });
+            }
             cx.notify();
         }))
         .into_any_element()
 }
 
-/// 需要窗口的按钮（安装更新要拿窗口去关自己）
+/// 可禁用的按钮（「安装更新」没有 Ready 的包时不能点）
 fn settings_button_enabled(
     id: &'static str,
     label: String,
     enabled: bool,
-    cx: &mut Context<MarkDocs>,
-    action: fn(&mut MarkDocs, &mut Window, &mut Context<MarkDocs>),
+    app: &WeakEntity<MarkDocs>,
+    cx: &mut Context<SettingsWindow>,
+    action: impl Fn(&mut MarkDocs, &mut Context<MarkDocs>) + 'static,
 ) -> AnyElement {
-    let base = div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .rounded(px(6.0))
-        .text_sm()
-        .text_color(rgb(if enabled { th().text } else { th().muted }))
-        .bg(rgb(th().code_bg))
-        .child(label);
     if !enabled {
-        return base.into_any_element();
+        return div()
+            .id(id)
+            .px_3()
+            .py_1()
+            .rounded(px(6.0))
+            .text_sm()
+            .text_color(rgb(th().muted))
+            .bg(rgb(th().code_bg))
+            .child(label)
+            .into_any_element();
     }
-    base.cursor_pointer()
-        .hover(|s| s.bg(rgb(th().status_sep)))
-        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
-            action(this, window, cx);
-            cx.notify();
-        }))
-        .into_any_element()
+    settings_button(id, label, app, cx, action)
 }
 
 /// 快捷键页：只读表格。分两列——三组竖着排会撑出内容区（560 高的框减去头尾只剩 424）。

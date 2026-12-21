@@ -149,8 +149,8 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("set.reload", "重载", "Reload"),
     (
         "set.hint",
-        "改动即时生效，自动记住；点正文空白处收起",
-        "Changes apply at once and are remembered; click the page to dismiss",
+        "改动即时生效，自动记住；Esc 或「关闭」收起本窗",
+        "Changes apply at once and are remembered; Esc or Close dismisses this window",
     ),
     (
         "set.dir_hint",
@@ -185,6 +185,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("cfg.assoc", ".md 文件关联", ".md file association"),
     ("cfg.assoc_on", "已关联", "Associated"),
     ("cfg.assoc_off", "未关联", "Not associated"),
+    ("cfg.assoc_checking", "检查中…", "Checking…"),
     ("cfg.assoc_install", "关联到本程序", "Associate"),
     ("cfg.assoc_remove", "解除关联", "Remove"),
     (

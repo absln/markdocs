@@ -20,7 +20,7 @@ impl Render for MarkDocs {
         );
         theme::follow_system(system_dark);
         // 空间不够时先让品牌名（纯装饰）让位，把宽度留给标签：
-        // ☰ 图标 36 + 品牌 132 + 按钮 120 之后，标签区不足 300 就把品牌收起来。
+        // ☰ 图标 40 + 品牌 96 + 按钮 138 之后，标签区不足 300 就把品牌收起来。
         let menus_w = window_chrome::ICON_BTN_W;
         let right_w = window_chrome::BUTTONS_W
             + window_chrome::ICON_BTN_W * 2.0
@@ -235,6 +235,9 @@ impl Render for MarkDocs {
                     .bg(rgb(th().outline_bg))
                     .border_b_1()
                     .border_color(rgb(th().status_sep))
+                    // 根节点挂了正文的行距（17×1.6≈27），标题栏这些小图标和文字
+                    // 不能跟着吃这么大行高，否则 32px 高的条里元素会顶到边。
+                    .line_height(px(16.0))
                     // 左侧一组：☰ 菜单图标 + 品牌（固定宽，不参与分配）
                     .child(
                         div()
@@ -282,7 +285,7 @@ impl Render for MarkDocs {
                                 g.child(
                         div()
                             .w(px(menu::TITLE_W))
-                            .pl_2()
+                            .pl_3()
                             .flex()
                             .flex_row()
                             .items_center()
@@ -290,16 +293,15 @@ impl Render for MarkDocs {
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::BOLD)
+                                    .text_xs()
                                     .text_color(rgb(th().accent))
-                                    .child("MarkDocs"),
+                                    .child("◆"),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(rgb(th().muted))
-                                    .child(env!("CARGO_PKG_VERSION")),
+                                    .child("MarkDocs"),
                             ),
                                 )
                             })
@@ -361,7 +363,7 @@ impl Render for MarkDocs {
                                     .justify_center()
                                     .cursor_pointer()
                                     .text_sm()
-                                    .text_color(rgb(if self.show_settings {
+                                    .text_color(rgb(if self.settings_window_open(cx) {
                                         th().accent
                                     } else {
                                         th().muted
@@ -371,8 +373,8 @@ impl Render for MarkDocs {
                                     })
                                     .child("⚙")
                                     .on_click(cx.listener(
-                                        |this, _: &gpui::ClickEvent, _, cx| {
-                                            this.toggle_settings(cx);
+                                        |this, _: &gpui::ClickEvent, window, cx| {
+                                            this.toggle_settings(window, cx);
                                         },
                                     )),
                             )
@@ -398,34 +400,28 @@ impl Render for MarkDocs {
                                         )),
                                 )
                             })
-                            .child(window_chrome::window_buttons(
-                                *th(),
-                                window_chrome::is_maximized(window),
-                            )),
+                            .child(window_chrome::window_buttons(*th())),
                     )
                 ),
             )
-            // 标签条：独立一行。标题栏只留品牌 / 菜单 / 主题 / 设置 / 窗口按钮
+            // 标签条：独立一行，样式与 FastCompare 一致——贴着内容的圆角「标签片」，
+            // 不是等高分段标签；活动标签用内容底色，跟下面的正文连成一片。
             .child({
-                const TAB_H: f32 = 34.0;
                 let entries = self.tab_entries();
-                let n = entries.len().max(1) as f32;
-                // 每个标签等宽：宽了封顶 220，挤了往 40 压；末尾给「＋」留一格
-                let avail = (f32_w - 40.0).max(160.0);
-                let tab_w = (avail / n).clamp(40.0, 220.0);
                 let mut strip = div()
                     .id("md-tabstrip")
                     .w(bar_w)
-                    .h(px(TAB_H))
                     .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .px_1()
+                    .gap_1()
+                    .px_2()
+                    .pt_1p5()
                     .bg(rgb(th().outline_bg))
-                    .border_b_1()
-                    .border_color(rgb(th().status_sep))
                     .overflow_hidden()
+                    // 同标题栏：这里也要盖掉正文的 27px 行距，标签片才跟 FastCompare 一样高
+                    .line_height(px(16.0))
                     // 滚轮（上下或左右都算）在标签之间循环切换
                     .on_scroll(cx.listener(
                         |this, e: &gpui::ScrollEvent, _w, cx| {
@@ -457,45 +453,50 @@ impl Render for MarkDocs {
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap_1()
-                                    .h_full()
+                                    .gap_2()
                                     .flex_none()
-                                    // Chrome 一样的宽度区间：太窄看不见名字，太宽挤掉别人
-                                    .w(px(tab_w))
+                                    .overflow_hidden()
+                                    // 和 FastCompare 同一个标签片：宽了封顶 260，窄了按内容收
+                                    .max_w(px(260.0))
                                     .px_2()
-                                    .cursor_pointer()
-                                    .border_r_1()
-                                    .border_color(rgb(th().status_sep))
-                                    .bg(rgb(if active { th().page } else { th().outline_bg }))
-                                    .border_t_2()
+                                    .py_1()
+                                    .rounded_t_md()
+                                    .border_1()
+                                    // 非活动片不画边：边框色给「标签条底色」而不是全透明——
+                                    // 透明边在 gpui 里会按黑描一圈，标签之间就多出黑发丝线
                                     .border_color(rgb(if active {
-                                        th().accent
-                                    } else {
                                         th().status_sep
+                                    } else {
+                                        th().outline_bg
                                     }))
-                                    .child(div().text_xs().text_color(rgb(th().dirty)).child(
-                                        if dirty { "●" } else { "" },
-                                    ))
+                                    .bg(rgb(if active { th().page } else { th().code_bg }))
+                                    .text_color(rgb(if active {
+                                        th().text
+                                    } else {
+                                        th().outline_text
+                                    }))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(th().code_bg)).text_color(rgb(th().text)))
+                                    .when(dirty, |c| {
+                                        c.child(div().text_xs().text_color(rgb(th().dirty)).child("●"))
+                                    })
                                     .child(
                                         div()
-                                            .flex_1()
+                                            .max_w(px(170.0))
                                             .min_w_0()
-                                            .truncate()
-                                            .text_sm()
-                                            .text_color(rgb(if active {
-                                                th().text
-                                            } else {
-                                                th().outline_text
-                                            }))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .text_xs()
                                             .child(name.clone()),
                                     )
-                                    // 每个标签自带 ×：只关这一格
+                                    // 每个标签自带 ×：只关这一格（与 FastCompare 同一套小按钮）
                                     .child(
                                         div()
                                             .id(format!("md-tab-x-{i}"))
                                             .occlude()
                                             .px_1()
-                                            .rounded_md()
+                                            .rounded_sm()
                                             .text_xs()
                                             .text_color(rgb(th().muted))
                                             .hover(|s| {
@@ -550,14 +551,14 @@ impl Render for MarkDocs {
                     div()
                         .id("md-tab-new")
                         .occlude()
-                        .w(px(28.0))
-                        .h(px(TAB_H - 8.0))
+                        .px_2()
+                        .py_0p5()
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .rounded(px(4.0))
-                        .text_sm()
+                        .rounded_md()
+                        .text_xs()
                         .text_color(rgb(th().muted))
                         .hover(|s| s.bg(rgb(th().code_bg)).text_color(rgb(th().text)))
                         .child("+")
@@ -1011,7 +1012,7 @@ impl Render for MarkDocs {
                 }
                 div()
                     .absolute()
-                    .top(px(30.0))
+                    .top(px(window_chrome::TITLEBAR_H))
                     .left(px(menu::PANEL_LEFT))
                     .child(panel)
             } else {
@@ -1019,13 +1020,7 @@ impl Render for MarkDocs {
             })
             // 标题栏主题下拉：跟随系统 / 明色 / 暗色，当前项打勾
             .child(theme_menu_overlay(self.theme_menu, f32_w, cx))
-            // 设置浮层（标题栏 `⚙`）：字号 / 行距 / 主题 / 语法标记，改完立刻生效并落 ui.txt
-            // 设置对话框（标题栏 `⚙` / `Ctrl+,`）：居中一块，盖住正文，见 `settings.rs`
-            .child(if self.show_settings && !self.pending_close {
-                self.settings_dialog(window, cx)
-            } else {
-                div().into_any_element()
-            })
+            // 设置（标题栏 `⚙` / `Ctrl+,`）是**独立窗口**，不在主窗里挂浮层，见 `settings.rs`
             // 导出面板（Ctrl+Shift+B）：列清各出口与说明，点一行即选路径导出
             .child(if self.export_panel_open && !self.pending_close {
                 let rows: [(ExportJob, &str, &str); 6] = [
@@ -2082,7 +2077,7 @@ fn theme_menu_overlay(open: bool, f32_w: f32, cx: &mut Context<MarkDocs>) -> Any
     let left = (f32_w - right_edge - W).max(4.0);
     div()
         .absolute()
-        .top(px(30.0))
+        .top(px(window_chrome::TITLEBAR_H))
         .left(px(left))
         .w(px(W))
         .py_1()

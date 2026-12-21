@@ -6,6 +6,15 @@
 
 对齐 DbGlass / FastCompare 的标题栏与设置窗，并把菜单收成一个图标。
 
+### 设置窗改成独立窗口（对齐 DbGlass）
+
+- 设置不再是主窗里盖的一块浮层，而是**独立子窗口**：默认 880×640（最小 720×480），自带标题栏、`◆ MarkDocs · 设置` 标题和最小化 / 最大化 / 关闭，`Esc` 与底部「关闭」都能收。
+- 打开不再卡：开窗只是拉起第二个窗口，主窗该画什么画什么；`.md` 关联现状（3 次 `reg query`）照样丢到后台，集成页先显示「检查中…」再回填。
+- 内容不会再有「窗口一拉小，最后几行被裁掉」：正文区是滚动容器。
+- 设置项仍归主视图：设置窗持 `WeakEntity<MarkDocs>`，按一下就把动作甩回主视图，两边同一帧刷新（主题、语言、字号、关联、更新状态都一样）。
+- 主窗关掉时顺手把设置窗一起收掉，不会剩一个孤零零的设置窗占着进程。
+- 调试入口：`MARKDOCS_SETTINGS=1` 启动即打开设置窗，`MARKDOCS_SETTINGS_TAB=general|shortcuts|integration|about` 指定停在那一页（脚本按标题「MarkDocs · 设置」找那个窗口截图）。
+
 ### 更新源增加 CNB（0.2.6 已发）
 
 - 清单源新增 `https://cnb.cool/absln/markdocs/-/releases/latest/download/latest.json`，由 `Sync to CNB` 作业现产，资产地址指回 cnb.cool（腾讯云 CDN）。

@@ -249,9 +249,9 @@ struct MarkDocs {
     recent: Vec<std::path::PathBuf>,
     /// 「最近打开」浮层是否显示（`Ctrl+Shift+R` 切换）
     show_recent: bool,
-    /// 标题栏右下角 `⚙` 的设置浮层是否显示
-    show_settings: bool,
-    /// 设置窗当前分类（`settings.rs`）
+    /// 设置窗（独立窗口）的句柄：`None` 表示没开。`settings.rs` 负责开窗与置前。
+    settings_window: Option<gpui::WindowHandle<settings::SettingsWindow>>,
+    /// 设置窗下次打开时落在哪一页（`settings.rs`）
     settings_tab: settings::SettingsTab,
     /// Ctrl+P 快速打开：项目全库索引 + 过滤串
     palette: palette::Palette,
@@ -546,19 +546,13 @@ impl MarkDocs {
             return;
         }
         // 菜单下拉 / 主题下拉 / 导出面板 / 关于：Esc 先收最上层的浮层，别顺手把查找也关了
-        if self.menu_open
-            || self.theme_menu
-            || self.export_panel_open
-            || self.about_open
-            || self.show_settings
-        {
+        if self.menu_open || self.theme_menu || self.export_panel_open || self.about_open {
             self.menu_open = false;
             self.theme_menu = false;
             self.open_submenu = None;
             self.open_group = None;
             self.export_panel_open = false;
             self.about_open = false;
-            self.show_settings = false;
             cx.notify();
             return;
         }
@@ -978,17 +972,18 @@ impl MarkDocs {
 
     /// 标题栏 `⚙`：设置浮层开关
     /// Ctrl+,：设置窗的键盘入口（标题栏 ⚙ 和它同一处）
-    fn open_settings_action(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings(cx);
+    fn open_settings_action(
+        &mut self,
+        _: &OpenSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(window, cx);
     }
 
-    fn toggle_settings(&mut self, cx: &mut Context<Self>) {
-        if self.show_settings {
-            self.show_settings = false;
-            cx.notify();
-        } else {
-            self.open_settings(cx);
-        }
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 设置是独立窗口：`⚙` 只负责开 / 抬到最前，关它由它自己的 ✕ /「关闭」/ Esc 管
+        self.open_settings(window, cx);
     }
 
     /// 设置 → 集成到操作系统：把 `.md` 关联到本程序（当前用户级，不需要管理员）
@@ -1014,6 +1009,25 @@ impl MarkDocs {
     /// 刷一次 `.md` 关联现状（`reg query` 会起进程，只在开窗/切页/装机后调）
     fn refresh_assoc_cache(&mut self) {
         self.assoc_cache = Some((assoc::is_registered(), assoc::system_md_progid()));
+    }
+
+    /// 同上，但放到后台线程跑：`reg query` 是三次进程启动（几十毫秒），
+    /// 摆在「点开设置」这条路径上会把第一帧顶住，用户看到的就是「设置弹得很慢」。
+    /// 先把缓存清成 `None`（页面显示「检查中…」），算完再回来填上并叫醒窗口。
+    fn refresh_assoc_cache_async(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.assoc_cache = None;
+        let job = cx
+            .background_executor()
+            .spawn(async move { (assoc::is_registered(), assoc::system_md_progid()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let value = job.await;
+            this.update_in(cx, |this, _, cx| {
+                this.assoc_cache = Some(value);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// 改行距：所有标签重排一遍再落盘
@@ -1111,7 +1125,7 @@ impl MarkDocs {
             menu::MenuAction::Bold => self.toggle_bold(&ToggleBold, window, cx),
             menu::MenuAction::UploadImages => self.upload_images(cx),
             menu::MenuAction::CheckUpdate => self.check_update(cx),
-            menu::MenuAction::InstallUpdate => self.install_update(window, cx),
+            menu::MenuAction::InstallUpdate => self.install_update(cx),
             menu::MenuAction::ToggleNav => self.toggle_nav(&ToggleNav, window, cx),
             menu::MenuAction::ToggleBacklinks => {
                 self.toggle_backlinks(&ToggleBacklinks, window, cx)
@@ -1675,6 +1689,8 @@ impl MarkDocs {
     /// 由平台在关窗时回调：返回 false 表示先别关。
     fn should_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.force_close || !self.any_dirty() {
+            // 主窗关掉后不该只剩一个设置窗在那儿：一起收了
+            self.close_settings_window(cx);
             return true;
         }
         self.pending_close = true;
@@ -2195,7 +2211,10 @@ impl MarkDocs {
     }
 
     /// 装更新：先把内存里「开着哪些标签」落盘（新版本起来照着恢复），有脏标签直接拒绝。
-    fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// 装完直接退进程，不靠「关掉某个窗口」顺带退出：设置现在是独立窗口，
+    /// 关主窗也未必能退出（设置窗还开着），而 helper 只等进程结束。
+    fn install_update(&mut self, cx: &mut Context<Self>) {
         match update::phase() {
             update::Phase::Ready { ver, zip } => {
                 if self.any_dirty() {
@@ -2212,8 +2231,8 @@ impl MarkDocs {
                         self.save_session();
                         self.status = Some(i18n::fill(i18n::t("update.installing"), "v", &ver));
                         cx.notify();
-                        // helper 在等本进程退出：主动关窗，别让用户以为卡住了
-                        window.remove_window();
+                        // helper 在等本进程退出：直接退出，别让用户以为卡住了
+                        cx.quit();
                     }
                     Err(e) => {
                         self.status = Some(i18n::fill(i18n::t("update.failed"), "e", &e));
@@ -2300,12 +2319,6 @@ impl MarkDocs {
             self.theme_menu = false;
             self.open_submenu = None;
             self.open_group = None;
-            cx.notify();
-            return;
-        }
-        // 设置浮层打开时点正文：只收起浮层
-        if self.show_settings {
-            self.show_settings = false;
             cx.notify();
             return;
         }
@@ -3295,10 +3308,17 @@ fn main() {
                         && !recent_load().is_empty(),
                     tabs: vec![None],
                     active_tab: 0,
-                    settings_tab: settings::SettingsTab::default(),
-                    show_settings: std::env::var("MARKDOCS_SETTINGS")
-                        .map(|v| v == "1")
-                        .unwrap_or(false),
+                    settings_tab: match std::env::var("MARKDOCS_SETTINGS_TAB")
+                        .unwrap_or_default()
+                        .as_str()
+                    {
+                        "shortcuts" => settings::SettingsTab::Shortcuts,
+                        "integration" => settings::SettingsTab::Integration,
+                        "about" => settings::SettingsTab::About,
+                        _ => settings::SettingsTab::default(),
+                    },
+                    // 设置窗默认不开；MARKDOCS_SETTINGS=1 的启动钩子在 main() 里开它
+                    settings_window: None,
                     disk_seen: path
                         .as_ref()
                         .and_then(|p| mtime_of(p).map(|m| (p.clone(), m))),
@@ -3435,6 +3455,14 @@ fn main() {
                     .unwrap_or(false)
                 {
                     view.update(cx, |v, cx| v.close_tab(window, cx));
+                }
+                // MARKDOCS_SETTINGS=1 启动就把设置窗拉起来：和点标题栏 `⚙` 同一条 `open_settings`，
+                // 开窗时会顺手把「集成到操作系统」那一页的关联现状丢到后台去查。
+                if std::env::var("MARKDOCS_SETTINGS")
+                    .map(|v| v == "1")
+                    .unwrap_or(false)
+                {
+                    view.update(cx, |v, cx| v.open_settings(window, cx));
                 }
                 // 单实例：起一个后台监听线程，收别的实例递过来的文件路径。
                 // 收到的路径先落进全局队列，由 `render` 每帧取走——只有那里

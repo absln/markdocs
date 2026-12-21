@@ -243,10 +243,11 @@ impl Entry {
 /// 下拉框宽度；组面板与「导出」子面板同宽，一层层往右贴
 pub const PANEL_W: f32 = 248.0;
 
-/// 标题栏品牌区宽度（逻辑像素）；左边的 ☰ 图标另算（`window_chrome::ICON_BTN_W`）
-pub const TITLE_W: f32 = 132.0;
+/// 标题栏品牌区宽度（逻辑像素）；左边的 ☰ 图标另算（`window_chrome::ICON_BTN_W`）。
+/// 与 FastCompare 一样只放「◆ + 名字」两个小字，所以只要 96 就够。
+pub const TITLE_W: f32 = 96.0;
 
-/// ☰ 面板的左边距：贴着那个图标（图标本身 36 宽，面板从它的左沿稍微内缩）
+/// ☰ 面板的左边距：贴着那个图标（图标本身 40 宽，面板从它的左沿稍微内缩）
 pub const PANEL_LEFT: f32 = 4.0;
 
 const fn item(shortcut: &'static str, action: MenuAction) -> MenuItem {

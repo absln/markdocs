@@ -18,8 +18,9 @@ use gpui::{AnyElement, Window, WindowControlArea, div, px, rgb};
 
 use crate::theme::Theme;
 
-/// 标题栏高度：菜单、标签、按钮共用这一行，比「系统标题栏 32 + 菜单 30」省 22px。
-pub const TITLEBAR_H: f32 = 40.0;
+/// 标题栏高度：菜单、标签、按钮共用这一行。与 FastCompare 统一成 32——
+/// 自绘标题栏比「系统标题栏 32 + 菜单 30」省 30px，两个工具的窗口骨架看起来才是一套。
+pub const TITLEBAR_H: f32 = 32.0;
 
 /// Windows：给窗口装上「四边可缩放」的子类化过程。其它平台什么都不做。
 ///
@@ -31,17 +32,17 @@ pub fn install_resize(window: &Window) {
     let _ = window;
 }
 
-/// 三个窗口按钮的固定总宽（40 × 3）。标题栏排布要预留，别靠「大概」估。
-pub const BUTTONS_W: f32 = 120.0;
+/// 三个窗口按钮的固定总宽（46 × 3，与 FastCompare 同尺寸）。标题栏排布要预留，别靠「大概」估。
+pub const BUTTONS_W: f32 = 138.0;
 
-/// 标题栏右侧图标按钮（`◐` 主题、`⚙` 设置）的宽度
-pub const ICON_BTN_W: f32 = 36.0;
+/// 标题栏右侧图标按钮（`◐` 主题、`⚙` 设置）的宽度，与 FastCompare 一致
+pub const ICON_BTN_W: f32 = 40.0;
 
 /// 右上角三个窗口按钮。`bg`/`fg` 由调用方给，跟着主题走。
 ///
 /// 返回的三个按钮已经是 `WindowControlArea` 元素，**不要**再套
 /// `on_mouse_down(stop_propagation)`——那会把 `HTCAPTION` 的命中链断掉，Snap Layouts 就没了。
-pub fn window_buttons(theme: Theme, maximized: bool) -> AnyElement {
+pub fn window_buttons(theme: Theme) -> AnyElement {
     div()
         .flex()
         .flex_row()
@@ -50,14 +51,14 @@ pub fn window_buttons(theme: Theme, maximized: bool) -> AnyElement {
         .flex_none()
         .child(button(
             "md-win-min",
-            "─",
+            "—",
             WindowControlArea::Min,
             theme,
             false,
         ))
         .child(button(
             "md-win-max",
-            if maximized { "❐" } else { "□" },
+            "▢",
             WindowControlArea::Max,
             theme,
             false,
@@ -72,10 +73,10 @@ pub fn window_buttons(theme: Theme, maximized: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// 单个按钮：40×整行高，命中区由 `WindowControlArea` 决定，`occlude` 挡住下面的拖拽区。
+/// 单个按钮：46×整行高，命中区由 `WindowControlArea` 决定，`occlude` 挡住下面的拖拽区。
 ///
-/// 宽度压到 40：标题栏是「品牌名 132 + 四组菜单 208 + 三个按钮」的固定开销，
-/// 窗口被拖窄到 480 逻辑像素时三者加起来刚好放得下（46 就溢出，按钮被裁掉、看起来像没画）。
+/// 46 与 FastCompare 一致：三个按钮的宽度、字形、hover 色在两个工具里应完全一样，
+/// 否则并排开着两个窗口时，右上角会一眼看出是两个人画的。
 fn button(
     id: &'static str,
     glyph: &'static str,
@@ -85,7 +86,7 @@ fn button(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .w(px(40.0))
+        .w(px(46.0))
         .h_full()
         .flex_none()
         .flex()
@@ -120,6 +121,7 @@ pub fn make_draggable<E: InteractiveElement>(row: E) -> E {
 }
 
 /// 现在是最大化吗——按钮图标要用它选 `□` / `❐`。
+#[allow(dead_code)]
 pub fn is_maximized(window: &Window) -> bool {
     window.is_maximized()
 }
