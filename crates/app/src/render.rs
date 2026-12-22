@@ -620,6 +620,9 @@ impl Render for MarkDocs {
                                             .on_click(cx.listener(
                                                 |this, _: &gpui::ClickEvent, _, cx| {
                                                     this.nav_open = false;
+                                                    // 收起也是布局选择，和 Ctrl+Shift+B 一样记下来
+                                                    crate::persist::set_nav_open(false);
+                                                    crate::persist::ui_save();
                                                     cx.notify();
                                                 },
                                             )),

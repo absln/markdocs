@@ -690,6 +690,9 @@ impl MarkDocs {
         self.outline = true;
         self.outline_filter_on = true;
         self.outline_scroll_rows = 0.0;
+        // 顺手把侧栏打开了，就按「用户现在看到的样子」记下来
+        persist::set_outline_open(true);
+        ui_save();
         cx.notify();
     }
 
