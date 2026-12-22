@@ -3,3 +3,6 @@ node_modules/
 dist/
 .workbuddy/
 stage/
+
+# Windows 设备名，某些脚本重定向会误建
+NUL

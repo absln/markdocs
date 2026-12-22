@@ -86,6 +86,23 @@ $name = if ($rel.name) { $rel.name } else { "MarkDocs $ver" }
 $bodyFile = Join-Path $stage 'body.md'
 [IO.File]::WriteAllText($bodyFile, $rel.body, [Text.UTF8Encoding]::new($false))
 
+Write-Host "== 3.5/4 清单写进 cnb-manifest 分支 =="
+# CNB 的 `latest` 别名不跟新 release 走，客户端读的是这条分支上的文件。
+$branchDir = Join-Path $env:TEMP "cnb-manifest-$ver"
+if (Test-Path $branchDir) { Remove-Item $branchDir -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $branchDir | Out-Null
+Push-Location $branchDir
+try {
+    git init -q -b cnb-manifest
+    git config user.name 'markdocs-mirror'
+    git config user.email 'markdocs-mirror@users.noreply.github.com'
+    Copy-Item (Join-Path $stage 'latest.json') 'latest.json' -Force
+    git add latest.json
+    git commit -qm "manifest for $Tag"
+    git push --force "https://cnb:$Token@cnb.cool/$Repository.git" cnb-manifest
+    if ($LASTEXITCODE -ne 0) { throw '推送 cnb-manifest 分支失败' }
+} finally { Pop-Location }
+
 Write-Host "== 4/4 上传到 CNB =="
 $env:CNB_TOKEN = $Token
 $env:CNB_REPOSITORY = $Repository
