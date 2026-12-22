@@ -201,3 +201,14 @@ CI 的 sync-cnb.yml 需要仓库 Secret CNB_TOKEN。发布机上另有一条不�
 它推分支与 tag、从 GitHub release 补齐 dist/ 里缺的资产、生成 CNB 版 latest.json 并上传。令牌取 -Token → CNB_TOKEN 环境变量 → %USERPROFILE%\.cnb\token。
 
 只能当补救：四平台产物只有 CI 造得出来（本机 elease.ps1 只出 win64），所以资产下载要绕回 GitHub，网络不好时会缺件。真正的解仍是仓库 Secret。
+
+## macOS 包
+
+- runner 只能用 **`macos-15`**（Apple Silicon）和 **`macos-15-intel`**（Intel）：
+  `macos-14` 报 `The configuration 'macos-14-arm64-us-default' is not supported`，`macos-13` 一直排队。
+- macOS 的两条腿**不要写作业级 `if`**：实测在作业级 `if` 里引用 `vars` 上下文会让整个作业被静默跳过
+  （`steps=0`、`conclusion=skipped`），换成一个只 `echo` 变量的小工作流验证过。要停 mac 就直接删这两条腿。
+- 产物是 `MarkDocs.app` 压的 `tar.gz`（zip 在 CI 的 pwsh 里解包会丢可执行位），平台串是 `mac-arm64` / `mac-x64`。
+- macOS 腿排队时间可能很长（十几分钟常见）；一旦 `publish` 先结束，排在后面的腿会被判成「作业取消」，
+  整条 run 标红。真遇到就先单独发一腿（临时分支只跑一条腿 + `gh release upload`），再补镜像。
+- 包没有签名和公证：首次打开要「右键 → 打开」，或到系统设置里放行。

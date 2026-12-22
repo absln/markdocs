@@ -59,33 +59,30 @@ jobs:
   # 留在矩阵里会把整条发布挂在 queued 上，所以拆出来用变量控制开关。
   # 哪天 runner 可用了：Settings → Secrets and variables → Actions → Variables 建 BUILD_MAC=1，
   # 下一次发版就自动带 mac 包。
-  build-mac:
-    name: build (mac)
-    # 这台账号能拿到的是 macos-15（Apple Silicon）和 macos-15-intel（Intel）：
-    # macos-14 报 `The configuration 'macos-14-arm64-us-default' is not supported`，macos-13 一直排队。
-    #
-    # 这里刻意不写作业级 `if`：实测在作业级 `if` 里引用 `vars` 上下文会让整个作业被静默跳过
-    # （0.2.18 的 mac 腿就这么没跑，换成一个只 `echo` 变量的小工作流验证过）。要停 mac，
-    # 直接注释掉这个作业，或者把 matrix 里的两条删掉。
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            platform: mac-arm64
-            archive: tar.gz
-          - os: macos-15-intel
-            platform: mac-x64
-            archive: tar.gz
+  # macOS 拆成两条独立作业，而不是一个 matrix：
+  # `continue-on-error` 在作业级拿不到 matrix 上下文（和 `if` 一个限制），拆开才能只给 arm64 兜底。
+  build-mac-x64:
+    name: build (mac-x64)
     uses: ./.github/workflows/build-one.yml
     with:
-      os: ${{ matrix.os }}
-      platform: ${{ matrix.platform }}
-      archive: ${{ matrix.archive }}
+      os: macos-15-intel
+      platform: mac-x64
+      archive: tar.gz
+
+  # Apple Silicon 的 runner（macos-15）常常排十几分钟后被判「作业取消」——runner 没分配上就超时。
+  # 所以这条腿允许失败：抢不到 arm64 时照样发 Intel 包（Apple Silicon 上走 Rosetta 也能用）。
+  build-mac-arm64:
+    name: build (mac-arm64)
+    continue-on-error: true
+    uses: ./.github/workflows/build-one.yml
+    with:
+      os: macos-15
+      platform: mac-arm64
+      archive: tar.gz
 
   publish:
     name: publish
-    needs: [build, build-mac]
+    needs: [build, build-mac-x64, build-mac-arm64]
     # 手动触发只出 artifact：乱发 release 会让所有用户的「检查更新」跳到一个空版本。
     # `always()` 是必须的：build-mac 被变量关掉时是 skipped，不带 always 会把 publish 一起带走。
     if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success'
