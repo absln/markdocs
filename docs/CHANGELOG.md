@@ -2,6 +2,17 @@
 
 版本号跟着 `Cargo.toml` 走，按 [SemVer](https://semver.org/lang/zh-CN/)：`0.x` 阶段认为「已能日常使用」才发 `1.0`。
 
+## 0.2.10（2026-12-22）
+
+更新源收尾：CNB 回来打头，Gitee 彻底摘掉。
+
+### 更新源变成 CNB / GitHub 两家
+
+- `CNB_TOKEN` 已经配进仓库 Secrets，镜像能正常同步了，「自动」重新以 CNB 清单打头（腾讯云 CDN，国内几乎不超时）。
+- Gitee 侧不建仓库了：`GITEE_MANIFEST`、`HOST_GITEE` 从代码里删掉，安装包 / `.sha256` 的候选也不再试 gitee；设置里从四选一变三选一（自动（CNB 优先）/ CNB / GitHub）。
+- 老 `ui.txt` 里存的 `gitee` 自动归到「自动」，不用手动改配置。
+- 兜底顺序照旧：CNB 说了老版本也继续问 GitHub，落后的镜像只能把版本抬高、不能把版本拽回去。
+
 ## 0.2.9（2026-12-22）
 
 修更新链路：默认源只留能用的。

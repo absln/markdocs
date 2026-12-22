@@ -150,7 +150,7 @@ pub(crate) fn ui_parse(text: &str) -> UiPrefs {
             "markup" => p.markup_always = Some(v == "1"),
             "theme" if !v.is_empty() && v != "内置" => p.theme = Some(v.to_string()),
             "lang" if !v.is_empty() => p.lang = Some(v.to_string()),
-            // 更新源偏好：`auto` / `cnb` / `gitee` / `github`（见 `update::manifest_urls`）
+            // 更新源偏好：`auto` / `cnb` / `github`（见 `update::manifest_urls`）
             "source" if !v.is_empty() => p.update_source = Some(v.to_string()),
             // 左侧面板开关；老文件没有这两项，按「开」算
             "nav" => p.nav_open = Some(v == "1"),
@@ -176,7 +176,7 @@ pub(crate) struct UiPrefs {
     pub(crate) theme: Option<String>,
     /// 语言 id：`zh` / `en` / `langs\<id>.jsonc`；`None` = 中文
     pub(crate) lang: Option<String>,
-    /// 更新源偏好：`auto` / `cnb` / `gitee` / `github`；`None` = 自动（CNB 优先）
+    /// 更新源偏好：`auto` / `cnb` / `github`；`None` = 自动（CNB 优先）
     pub(crate) update_source: Option<String>,
     /// 项目导航是否展开；`None` = 老文件，按展开算
     pub(crate) nav_open: Option<bool>,

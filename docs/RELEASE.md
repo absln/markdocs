@@ -157,16 +157,18 @@ pwsh -File .\scripts\release.ps1 -Push
 
 ## 客户端更新源
 
-三个清单源同权，只差先后。设置 → 关于 → 更新源四选一：**自动（GitHub 优先）** / CNB / Gitee / GitHub。
+两个清单源同权，只差先后。设置 → 关于 → 更新源三选一：**自动（CNB 优先）** / CNB / GitHub。
 
-- 「自动」= GitHub API → release 静态清单 → jsDelivr → `Cargo.toml` 兜底，**不再排 CNB / Gitee**。
-  理由（0.2.9）：CNB 的镜像作业缺 `CNB_TOKEN` 时是「打警告后跳过」，清单会长期停在老版本，
-  排在第一位等于把更新挡掉（0.2.6 → 0.2.7 就撞上了）；Gitee 仓库根本没建，每次白跑一个 404。
-  镜像修好后把 `CNB_MANIFEST` 加回 `auto` 分支即可，或者让用户在设置里直接选 CNB。
+- 「自动」= CNB 清单 → GitHub API → release 静态清单 → jsDelivr → `Cargo.toml` 兜底。
+  CNB 走腾讯云 CDN，国内几乎不超时，所以排第一。
+- **Gitee 不做了**（0.2.10）：`gitee.com/absln/markdocs` 不存在，客户端每次白跑一个 404。
+  代码里的 `GITEE_MANIFEST` / `HOST_GITEE` 已删，老 `ui.txt` 里的 `gitee` 一律按「自动」处理。
+  `latest-gitee.json` 仍然由 `release.ps1` 产出并作为 release 资产上传——那是打包契约的一部分，
+  三仓共用同一份脚本，客户端已经不再读它。
 - 选中某一条只是把它排到最前，连不上仍然按顺序换下一条。
 - 选源规则是「取问到的最新的那一份」：某个源说不比本地新时不会就此收工，会继续问后面的源，
-  落后的镜像只能把版本抬高、不能把版本拽回去。
-- 安装包候选同样 CNB → Gitee → GitHub 依次试，清单里给的地址永远排第一。
+  落后的镜像只能把版本抬高、不能把版本拽回去（CNB 镜像滞后时靠 GitHub 那几条兜住）。
+- 安装包候选同样 CNB → GitHub 依次试，清单里给的地址永远排第一。
 - 偏好存在 `ui.txt` 的 `source=`，不认识的值一律当「自动」。
 
 ## 本地与 CI 必须同构

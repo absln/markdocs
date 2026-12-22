@@ -32,7 +32,7 @@ const SETTINGS_MIN_W: f32 = 720.0;
 const SETTINGS_MIN_H: f32 = 480.0;
 
 /// 设置窗左侧的分类。四项，顺序固定：
-/// 通用 → 快捷键 → 集成到操作系统 → 关于（「关于」里放检查更新，更新源支持 CNB / Gitee / GitHub）。
+/// 通用 → 快捷键 → 集成到操作系统 → 关于（「关于」里放检查更新，更新源支持 CNB / GitHub）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum SettingsTab {
     #[default]
@@ -416,18 +416,17 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// 关于：名称 / 版本 / 许可 / 主页 + 检查更新（更新源支持 GitHub / CNB / Gitee）
+    /// 关于：名称 / 版本 / 许可 / 主页 + 检查更新（更新源支持 CNB / GitHub）
     fn page_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let pref = update::source_pref();
         let phase = update::phase();
         let app = self.app.clone();
 
-        // 四段式源选择：自动（GitHub 优先）/ CNB / Gitee / GitHub
+        // 三段式源选择：自动（CNB 优先）/ CNB / GitHub
         let mut seg = div().flex().flex_row().gap_1();
         for (value, label) in [
             ("auto", i18n::t("cfg.source_auto")),
             ("cnb", "CNB"),
-            ("gitee", "Gitee"),
             ("github", "GitHub"),
         ] {
             let picked = pref == value;
@@ -450,7 +449,6 @@ impl SettingsWindow {
                         crate::persist::ui_save();
                         let name = match v.as_str() {
                             "github" => "GitHub",
-                            "gitee" => "Gitee",
                             "cnb" => "CNB",
                             _ => i18n::t("cfg.source_auto"),
                         };
@@ -511,7 +509,7 @@ impl SettingsWindow {
                 div()
                     .text_sm()
                     .text_color(rgb(th().accent))
-                    .child("github.com/absln/markdocs · gitee.com/absln/markdocs · cnb.cool/absln/markdocs"),
+                    .child("github.com/absln/markdocs · cnb.cool/absln/markdocs"),
             ))
             .child(div().h(px(1.0)).my_1().bg(rgb(th().status_sep)))
             .child(settings_row(i18n::t("cfg.source"), None, seg))

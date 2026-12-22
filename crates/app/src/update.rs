@@ -14,12 +14,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// Gitee 镜像仓库（`gitee.com/absln/markdocs`）。国内网络下 `github.com`、
-/// `raw.githubusercontent.com`、`objects.githubusercontent.com` 经常整段超时，
-/// 只有 `api.github.com` 与 `gitee.com` 稳定可达，所以 Gitee 排在所有源前面。
-/// 清单源①：Gitee 仓库根上的 `latest-gitee.json`（Gitee 侧的包地址与 sha256，一份独立清单，
-/// 免得同一份清单里混着两个域的下载地址、哪边挂了都要重发）
-pub const GITEE_MANIFEST: &str = "https://gitee.com/absln/markdocs/raw/master/latest-gitee.json";
 /// 清单源⓪：CNB 镜像（`cnb.cool/absln/markdocs`）的 `latest` release 里那份，由 `Sync to CNB`
 /// 现产，资产地址指回 cnb.cool。走腾讯云 CDN，国内很少超时，所以排在最前面。
 pub const CNB_MANIFEST: &str =
@@ -108,16 +102,16 @@ pub fn take_message() -> Option<String> {
     MSG.lock().ok().and_then(|mut m| m.take())
 }
 
-/// 用户在「设置 → 更新」里选的源：`auto` / `cnb` / `gitee` / `github`。
+/// 用户在「设置 → 更新」里选的源：`auto` / `cnb` / `github`。
 ///
 /// 只影响**顺序**，不影响集合：排在后面的源仍然兜底，所以选了 GitHub 也不会在
 /// github 不通时彻底查不到更新。启动时从 `ui.txt` 的 `source=` 读回这个值。
 static SOURCE_PREF: Mutex<String> = Mutex::new(String::new());
 
-/// 记住用户选的源（`auto` / `cnb` / `gitee` / `github`，别的值一律当 `auto`）
+/// 记住用户选的源（`auto` / `cnb` / `github`，别的值一律当 `auto`；老文件里的 `gitee` 也归到 `auto`）
 pub fn set_source_pref(value: &str) {
     let v = match value {
-        "gitee" | "github" | "cnb" | "auto" => value,
+        "github" | "cnb" | "auto" => value,
         _ => "auto",
     };
     if let Ok(mut g) = SOURCE_PREF.lock() {
@@ -140,17 +134,19 @@ pub fn source_pref() -> String {
 /// 顺序是有讲究的：`MARKDOCS_UPDATE_URL` 一旦显式给了就只认它（演练 / 内网镜像不能被
 /// 线上源抢跑），否则按可达性从高到低排。
 ///
-/// 0.2.9 起 `auto` 只排 GitHub 那几条 + `Cargo.toml` 兜底：CNB 的镜像作业缺令牌时是
-/// 「打警告后跳过」，清单会一直停在老版本；Gitee 仓库则压根没建。这两个源仍留在代码里
-/// （用户可以在设置里明确选中），但不再进默认链路——坏源只会让人误以为「没有新版本」。
+/// 来源只有两家：CNB 镜像（腾讯云 CDN，国内几乎不超时）与 GitHub 的几条路。
+/// Gitee 侧不建仓库了，相关地址已经从代码里清掉。
+///
+/// 镜像落后不再是威胁：`fetch_manifest` 取的是「问到的最新的那一份」，CNB 说 0.2.9 而
+/// GitHub 说 0.2.10 时，后面的源会把版本顶上去。
 pub fn manifest_urls() -> Vec<String> {
     if let Ok(custom) = std::env::var("MARKDOCS_UPDATE_URL") {
         if !custom.trim().is_empty() {
             return vec![custom];
         }
     }
-    // 选中哪条就把它提到最前，其余按可达性兜底；`auto` 走 CNB 打头这条路。
-    let mut out = Vec::with_capacity(6);
+    // 选中哪条就把它提到最前，其余按可达性兜底；`auto` 与 `cnb` 都是 CNB 打头。
+    let mut out = Vec::with_capacity(5);
     match source_pref().as_str() {
         "github" => {
             out.push(API_MANIFEST.to_string());
@@ -158,26 +154,10 @@ pub fn manifest_urls() -> Vec<String> {
             out.push(JSDELIVR_MANIFEST.to_string());
             out.push(CARGO_MANIFEST.to_string());
             out.push(CNB_MANIFEST.to_string());
-            out.push(GITEE_MANIFEST.to_string());
         }
-        "gitee" => {
-            out.push(GITEE_MANIFEST.to_string());
-            out.push(CNB_MANIFEST.to_string());
-            out.push(API_MANIFEST.to_string());
-            out.push(DEFAULT_MANIFEST.to_string());
-            out.push(JSDELIVR_MANIFEST.to_string());
-            out.push(CARGO_MANIFEST.to_string());
-        }
-        // `cnb`：用户明确选了 CNB 就让它打头，后面照样兜底
-        "cnb" => {
-            out.push(CNB_MANIFEST.to_string());
-            out.push(API_MANIFEST.to_string());
-            out.push(DEFAULT_MANIFEST.to_string());
-            out.push(JSDELIVR_MANIFEST.to_string());
-            out.push(CARGO_MANIFEST.to_string());
-        }
-        // `auto`：默认只走 GitHub 那几条（CNB / Gitee 见上面注释）
+        // `auto` 与 `cnb`
         _ => {
+            out.push(CNB_MANIFEST.to_string());
             out.push(API_MANIFEST.to_string());
             out.push(DEFAULT_MANIFEST.to_string());
             out.push(JSDELIVR_MANIFEST.to_string());
@@ -333,10 +313,9 @@ fn platform_archive_ext() -> &'static str {
     }
 }
 
-/// 三个镜像站的下载根：路径形状（`releases/download/<tag>/<asset>`）三家一致，
-/// 所以只换主机名就能拼出同一个资产的三个地址。
+/// 两个下载根：路径形状都是 `releases/download/<tag>/<asset>`，
+/// 所以只换主机名就能拼出同一个资产的另一份地址。
 const HOST_CNB: &str = "https://cnb.cool/absln/markdocs/-/releases/download";
-const HOST_GITEE: &str = "https://gitee.com/absln/markdocs/releases/download";
 const HOST_GITHUB: &str = "https://github.com/absln/markdocs/releases/download";
 
 /// 按当前平台拼发布资产地址（模板里的 `win64` 只对 Windows x64 成立，四个平台得现拼）
@@ -347,10 +326,10 @@ fn release_url_for(ver: &str, host: &str) -> String {
     )
 }
 
-/// 安装包要依次尝试的地址：清单自带的那个排第一，然后 CNB、Gitee、GitHub 模板。
+/// 安装包要依次尝试的地址：清单自带的那个排第一，然后 CNB、GitHub 模板。
 ///
 /// 为什么模板都留着：清单可能是 GitHub 侧给的（`latest.json` 里写死了 github.com），
-/// 而这台机器根本连不上 github.com——这时换成同版本同名的 CNB / Gitee 资产就能下下来。
+/// 而这台机器根本连不上 github.com——这时换成同版本同名的 CNB 资产就能下下来。
 /// `MARKDOCS_UPDATE_PKG` 一旦显式给了就只认它（演练用）。
 pub fn package_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
     if let Ok(custom) = std::env::var("MARKDOCS_UPDATE_PKG") {
@@ -365,7 +344,6 @@ pub fn package_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
         }
     }
     out.push(release_url_for(ver, HOST_CNB));
-    out.push(release_url_for(ver, HOST_GITEE));
     out.push(release_url_for(ver, HOST_GITHUB));
     out.dedup();
     out.retain(|u| !u.is_empty());
@@ -386,7 +364,6 @@ pub fn sha_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
         }
     }
     out.push(format!("{}.sha256", release_url_for(ver, HOST_CNB)));
-    out.push(format!("{}.sha256", release_url_for(ver, HOST_GITEE)));
     out.push(format!("{}.sha256", release_url_for(ver, HOST_GITHUB)));
     out.dedup();
     out.retain(|u| !u.is_empty());
@@ -396,7 +373,7 @@ pub fn sha_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
 /// 依次尝试一组地址，第一个成功的就返回。
 ///
 /// `what` 只用在报错里（「校验文件」/「安装包」），失败时把每个 host 的实际错因都拼出来，
-/// 用户一眼能看出是「Gitee 404」还是「GitHub 超时」。
+/// 用户一眼能看出是「CNB 404」还是「GitHub 超时」。
 fn fetch_first(urls: &[String], timeout_ms: i32, what: &str) -> Result<Vec<u8>, String> {
     let mut errors: Vec<String> = Vec::new();
     for url in urls {
@@ -957,44 +934,43 @@ mod tests {
     }
 
     #[test]
-    fn auto_sources_are_github_only() {
-        // 默认链路只排 GitHub 那几条 + Cargo.toml 兜底：CNB 镜像不同步、Gitee 仓库没建，
-        // 排前面只会挡住真正的更新
+    fn auto_sources_start_with_cnb_and_have_no_gitee() {
+        // 默认链路：CNB（腾讯云 CDN）打头，后面 GitHub 三条 + Cargo.toml 兜底；
+        // Gitee 侧不建仓库了，一条都不该出现
         if std::env::var("MARKDOCS_UPDATE_URL").is_err() {
             set_source_pref("auto");
             let urls = manifest_urls();
-            assert!(urls[0].starts_with("https://api.github.com/"), "{:?}", urls);
+            assert!(urls[0].starts_with("https://cnb.cool/"), "{:?}", urls);
             assert!(
-                urls.iter().all(|u| !u.starts_with("https://cnb.cool/")),
+                urls.iter()
+                    .any(|u| u.starts_with("https://api.github.com/")),
                 "{:?}",
                 urls
             );
-            assert!(
-                urls.iter().all(|u| !u.starts_with("https://gitee.com/")),
-                "{:?}",
-                urls
-            );
-            assert_eq!(urls.len(), 4);
-            // 明确选中 CNB 时它仍然打头（镜像修好后不用改代码就能切回去）
-            set_source_pref("cnb");
-            assert!(manifest_urls()[0].starts_with("https://cnb.cool/"));
+            assert!(urls.iter().all(|u| !u.contains("gitee.com")), "{:?}", urls);
+            assert_eq!(urls.len(), 5);
+            // 选了 GitHub 就把它提前，CNB 沉到最后兜底
+            set_source_pref("github");
+            let gh = manifest_urls();
+            assert!(gh[0].starts_with("https://api.github.com/"), "{:?}", gh);
+            assert!(gh.last().unwrap().starts_with("https://cnb.cool/"));
             set_source_pref("auto");
         }
     }
 
     #[test]
     fn package_candidates_carry_both_hosts() {
-        // 清单给的是 GitHub 地址时，也要留 CNB / Gitee 的路：这台机器连不上 github.com
+        // 清单给的是 GitHub 地址时，也要留 CNB 的路：这台机器连不上 github.com
         let urls = package_urls(
             "9.9.9",
             Some("https://github.com/x/y/releases/download/v9.9.9/a.zip".into()),
         );
-        assert_eq!(urls.len(), 4, "{:?}", urls);
+        assert_eq!(urls.len(), 3, "{:?}", urls);
         assert!(urls[0].contains("github.com/"));
-        assert!(urls.iter().any(|u| u.contains("gitee.com/")), "{:?}", urls);
         assert!(urls.iter().any(|u| u.contains("cnb.cool/")), "{:?}", urls);
+        assert!(urls.iter().all(|u| !u.contains("gitee.com")), "{:?}", urls);
         assert!(urls.iter().all(|u| u.contains("9.9.9")), "{:?}", urls);
-        // 清单没给地址：CNB 在前，Gitee、GitHub 跟着
+        // 清单没给地址：CNB 在前，GitHub 跟着
         let plain = package_urls("9.9.9", None);
         assert!(plain[0].starts_with("https://cnb.cool/"), "{:?}", plain);
         let sha = sha_urls("9.9.9", None);
