@@ -39,6 +39,10 @@ jobs:
   sync:
     name: Mirror ${{ inputs.tag }} to CNB
     runs-on: ubuntu-latest
+    # The token lives as an *environment* secret (Settings -> Environments -> CNB_TOKEN -> CNB_TOKEN),
+    # and environment secrets are only handed to jobs that name that environment. Repository-level
+    # secrets keep working too, so moving the token later needs no change here.
+    environment: CNB_TOKEN
     # Tags and releases are mirrored per tag; overlapping runs would race each other's uploads.
     concurrency:
       group: sync-cnb-${{ inputs.tag }}

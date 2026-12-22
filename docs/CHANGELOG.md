@@ -2,6 +2,16 @@
 
 版本号跟着 `Cargo.toml` 走，按 [SemVer](https://semver.org/lang/zh-CN/)：`0.x` 阶段认为「已能日常使用」才发 `1.0`。
 
+## 0.2.13（2026-12-22）
+
+功能与 0.2.12 相同；这一版只为打通 CNB 镜像。
+
+### 发布链路
+
+- `sync-cnb.yml` 的镜像作业声明了 `environment: CNB_TOKEN`。令牌被放在仓库的环境级 secret 里（Settings → Environments → CNB_TOKEN → CNB_TOKEN），而环境级 secret 只交给显式声明该环境的作业——之前镜像作业每次都是「作业绿、CNB 却停在 v0.2.6」，根因就在这里。
+- 仓库级 secret 照旧有效，将来把令牌挪回 Repository secrets 不用改工作流。
+- 新增 `scripts/mirror-cnb.ps1`：用发布机本地令牌补镜像（`%USERPROFILE%\.cnb	oken`），CI 那条链不通时的兜底。
+
 ## 0.2.12（2026-12-22）
 
 标签片宽度跟着文件名走，不再一律封在 260。
