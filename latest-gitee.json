@@ -2,28 +2,28 @@
   "schema": 1,
   "releases": [
     {
-      "version": "0.2.12",
-      "date": "2026-12-22T13:40:59Z",
+      "version": "0.2.13",
+      "date": "2026-12-22T14:33:10Z",
       "assets": [
         {
-          "name": "MarkDocs-0.2.12-linux-arm64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.12/MarkDocs-0.2.12-linux-arm64.tar.gz",
-          "digest": "sha256:31baa026410399648fd2d847399db69965cf08b00c544d0e2bcec2874fd6dab7"
+          "name": "MarkDocs-0.2.13-linux-arm64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.13/MarkDocs-0.2.13-linux-arm64.tar.gz",
+          "digest": "sha256:ee93b4106a4b0a54675680fd775a6366440d4791a353576eb9523c2abd0435d4"
         },
         {
-          "name": "MarkDocs-0.2.12-linux-x64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.12/MarkDocs-0.2.12-linux-x64.tar.gz",
-          "digest": "sha256:d1cf1874ab96ad0c9990e11df7540051d9cd3fdedbc045316291d43a542bd343"
+          "name": "MarkDocs-0.2.13-linux-x64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.13/MarkDocs-0.2.13-linux-x64.tar.gz",
+          "digest": "sha256:7a908d8485ef6a6d528dce950a3ef90501a939e755106649ade7e8c480600730"
         },
         {
-          "name": "MarkDocs-0.2.12-win64-arm64.zip",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.12/MarkDocs-0.2.12-win64-arm64.zip",
-          "digest": "sha256:0d1e65f706eeafe75937f4f9f78ca7925c539e2590abefcc1ea463c6f77d0b59"
+          "name": "MarkDocs-0.2.13-win64-arm64.zip",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.13/MarkDocs-0.2.13-win64-arm64.zip",
+          "digest": "sha256:56da49da3be024ee9b8de59571a35fcd611245ef39d8522834a904851ee66c37"
         },
         {
-          "name": "MarkDocs-0.2.12-win64.zip",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.12/MarkDocs-0.2.12-win64.zip",
-          "digest": "sha256:39944584df00ca2f7e6df416ad38e64841448ccaf936bff41ef12431c21a9d48"
+          "name": "MarkDocs-0.2.13-win64.zip",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.13/MarkDocs-0.2.13-win64.zip",
+          "digest": "sha256:d3eb26ccf1680371fe22679014877dc859806c2a3dbd0b3988e5920f9f75b429"
         }
       ]
     }
