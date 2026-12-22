@@ -31,7 +31,7 @@ pub const CARGO_MANIFEST: &str =
     "https://raw.githubusercontent.com/absln/markdocs/master/Cargo.toml";
 
 /// 本机要下载哪个包：资产名里带这个子串的那份就是它。
-/// 发布流水线按同样的四个串出包（`-Platform win64` 这种），两边必须一致。
+/// 发布流水线按同样的这串出包（`-Platform win64` / `mac-arm64` 这种），两边必须一致。
 pub const PLATFORM: &str = if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
     "win64"
 } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
@@ -40,8 +40,12 @@ pub const PLATFORM: &str = if cfg!(all(target_os = "windows", target_arch = "x86
     "linux-x64"
 } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
     "linux-arm64"
+} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    "mac-arm64"
+} else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+    "mac-x64"
 } else {
-    // macOS 等暂不发布：给一个不会命中任何资产的名字，检查更新时就报「没有这个平台的包」
+    // 其余平台暂不发布：给一个不会命中任何资产的名字，检查更新时就报「没有这个平台的包」
     "unsupported"
 };
 
@@ -242,7 +246,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
         let zip_url = urls
             .iter()
             .find(|u| asset_is_for_this_platform(u))
-            .or_else(|| urls.iter().find(|u| u.ends_with(".zip")))
+            .or_else(|| urls.iter().find(|u| u.ends_with(platform_archive_ext())))
             .or_else(|| urls.first())
             .cloned();
         let digest = json_str(text, "digest").filter(|d| d.starts_with("sha256:"));
@@ -265,7 +269,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
         let zip_url = urls
             .iter()
             .find(|u| asset_is_for_this_platform(u))
-            .or_else(|| urls.iter().find(|u| u.ends_with(".zip")))
+            .or_else(|| urls.iter().find(|u| u.ends_with(platform_archive_ext())))
             .cloned();
         let sha_url = urls
             .iter()
@@ -304,12 +308,13 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
     })
 }
 
-/// 本机这一份的扩展名：Linux 出 `.tar.gz`，Windows 出 `.zip`
+/// 本机这一份的扩展名：Windows 出 `.zip`，Linux 与 macOS 出 `.tar.gz`。
+/// macOS 的包是一个 `MarkDocs.app`，只有 tar.gz 能保住可执行位和 bundle 结构。
 fn platform_archive_ext() -> &'static str {
-    if PLATFORM.starts_with("linux") {
-        ".tar.gz"
-    } else {
+    if PLATFORM.starts_with("win") {
         ".zip"
+    } else {
+        ".tar.gz"
     }
 }
 
@@ -704,12 +709,16 @@ fn check_and_download() -> Result<Option<(String, PathBuf)>, String> {
     }
     let dir = update_dir().ok_or_else(|| "找不到缓存目录".to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("建缓存目录失败：{e}"))?;
-    let zip = dir.join(format!("MarkDocs-{remote}-win64.zip"));
+    let zip = dir.join(format!(
+        "MarkDocs-{remote}-{PLATFORM}{}",
+        platform_archive_ext()
+    ));
     std::fs::write(&zip, &bytes).map_err(|e| format!("写包失败：{e}"))?;
     Ok(Some((remote, zip)))
 }
 
-/// 等本进程退出的 helper 脚本内容
+/// 等本进程退出的 helper 脚本内容（Windows：PowerShell 解 zip 覆盖 exe）
+#[cfg(windows)]
 pub fn helper_script() -> &'static str {
     r#"# MarkDocs 自更新 helper：等旧进程退出 → 解压 → 覆盖 exe → 重启
 param(
@@ -737,7 +746,61 @@ Start-Process $Exe
 "#
 }
 
+/// 等本进程退出的 helper 脚本内容（macOS / Linux：sh 解 tar.gz 覆盖二进制或 .app）。
+///
+/// 和 Windows 版的取舍一致：只做「等退出 → 解包 → 覆盖 → 重启」，不做增量；
+/// 失败时新包留在临时目录里，旧版本原地不动，用户至少还能继续用。
+#[cfg(not(windows))]
+pub fn unix_helper_script() -> &'static str {
+    r#"#!/bin/sh
+# $1 旧进程 pid，$2 包（tar.gz），$3 覆盖目标（可执行文件或 .app），$4 临时目录
+OLD_PID=$1
+ARCHIVE=$2
+TARGET=$3
+TEMP=$4
+# 最多等 60 秒：进程卡住也不能永远挂着
+i=0
+while kill -0 "$OLD_PID" 2>/dev/null && [ "$i" -lt 300 ]; do
+  sleep 0.2
+  i=$((i + 1))
+done
+sleep 0.3
+EXTRACT="$TEMP/extract"
+rm -rf "$EXTRACT"
+mkdir -p "$EXTRACT"
+tar -xzf "$ARCHIVE" -C "$EXTRACT" || exit 1
+if [ -d "$EXTRACT/MarkDocs.app" ]; then
+  NEW="$EXTRACT/MarkDocs.app"
+  OPEN="$TARGET/Contents/MacOS/MarkDocs"
+  rm -rf "$TARGET.old"
+  mv "$TARGET" "$TARGET.old" || exit 1
+  cp -R "$NEW" "$TARGET" || { mv "$TARGET.old" "$TARGET"; exit 1; }
+  rm -rf "$TARGET.old"
+else
+  NEW=$(find "$EXTRACT" -type f -name MarkDocs -perm -u+x | head -1)
+  [ -n "$NEW" ] || exit 1
+  cp "$NEW" "$TARGET" || exit 1
+  chmod +x "$TARGET"
+  OPEN="$TARGET"
+fi
+rm -rf "$TEMP"
+"$OPEN" >/dev/null 2>&1 &
+"#
+}
+
+/// 从可执行文件路径回到它所属的 `.app` 根：`X/MarkDocs.app/Contents/MacOS/MarkDocs` → `X/MarkDocs.app`。
+/// 不是 bundle（比方直接跑 target/release 里的二进制）就原样返回文件路径。
+#[cfg(not(windows))]
+fn install_target(exe: &std::path::Path) -> std::path::PathBuf {
+    let text = exe.to_string_lossy().to_string();
+    match text.rfind(".app/Contents/MacOS/") {
+        Some(i) => std::path::PathBuf::from(&text[..i + 4]),
+        None => exe.to_path_buf(),
+    }
+}
+
 /// 把 helper 落盘并起进程；成功后调用方应立刻退出应用
+#[cfg(windows)]
 pub fn install(zip: &std::path::Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("取不到自己的路径：{e}"))?;
     let temp = std::env::temp_dir().join(format!("markdocs-update-{}", std::process::id()));
@@ -762,6 +825,29 @@ pub fn install(zip: &std::path::Path) -> Result<(), String> {
         .arg(&exe)
         .arg("-Temp")
         .arg(&temp)
+        .spawn()
+        .map_err(|e| format!("起 helper 失败：{e}"))?;
+    Ok(())
+}
+
+/// 把 helper 落盘并起进程；成功后调用方应立刻退出应用
+#[cfg(not(windows))]
+pub fn install(archive: &std::path::Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("取不到自己的路径：{e}"))?;
+    let target = install_target(&exe);
+    let temp = std::env::temp_dir().join(format!("markdocs-update-{}", std::process::id()));
+    std::fs::create_dir_all(&temp).map_err(|e| format!("建临时目录失败：{e}"))?;
+    let helper = temp.join("install.sh");
+    std::fs::write(&helper, unix_helper_script()).map_err(|e| format!("写 helper 失败：{e}"))?;
+    std::process::Command::new("/bin/sh")
+        .arg(&helper)
+        .arg(std::process::id().to_string())
+        .arg(archive)
+        .arg(&target)
+        .arg(&temp)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|e| format!("起 helper 失败：{e}"))?;
     Ok(())

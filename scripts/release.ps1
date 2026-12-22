@@ -65,6 +65,8 @@ if (-not $Version) {
 $Version = $Version -replace '^v', ''
 $tag = "v$Version"
 # 平台串可以用 -Platform 覆盖：同一个版本会攒多个平台的包在 dist 里，清单自动收全。
+# macOS 传 -Platform mac-arm64 / mac-x64，产物是 `MarkDocs.app` 再压成 tar.gz（tar 才保得住
+# 可执行位和 bundle 结构；zip 在 CI 的 pwsh 里解出来会丢执行权限）。
 $Platform = if ($Platform) { $Platform } else { $cfg.Platform }
 $name = "$App-$Version-$Platform"
 # exe 后缀跟着宿主走：Windows 上是 .exe，Linux 上没有
@@ -101,12 +103,24 @@ $stage = "stage/$name"
 if (Test-Path 'stage') { Remove-Item 'stage' -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
+# macOS 出的是 .app bundle：可执行文件进 Contents/MacOS，随包文件进 Contents/Resources。
+# 其它平台还是「一个可执行文件 + 几个说明文件」的平铺结构。
+$isMac = $Platform -like 'mac*'
+if ($isMac) {
+    $binDir = "$stage/$App.app/Contents/MacOS"
+    $resDir = "$stage/$App.app/Contents/Resources"
+} else {
+    $binDir = $stage
+    $resDir = $stage
+}
+New-Item -ItemType Directory -Force -Path $binDir, $resDir | Out-Null
+
 $produced = @()
 foreach ($stem in $cfg.ExeMap.Keys) {
     $from = "target/release/$stem$ext"
     $to = "$($cfg.ExeMap[$stem])$ext"
     if (-not (Test-Path $from)) { throw "缺产物：$from" }
-    Copy-Item $from "$stage/$to"
+    Copy-Item $from "$binDir/$to"
     $produced += $from
 }
 foreach ($src in $cfg.Extra.Keys) {
@@ -114,12 +128,37 @@ foreach ($src in $cfg.Extra.Keys) {
         Write-Host "跳过缺失的随包文件：$src" -ForegroundColor Yellow
         continue
     }
-    Copy-Item $src "$stage/$($cfg.Extra[$src])"
+    Copy-Item $src "$resDir/$($cfg.Extra[$src])"
 }
 
 if ($cfg.Readme) {
     $text = Get-Content $cfg.Readme -Raw -Encoding utf8
     $text.Replace('{{BUILD}}', $built) | Set-Content "$stage/$($cfg.ReadmeAs)" -Encoding utf8
+}
+
+if ($isMac) {
+    # 没有 Info.plist 就不是 bundle：Dock 图标、Cmd+Tab、Retina 缩放全靠它。
+    $plist = @"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>$App</string>
+    <key>CFBundleDisplayName</key><string>$App</string>
+    <key>CFBundleExecutable</key><string>$App</string>
+    <key>CFBundleIdentifier</key><string>com.absln.markdocs</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$Version</string>
+    <key>CFBundleVersion</key><string>$Version</string>
+    <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+</dict>
+</plist>
+"@
+    # 用无 BOM 的 UTF-8 写：plist 解析器不吃 BOM
+    [IO.File]::WriteAllText((Join-Path $stage "$App.app/Contents/Info.plist"), $plist, [Text.UTF8Encoding]::new($false))
 }
 
 New-Item -ItemType Directory -Force -Path 'dist' | Out-Null

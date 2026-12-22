@@ -2,6 +2,22 @@
 
 版本号跟着 `Cargo.toml` 走，按 [SemVer](https://semver.org/lang/zh-CN/)：`0.x` 阶段认为「已能日常使用」才发 `1.0`。
 
+## 0.2.14（2026-12-22）
+
+发布 macOS 版本：Apple Silicon 与 Intel 两条包，自动更新也跟着认这两个平台。
+
+### macOS 包
+
+- 新增 `MarkDocs-0.2.14-mac-arm64.tar.gz`（macos-14 runner）与 `MarkDocs-0.2.14-mac-x64.tar.gz`（macos-13 runner），解压得到 `MarkDocs.app`，拖进「应用程序」即可。
+- 用 tar.gz 而不是 zip：zip 在 CI 的 pwsh 里解包会丢可执行位，tar 才保得住 bundle 结构和权限。
+- `release.ps1` 里 `-Platform mac-*` 会按 bundle 布局摆文件并生成 `Info.plist`（CFBundleIdentifier `com.absln.markdocs`，最低系统 11.0），Dock 图标、Cmd+Tab、Retina 缩放才有依据。
+
+### 更新链路认 mac
+
+- `update.rs` 的 `PLATFORM` 增加 `mac-arm64` / `mac-x64`；归档扩展名从「Linux 才 tar.gz」改为「只有 Windows 是 zip」，mac 走同一条 tar.gz 分支。
+- 此前 macOS 编译出来的二进制 `PLATFORM` 是 `unsupported`，检查更新永远报「没有这个平台的包」。
+- 新增 macOS / Linux 的安装路径：`install()` 写一个 `sh` helper，等进程退出后解包、整包替换 `.app`（失败则回滚到 `MarkDocs.app.old`）、重新拉起。以前这段只有 PowerShell 版，非 Windows 上点了「安装」只会报起 helper 失败。
+
 ## 0.2.13（2026-12-22）
 
 功能与 0.2.12 相同；这一版只为打通 CNB 镜像。
