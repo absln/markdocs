@@ -757,35 +757,26 @@ pub fn install(zip: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 改「启动时自动检查」这个开关：直接改 `ui.txt` 的 `update=` 行，别的行原样保留。
+/// 自动检查的开关：`MARKDOCS_UPDATE_CHECK=1` 或 `ui.txt` 里 `update=1`
+/// 「启动时自动检查」的运行时值：启动时由 `ui.txt` 的 `update=` 装进来，
+/// 设置窗里改它就只动这个静态（落盘统一走 `persist::ui_save`）。
+/// 三态：`None` = 还没人设过（这时才去读文件），`Some(..)` = 启动流程或设置窗定下的值。
 ///
-/// 不走 `ui_save`：那个函数只写它认识的那几个键，会把这一行冲掉。
+/// 用 `Option` 而不是 `bool` 的区别很关键：写盘时要写「用户现在选的是什么」，
+/// 不能写「按文件算出来的是什么」——后者拿旧文件当输入，关一次永远关不掉。
+static AUTO_CHECK: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
 pub fn set_auto_check(on: bool) {
-    let Some(path) = crate::persist::ui_file() else {
-        return;
-    };
-    let old = std::fs::read_to_string(&path).unwrap_or_default();
-    let line = format!("update={}", u8::from(on));
-    let mut out: Vec<String> = Vec::new();
-    let mut replaced = false;
-    for l in old.lines() {
-        if l.trim_start().starts_with("update=") {
-            out.push(line.clone());
-            replaced = true;
-        } else {
-            out.push(l.to_string());
-        }
+    if let Ok(mut slot) = AUTO_CHECK.lock() {
+        *slot = Some(on);
     }
-    if !replaced {
-        out.push(line);
-    }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(&path, out.join("\n") + "\n");
 }
 
-/// 自动检查的开关：`MARKDOCS_UPDATE_CHECK=1` 或 `ui.txt` 里 `update=1`
+/// 当前明确设定过的值；`None` 表示还没人设过。落盘用它，别用会去读文件的 `auto_check_enabled`。
+pub fn auto_check_setting() -> Option<bool> {
+    AUTO_CHECK.lock().ok().and_then(|slot| *slot)
+}
+
 pub fn auto_check_enabled() -> bool {
     if std::env::var("MARKDOCS_UPDATE_CHECK")
         .map(|v| v == "1")
@@ -793,6 +784,11 @@ pub fn auto_check_enabled() -> bool {
     {
         return true;
     }
+    // 启动流程 / 设置窗已经设过，以它为准
+    if let Some(on) = auto_check_setting() {
+        return on;
+    }
+    // 兜底读文件：老版本只有这一处能表达「开着」
     let Some(ui) = crate::persist::ui_file() else {
         return false;
     };

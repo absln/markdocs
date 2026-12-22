@@ -78,6 +78,29 @@ pub(crate) fn recent_touch(list: &mut Vec<std::path::PathBuf>, path: &std::path:
     }
 }
 
+/// 左侧两块面板的开关：`ui.txt` 的 `nav=` / `outline=`。
+///
+/// 放静态里是因为 `ui_save()` 是个自由函数，拿不到 `MarkDocs` 的字段；
+/// 而这两个开关属于「窗口布局」，用户关掉一次就该记一辈子，不必再点开。
+static NAV_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static OUTLINE_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub(crate) fn nav_open() -> bool {
+    NAV_OPEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn set_nav_open(open: bool) {
+    NAV_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn outline_open() -> bool {
+    OUTLINE_OPEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn set_outline_open(open: bool) {
+    OUTLINE_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// 界面状态（主题 + 字号）的存放位置：`%APPDATA%\MarkDocs\ui.txt`。
 /// 和最近列表一样用「key=value 一行一个」，不引 serde。
 pub(crate) fn ui_file() -> Option<std::path::PathBuf> {
@@ -91,13 +114,21 @@ pub(crate) fn ui_file() -> Option<std::path::PathBuf> {
 }
 
 pub(crate) fn ui_load() -> UiPrefs {
-    let mut p = UiPrefs::default();
     let Some(path) = ui_file() else {
-        return p;
+        return UiPrefs::default();
     };
     let Ok(text) = std::fs::read_to_string(path) else {
-        return p;
+        return UiPrefs::default();
     };
+    ui_parse(&text)
+}
+
+/// `key=value` 一行一条的解析。缺哪个键就是 `None`，由调用方决定默认值。
+///
+/// 单独拆出来是为了能单测：`ui_load` 要读真实文件，而测试里改
+/// `MARKDOCS_UI_FILE` 是进程级全局的，和别的测试并行跑会互相踩。
+pub(crate) fn ui_parse(text: &str) -> UiPrefs {
+    let mut p = UiPrefs::default();
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else {
             continue;
@@ -121,6 +152,11 @@ pub(crate) fn ui_load() -> UiPrefs {
             "lang" if !v.is_empty() => p.lang = Some(v.to_string()),
             // 更新源偏好：`auto` / `cnb` / `gitee` / `github`（见 `update::manifest_urls`）
             "source" if !v.is_empty() => p.update_source = Some(v.to_string()),
+            // 左侧面板开关；老文件没有这两项，按「开」算
+            "nav" => p.nav_open = Some(v == "1"),
+            "outline" => p.outline = Some(v == "1"),
+            // 启动自动检查更新
+            "update" => p.auto_update = Some(v == "1"),
             _ => {}
         }
     }
@@ -142,6 +178,12 @@ pub(crate) struct UiPrefs {
     pub(crate) lang: Option<String>,
     /// 更新源偏好：`auto` / `cnb` / `gitee` / `github`；`None` = 自动（CNB 优先）
     pub(crate) update_source: Option<String>,
+    /// 项目导航是否展开；`None` = 老文件，按展开算
+    pub(crate) nav_open: Option<bool>,
+    /// 篇内大纲是否展开；`None` = 老文件，按展开算
+    pub(crate) outline: Option<bool>,
+    /// 启动时自动检查更新；`None` = 不自动查
+    pub(crate) auto_update: Option<bool>,
 }
 
 pub(crate) fn ui_save() {
@@ -149,8 +191,16 @@ pub(crate) fn ui_save() {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let body = format!(
-        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\n",
+    let _ = std::fs::write(p, layout_line());
+}
+
+/// `ui.txt` 的整份正文。
+///
+/// 一次写全：`update=` / `nav=` / `outline=` 都在这里出。这一份是整文件覆盖，
+/// 别处不要再单独改文件里的某一行——否则谁后写谁把别人的键抹掉。
+pub(crate) fn layout_line() -> String {
+    format!(
+        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\noutline={}\n",
         u8::from(DARK_MODE.load(Ordering::Relaxed)),
         crate::theme::mode().as_str(),
         fs(),
@@ -159,8 +209,10 @@ pub(crate) fn ui_save() {
         crate::theme_file::active_name().unwrap_or_else(|| "内置".to_string()),
         crate::i18n::current(),
         crate::update::source_pref(),
-    );
-    let _ = std::fs::write(p, body);
+        u8::from(crate::update::auto_check_setting().unwrap_or(false)),
+        u8::from(nav_open()),
+        u8::from(outline_open()),
+    )
 }
 
 // ---------------------------------------------------------------- 单实例与文件关联
@@ -308,6 +360,39 @@ mod tests {
         assert_eq!(files, vec![a.clone(), b]);
         assert_eq!(active, 1);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 布局三件（左侧两块面板 + 启动自动检查）要能从 `ui.txt` 里读回来：
+    /// 这是「用户关掉一次，下次启动还是关着」的唯一依据。
+    #[test]
+    fn ui_parses_layout_flags() {
+        let p = ui_parse("dark=1\nfont=18\nnav=0\noutline=0\nupdate=1\n");
+        assert_eq!(p.nav_open, Some(false));
+        assert_eq!(p.outline, Some(false));
+        assert_eq!(p.auto_update, Some(true));
+        assert_eq!(p.font, Some(18.0));
+
+        // 老文件没有这三项：三个都是 None，调用方退回「开着 / 开着 / 不自动查」
+        let p = ui_parse("dark=0\nfont=17\n");
+        assert_eq!(p.nav_open, None);
+        assert_eq!(p.outline, None);
+        assert_eq!(p.auto_update, None);
+
+        // 显式关掉也要能读出来（`0` 不能被当成「没有这个键」）
+        let p = ui_parse("nav=0\n");
+        assert_eq!(p.nav_open, Some(false));
+    }
+
+    /// 落盘那一行必须真的写进去：`nav` / `outline` / `update` 三个键一个都不能漏。
+    #[test]
+    fn ui_save_line_carries_layout_flags() {
+        set_nav_open(false);
+        set_outline_open(true);
+        let body = layout_line();
+        assert!(body.contains("\nnav=0"), "{body}");
+        assert!(body.contains("\noutline=1"), "{body}");
+        assert!(body.contains("update="), "{body}");
+        set_nav_open(true);
     }
 
     #[test]

@@ -617,6 +617,9 @@ impl MarkDocs {
 
     fn toggle_outline(&mut self, _: &ToggleOutline, _: &mut Window, cx: &mut Context<Self>) {
         self.outline = !self.outline;
+        // 布局要记住：下次启动照这一次的样子摆（见 `persist::ui_save`）
+        persist::set_outline_open(self.outline);
+        ui_save();
         // 宽度变了没关系：下一帧 prepaint 会 set_max_width，按新宽度整体重排
         cx.notify();
     }
@@ -1077,6 +1080,9 @@ impl MarkDocs {
                 .map(|r| nav::scan(r))
                 .unwrap_or_default();
         }
+        // 同上：布局落盘，下次启动照旧
+        persist::set_nav_open(self.nav_open);
+        ui_save();
         cx.notify();
     }
 
@@ -2198,6 +2204,8 @@ impl MarkDocs {
     fn toggle_auto_update(&mut self, cx: &mut Context<Self>) {
         let on = !update::auto_check_enabled();
         update::set_auto_check(on);
+        // 开关落盘：`ui_save` 会写 `update=` 那一行
+        ui_save();
         self.status = Some(format!(
             "{}：{}",
             i18n::t("cfg.auto_update"),
@@ -3078,6 +3086,11 @@ fn main() {
     if let Some(src) = &saved.update_source {
         update::set_source_pref(src);
     }
+    // 「启动时自动检查更新」：老文件没这一项就当开着（默认体验优先，用户能在设置里关掉）
+    update::set_auto_check(saved.auto_update.unwrap_or(true));
+    // 左侧两块面板：默认都展开，之后记住用户最后一次的样子
+    persist::set_nav_open(saved.nav_open.unwrap_or(true));
+    persist::set_outline_open(saved.outline.unwrap_or(true));
     // 外置主题：先把目录和示例备好，再把上次选的那套装回去（都没有就用内置配色）
     theme_file::seed_example();
     if let Some(t) = &saved.theme {
@@ -3292,7 +3305,7 @@ fn main() {
                     image_fail_boxes: Vec::new(),
                     outline: std::env::var("MARKDOCS_OUTLINE")
                         .map(|v| v != "0")
-                        .unwrap_or(false),
+                        .unwrap_or_else(|_| persist::outline_open()),
                     // MARKDOCS_OUTLINE_FILTER="词"：直接带着过滤词把侧栏摆出来
                     outline_filter: std::env::var("MARKDOCS_OUTLINE_FILTER").unwrap_or_default(),
                     outline_filter_on: false,
@@ -3338,7 +3351,7 @@ fn main() {
                         .unwrap_or(false),
                     nav_open: std::env::var("MARKDOCS_NAV")
                         .map(|v| v != "0")
-                        .unwrap_or(true),
+                        .unwrap_or_else(|_| persist::nav_open()),
                     project_root: None,
                     project_title: String::new(),
                     nav_nodes: Vec::new(),
