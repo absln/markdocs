@@ -144,25 +144,33 @@ jobs:
           set -euo pipefail
           git config user.name  'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
+          branch="${{ github.event.repository.default_branch }}"
+          # 别在 tag 的提交上「rebase 后再推」：同一条流水线重发时，两次都会改 latest.json，
+          # rebase 到远端上必然撞同一个文件（v0.2.18 就这么整条标红过）。改成从远端最新处另起
+          # 一条本地分支，把清单写上去直接推——内容永远以本次产出为准，也就没有冲突可撞。
+          git fetch origin "$branch"
+          git checkout -B manifests "origin/$branch"
           cp dist/latest.json latest.json
           cp dist/latest-gitee.json latest-gitee.json
           git add latest.json latest-gitee.json
           if git diff --cached --quiet; then
             echo 'manifests unchanged'
-          else
-            git commit -m "chore: update manifests for ${GITHUB_REF_NAME}"
-            branch="${{ github.event.repository.default_branch }}"
-            # 发版期间可能有人往默认分支推（v0.1.2 就撞上了：push 被拒 → 作业整条标红）。
-            # 先拉回远端再线性追加重试几次，不用 --force。
-            for attempt in 1 2 3; do
-              git fetch origin "$branch"
-              git rebase "origin/$branch"
-              if git push origin "HEAD:$branch"; then exit 0; fi
-              sleep $((attempt * 5))
-            done
-            echo "推送清单失败：默认分支在持续变动" >&2
-            exit 1
+            exit 0
           fi
+          git commit -m "chore: update manifests for ${GITHUB_REF_NAME}"
+          for attempt in 1 2 3; do
+            if git push origin "HEAD:$branch"; then exit 0; fi
+            # 推被拒说明远端又动了：重新对齐远端再补一次提交，还是不用 --force。
+            sleep $((attempt * 5))
+            git fetch origin "$branch"
+            git checkout -B manifests "origin/$branch"
+            cp dist/latest.json latest.json
+            cp dist/latest-gitee.json latest-gitee.json
+            git add latest.json latest-gitee.json
+            git diff --cached --quiet || git commit -m "chore: update manifests for ${GITHUB_REF_NAME}"
+          done
+          echo "推送清单失败：默认分支在持续变动" >&2
+          exit 1
 
   # Mirror the release (and the Git branches/tags) to CNB, which is the update source for users who
   # cannot reach GitHub reliably. A failure here leaves the CNB mirror behind but never unpublishes
