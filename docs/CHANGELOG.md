@@ -2,6 +2,17 @@
 
 版本号跟着 `Cargo.toml` 走，按 [SemVer](https://semver.org/lang/zh-CN/)：`0.x` 阶段认为「已能日常使用」才发 `1.0`。
 
+## 0.2.9（2026-12-22）
+
+修更新链路：默认源只留能用的。
+
+### 「自动」不再问 CNB / Gitee
+
+- CNB 镜像是发版后异步同步的，而镜像作业缺 `CNB_TOKEN` 时只打一条警告就跳过（作业本身还是绿的），`cnb.cool/absln/markdocs` 的清单因此一直停在 0.2.6；Gitee 仓库压根没建，`gitee.com/absln/markdocs` 是 404。
+- 这两个源排在「自动」最前面，等于每次检查都先撞一堵墙。现在「自动」= GitHub API → release 静态清单 → jsDelivr → `Cargo.toml` 兜底。
+- CNB / Gitee 两个选项仍然留在设置里，明确选中时照样排第一、后面照旧兜底——镜像修好后不用改代码，切回 CNB 即可。
+- 「关于」里的按钮文案跟着改成「自动（GitHub 优先）」。
+
 ## 0.2.8（2026-12-22）
 
 热修：镜像落后会挡住自动更新。

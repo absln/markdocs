@@ -138,8 +138,11 @@ pub fn source_pref() -> String {
 /// 本次要依次尝试的清单地址。
 ///
 /// 顺序是有讲究的：`MARKDOCS_UPDATE_URL` 一旦显式给了就只认它（演练 / 内网镜像不能被
-/// 线上源抢跑），否则按「国内可达性」从高到低排——CNB 清单 → Gitee 清单 → API →
-/// release 静态清单 → jsDelivr → raw。CNB 与 Gitee 排前面是因为它们在这台机器上最稳。
+/// 线上源抢跑），否则按可达性从高到低排。
+///
+/// 0.2.9 起 `auto` 只排 GitHub 那几条 + `Cargo.toml` 兜底：CNB 的镜像作业缺令牌时是
+/// 「打警告后跳过」，清单会一直停在老版本；Gitee 仓库则压根没建。这两个源仍留在代码里
+/// （用户可以在设置里明确选中），但不再进默认链路——坏源只会让人误以为「没有新版本」。
 pub fn manifest_urls() -> Vec<String> {
     if let Ok(custom) = std::env::var("MARKDOCS_UPDATE_URL") {
         if !custom.trim().is_empty() {
@@ -165,10 +168,16 @@ pub fn manifest_urls() -> Vec<String> {
             out.push(JSDELIVR_MANIFEST.to_string());
             out.push(CARGO_MANIFEST.to_string());
         }
-        // `auto` 与 `cnb`
-        _ => {
+        // `cnb`：用户明确选了 CNB 就让它打头，后面照样兜底
+        "cnb" => {
             out.push(CNB_MANIFEST.to_string());
-            out.push(GITEE_MANIFEST.to_string());
+            out.push(API_MANIFEST.to_string());
+            out.push(DEFAULT_MANIFEST.to_string());
+            out.push(JSDELIVR_MANIFEST.to_string());
+            out.push(CARGO_MANIFEST.to_string());
+        }
+        // `auto`：默认只走 GitHub 那几条（CNB / Gitee 见上面注释）
+        _ => {
             out.push(API_MANIFEST.to_string());
             out.push(DEFAULT_MANIFEST.to_string());
             out.push(JSDELIVR_MANIFEST.to_string());
@@ -948,20 +957,28 @@ mod tests {
     }
 
     #[test]
-    fn manifest_sources_start_with_cnb() {
-        // 没设 MARKDOCS_UPDATE_URL 时首个源必须是 CNB（腾讯云 CDN，国内最稳），
-        // 之后才是 Gitee、GitHub 的三条路 + Cargo.toml 兜底
+    fn auto_sources_are_github_only() {
+        // 默认链路只排 GitHub 那几条 + Cargo.toml 兜底：CNB 镜像不同步、Gitee 仓库没建，
+        // 排前面只会挡住真正的更新
         if std::env::var("MARKDOCS_UPDATE_URL").is_err() {
+            set_source_pref("auto");
             let urls = manifest_urls();
-            assert!(urls[0].starts_with("https://cnb.cool/"), "{:?}", urls);
-            assert!(urls[1].starts_with("https://gitee.com/"), "{:?}", urls);
+            assert!(urls[0].starts_with("https://api.github.com/"), "{:?}", urls);
             assert!(
-                urls.iter()
-                    .any(|u| u.starts_with("https://api.github.com/")),
+                urls.iter().all(|u| !u.starts_with("https://cnb.cool/")),
                 "{:?}",
                 urls
             );
-            assert_eq!(urls.len(), 6);
+            assert!(
+                urls.iter().all(|u| !u.starts_with("https://gitee.com/")),
+                "{:?}",
+                urls
+            );
+            assert_eq!(urls.len(), 4);
+            // 明确选中 CNB 时它仍然打头（镜像修好后不用改代码就能切回去）
+            set_source_pref("cnb");
+            assert!(manifest_urls()[0].starts_with("https://cnb.cool/"));
+            set_source_pref("auto");
         }
     }
 

@@ -416,13 +416,13 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// 关于：名称 / 版本 / 许可 / 主页 + 检查更新（更新源支持 CNB / Gitee / GitHub）
+    /// 关于：名称 / 版本 / 许可 / 主页 + 检查更新（更新源支持 GitHub / CNB / Gitee）
     fn page_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let pref = update::source_pref();
         let phase = update::phase();
         let app = self.app.clone();
 
-        // 四段式源选择：自动（CNB 优先）/ CNB / Gitee / GitHub
+        // 四段式源选择：自动（GitHub 优先）/ CNB / Gitee / GitHub
         let mut seg = div().flex().flex_row().gap_1();
         for (value, label) in [
             ("auto", i18n::t("cfg.source_auto")),
