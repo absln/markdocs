@@ -50,9 +50,12 @@ jobs:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
         run: |
           if [ -z "${CNB_TOKEN:-}" ]; then
-            echo "::warning::CNB_TOKEN is not configured; skipping the CNB mirror (see docs/RELEASE.md)."
+            # Loud on purpose: a silent skip is how the mirror sat on v0.2.6 for four releases while
+            # every run looked green. The step still passes so the GitHub release stays authoritative.
+            echo "::error title=CNB mirror skipped::CNB_TOKEN is empty here. Add it as a *repository secret* (Settings -> Secrets and variables -> Actions -> Secrets, name exactly CNB_TOKEN), not a variable or an environment secret, then re-run this job."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           else
+            echo "CNB_TOKEN present (${#CNB_TOKEN} chars); mirroring."
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
 
