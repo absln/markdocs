@@ -61,16 +61,18 @@ jobs:
   # 下一次发版就自动带 mac 包。
   build-mac:
     name: build (mac)
-    if: vars.BUILD_MAC == '1'
+    # 这台账号能拿到的是 macos-15（Apple Silicon）和 macos-15-intel（Intel）：
+    # macos-14 报 `The configuration 'macos-14-arm64-us-default' is not supported`，macos-13 一直排队。
+    # 想临时不发 mac，把仓库变量 BUILD_MAC 设成 0。
+    if: vars.BUILD_MAC != '0'
     strategy:
       fail-fast: false
       matrix:
         include:
-          # macos-14 是 Apple Silicon，macos-13 是 Intel；产物是 MarkDocs.app 压的 tar.gz
-          - os: macos-14
+          - os: macos-15
             platform: mac-arm64
             archive: tar.gz
-          - os: macos-13
+          - os: macos-15-intel
             platform: mac-x64
             archive: tar.gz
     uses: ./.github/workflows/build-one.yml

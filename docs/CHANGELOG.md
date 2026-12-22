@@ -2,6 +2,17 @@
 
 版本号跟着 `Cargo.toml` 走，按 [SemVer](https://semver.org/lang/zh-CN/)：`0.x` 阶段认为「已能日常使用」才发 `1.0`。
 
+## 0.2.18（2026-12-22）
+
+**macOS 包终于出得来了**：这台账号能用的是 `macos-15` 与 `macos-15-intel` 两个 runner
+（`macos-14` 报 `The configuration 'macos-14-arm64-us-default' is not supported`，`macos-13` 一直排队），
+CI 的 mac 两条腿改挂这两个标签，并从「默认跳过」改成「默认构建」（要停就在仓库变量里设 `BUILD_MAC=0`）。
+
+- 产物：`MarkDocs-<ver>-mac-arm64.tar.gz`（Apple Silicon）与 `MarkDocs-<ver>-mac-x64.tar.gz`（Intel），
+  里面是完整的 `MarkDocs.app`（含 `Info.plist`、可执行位）。
+- 客户端自更新已认这两个平台串：下载对应的 tar.gz，解包后整包替换 `MarkDocs.app`，失败回滚到 `.old` 再拉起。
+- 包未签名/未公证：首次打开需要「右键 → 打开」，或在系统设置里允许。
+
 ## 0.2.17（2026-12-22）
 
 回退一版对 CNB 更新源的改动——试过读分支上的清单，走不通。
