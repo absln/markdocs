@@ -1,0 +1,62 @@
+# 把历史版本逐个补镜像到 CNB（cnb.cool/absln/markdocs）。
+#
+# 背景：v0.2.7～v0.2.12 发布时镜像作业读不到环境级 secret，只在 CNB 留下了 git 分支和 tag，
+# release 资产是空的。这个工作流按版本顺序补齐 assets 和 CNB 版 latest.json。
+#
+# 顺序很重要：`sync-cnb-release.mjs` 每次都会 make_latest，所以最后必须再跑一次最新版，
+# 否则 CNB 的 `latest` 别名会停在被补的旧版本上，客户端就永远收不到更新。
+name: Backfill CNB
+
+on:
+  workflow_dispatch:
+    inputs:
+      tags:
+        description: '按顺序补齐的 tag，空格分隔，最后一个是「最新」（留空用默认顺序）'
+        required: false
+        default: 'v0.2.7 v0.2.8 v0.2.9 v0.2.10 v0.2.11 v0.2.12 v0.2.13'
+
+permissions:
+  contents: read
+
+env:
+  CNB_REPOSITORY: ${{ vars.CNB_REPOSITORY || 'absln/markdocs' }}
+
+jobs:
+  backfill:
+    name: Backfill releases to CNB
+    runs-on: ubuntu-latest
+    environment: CNB_TOKEN
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mirror each release, oldest first, newest last
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          TAGS: ${{ inputs.tags || 'v0.2.7 v0.2.8 v0.2.9 v0.2.10 v0.2.11 v0.2.12 v0.2.13' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CNB_TOKEN:-}" ]; then
+            echo "::error title=CNB mirror skipped::CNB_TOKEN is empty in the CNB_TOKEN environment."
+            exit 1
+          fi
+          for TAG in $TAGS; do
+            echo "==== $TAG ===="
+            dir="dist-$TAG"
+            rm -rf "$dir"; mkdir -p "$dir"
+            gh release download "$TAG" --repo "${GITHUB_REPOSITORY}" --dir "$dir" --clobber
+            rm -f "$dir/latest-gitee.json"
+            gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" --json name --jq '.name // ""' > "name-$TAG.txt"
+            gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" --json body --jq '.body // ""' > "body-$TAG.md"
+            node tools/release/make-manifest.mjs \
+              --dir "$dir" \
+              --tag "$TAG" \
+              --version "${TAG#v}" \
+              --base-url "https://cnb.cool/${CNB_REPOSITORY}/-/releases/download/${TAG}/" \
+              --out "$dir/latest.json"
+            node .github/scripts/sync-cnb-release.mjs \
+              --tag "$TAG" \
+              --name "$(cat "name-$TAG.txt")" \
+              --body-file "body-$TAG.md" \
+              --assets-dir "$dir"
+          done
+          echo "Backfill done."
