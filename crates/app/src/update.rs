@@ -14,16 +14,12 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// 清单源⓪：CNB 镜像（`cnb.cool/absln/markdocs`）上那条 `cnb-manifest` 分支里的 `latest.json`，
-/// 由 `Sync to CNB` 每次发版覆盖写，资产地址指回 cnb.cool。走腾讯云 CDN，国内很少超时。
+/// 清单源⓪：CNB 镜像（`cnb.cool/absln/markdocs`）的 `latest` release 里那份，由 `Sync to CNB`
+/// 现产，资产地址指回 cnb.cool。走腾讯云 CDN，国内很少超时，所以排在最前面。
 ///
-/// 为什么不用 `/-/releases/latest/download/latest.json`：CNB 的 `latest` 别名不跟着新 release 走
-/// （v0.2.15 传上去之后别名还停在 v0.2.13，`make_latest` 也被忽略），读分支上的文件才拿得到真·最新。
+/// 注：CNB 的仓库原始文件接口（`api.cnb.cool/.../-/git/raw/...`）对匿名请求返回 401，
+/// 所以只能读 release 里的这份，没法改读分支上的文件。
 pub const CNB_MANIFEST: &str =
-    "https://cnb.cool/absln/markdocs/-/raw/cnb-manifest/latest.json";
-/// 清单源①：CNB `latest` release 里的那份。别名可能落后，留着当兜底——
-/// 选源规则是「谁比本地新就用谁」，落后的一份自然被跳过。
-pub const CNB_ALIAS_MANIFEST: &str =
     "https://cnb.cool/absln/markdocs/-/releases/latest/download/latest.json";
 /// 清单源②：GitHub REST API 的「最新 release」。这是 GitHub 侧唯一稳定可达的域名，
 /// 缺点是有 60 次/小时的匿名配额，正常一天查几次完全够。
@@ -162,7 +158,7 @@ pub fn manifest_urls() -> Vec<String> {
         }
     }
     // 选中哪条就把它提到最前，其余按可达性兜底；`auto` 与 `cnb` 都是 CNB 打头。
-    let mut out = Vec::with_capacity(6);
+    let mut out = Vec::with_capacity(5);
     match source_pref().as_str() {
         "github" => {
             out.push(API_MANIFEST.to_string());
@@ -170,12 +166,10 @@ pub fn manifest_urls() -> Vec<String> {
             out.push(JSDELIVR_MANIFEST.to_string());
             out.push(CARGO_MANIFEST.to_string());
             out.push(CNB_MANIFEST.to_string());
-            out.push(CNB_ALIAS_MANIFEST.to_string());
         }
         // `auto` 与 `cnb`
         _ => {
             out.push(CNB_MANIFEST.to_string());
-            out.push(CNB_ALIAS_MANIFEST.to_string());
             out.push(API_MANIFEST.to_string());
             out.push(DEFAULT_MANIFEST.to_string());
             out.push(JSDELIVR_MANIFEST.to_string());
@@ -1048,7 +1042,7 @@ mod tests {
                 urls
             );
             assert!(urls.iter().all(|u| !u.contains("gitee.com")), "{:?}", urls);
-            assert_eq!(urls.len(), 6);
+            assert_eq!(urls.len(), 5);
             // 选了 GitHub 就把它提前，CNB 沉到最后兜底
             set_source_pref("github");
             let gh = manifest_urls();

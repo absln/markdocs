@@ -112,25 +112,6 @@ jobs:
             --base-url "https://cnb.cool/${CNB_REPOSITORY}/-/releases/download/${TAG}/" \
             --out dist/latest.json
 
-      # CNB 的 `latest` 别名不跟着新 release 走（v0.2.15 传完，别名还停在 v0.2.13，`make_latest`
-      # 也被忽略），所以把清单另外写一份到专用分支，客户端读
-      # `/-/raw/cnb-manifest/latest.json`；别名那条降级成兜底。
-      - name: Publish the manifest to the cnb-manifest branch
-        if: steps.token.outputs.enabled == 'true'
-        env:
-          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
-          TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          work="$(mktemp -d)"
-          cd "$work"
-          git init -q -b cnb-manifest
-          git config user.name 'github-actions[bot]'
-          git config user.email 'github-actions[bot]@users.noreply.github.com'
-          cp "${GITHUB_WORKSPACE}/dist/latest.json" latest.json
-          git add latest.json
-          git commit -qm "manifest for ${TAG}"
-          git push --force "https://cnb:${CNB_TOKEN}@cnb.cool/${CNB_REPOSITORY}.git" cnb-manifest
       - name: Upload the release and its assets
         if: steps.token.outputs.enabled == 'true'
         env:

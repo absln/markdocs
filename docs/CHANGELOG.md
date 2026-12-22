@@ -2,6 +2,22 @@
 
 版本号跟着 `Cargo.toml` 走，按 [SemVer](https://semver.org/lang/zh-CN/)：`0.x` 阶段认为「已能日常使用」才发 `1.0`。
 
+## 0.2.17（2026-12-22）
+
+回退一版对 CNB 更新源的改动——试过读分支上的清单，走不通。
+
+- CNB 的仓库原文接口 `api.cnb.cool/.../-/git/raw/...` 对匿名请求返回 **401**，网页版
+  `/-/raw/...` 只回一个 SPA 页面（200 但内容是 HTML），所以客户端读不到分支上的 `latest.json`。
+- 继续读 `latest` release 里那份（`/-/releases/latest/download/latest.json`）。实测常规镜像链路上
+  别名是跟得上的：v0.2.16 由 tag 发布自动同步后 `is_latest=True`，清单立刻返回 0.2.16
+  （v0.2.15 那次停在 0.2.13 是 backfill 手动补录的特例）。
+
+## 0.2.16（2026-12-22）
+
+- **镜像作业一定会跑**：`Mirror to CNB` 补上 `always()`，不再被 skipped 的 macOS 腿判成「上游跳过」；
+  从这版起打 tag 发布，release 与更新清单会自动同步到 CNB。
+- 顺带把仓库根目录那个被脚本误建的 `NUL`（Windows 设备名）加进 `.gitignore`，它会卡住 `git add`。
+
 ## 0.2.15（2026-12-22）
 
 为 macOS 铺好发布链路（打包、平台识别、自更新），并修正了一处非 Windows 上装不上的老问题。
