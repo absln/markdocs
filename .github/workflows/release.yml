@@ -63,8 +63,10 @@ jobs:
     name: build (mac)
     # 这台账号能拿到的是 macos-15（Apple Silicon）和 macos-15-intel（Intel）：
     # macos-14 报 `The configuration 'macos-14-arm64-us-default' is not supported`，macos-13 一直排队。
-    # 想临时不发 mac，把仓库变量 BUILD_MAC 设成 0。
-    if: vars.BUILD_MAC != '0'
+    #
+    # 这里刻意不写作业级 `if`：实测在作业级 `if` 里引用 `vars` 上下文会让整个作业被静默跳过
+    # （0.2.18 的 mac 腿就这么没跑，换成一个只 `echo` 变量的小工作流验证过）。要停 mac，
+    # 直接注释掉这个作业，或者把 matrix 里的两条删掉。
     strategy:
       fail-fast: false
       matrix:
