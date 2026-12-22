@@ -206,7 +206,11 @@ pub const BASE: &[(&str, &str, &str)] = &[
         "Check for updates on startup",
     ),
     ("cfg.source", "更新源", "Update source"),
-    ("cfg.source_auto", "自动（GitHub 优先）", "Auto (GitHub first)"),
+    (
+        "cfg.source_auto",
+        "自动（GitHub 优先）",
+        "Auto (GitHub first)",
+    ),
     ("cfg.current_version", "当前版本 {v}", "Version {v}"),
     ("cfg.check", "检查更新", "Check now"),
     ("cfg.install", "安装更新", "Install update"),
