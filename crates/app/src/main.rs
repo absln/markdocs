@@ -3480,6 +3480,24 @@ fn main() {
                 {
                     view.update(cx, |v, cx| v.open_settings(window, cx));
                 }
+                // 命令行里带了不止一个文件（选中一堆 .md 拖到 exe 上就是这样）：
+                // `arg_path` 只认第一个，剩下的在这里补开成标签，别让用户以为只支持一个。
+                {
+                    let extras: Vec<std::path::PathBuf> = std::env::args()
+                        .skip(1)
+                        .filter(|a| !a.starts_with("--"))
+                        .skip(1)
+                        .map(std::path::PathBuf::from)
+                        .collect();
+                    if !extras.is_empty() {
+                        view.update(cx, |v, cx| {
+                            for p in extras {
+                                v.open_path(&p, window, cx);
+                            }
+                            cx.notify();
+                        });
+                    }
+                }
                 // 单实例：起一个后台监听线程，收别的实例递过来的文件路径。
                 // 收到的路径先落进全局队列，由 `render` 每帧取走——只有那里
                 // 同时拿得到 `Window` 和 `Context`，`open_path` 才建得出编辑器。

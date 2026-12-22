@@ -161,12 +161,36 @@ impl Render for MarkDocs {
             .flex()
             .flex_col()
             .bg(rgb(th().page))
-            // 从资源管理器把 .md 拖进窗口就打开它。拖拽回调只给 `&mut App`，
-            // 所以先攒一个 Entity 句柄，靠 `update` 回到视图里改状态。
+            // 从资源管理器拖进窗口就打开：一次拖多个就每个开一个标签。
+            // 拖进来的是文件夹时给一句明确提示——以前是把文件夹丢给 `open_path`，
+            // 它读不出内容，界面毫无反应，看着就像「不支持拖拽」。
+            // 拖拽回调只给 `&mut App`，所以先攒一个 Entity 句柄，靠 `update` 回到视图里改状态。
             .on_drop::<gpui::ExternalPaths>(move |paths, window, cx| {
-                if let Some(p) = paths.paths().first().cloned() {
-                    this_entity.update(cx, |v, cx| v.open_path(&p, window, cx));
-                }
+                let dropped: Vec<std::path::PathBuf> = paths.paths().to_vec();
+                this_entity.update(cx, |v, cx| {
+                    let mut opened = 0usize;
+                    let mut folder: Option<std::path::PathBuf> = None;
+                    for p in dropped {
+                        if p.is_dir() {
+                            folder.get_or_insert(p);
+                            continue;
+                        }
+                        v.open_path(&p, window, cx);
+                        opened += 1;
+                    }
+                    if opened == 0 {
+                        if let Some(d) = folder {
+                            let name = d
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| d.display().to_string());
+                            v.status = Some(format!(
+                                "拖进来的是文件夹：请拖 .md 文件，或用 Ctrl+P 在《{name}》里找"
+                            ));
+                        }
+                    }
+                    cx.notify();
+                });
             })
             .text_size(px(fs()))
             .line_height(px(fs() * theme::line_ratio()))
