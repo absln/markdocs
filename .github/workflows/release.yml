@@ -29,6 +29,10 @@ jobs:
   build:
     name: build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
+    # macOS 的两条腿要仓库变量 BUILD_MAC=1 才跑：账号现在拿不到 macOS runner
+    # （'macos-14-arm64-us-default' is not supported，macos-13 也一直排队）。
+    # 变量没开时它们直接 skipped，不挡住 Windows / Linux 的发布。
+    if: ${{ matrix.mac != '1' || vars.BUILD_MAC == '1' }}
     strategy:
       fail-fast: false
       # 加平台就在这里加一条。各平台都用原生 runner 编，不做交叉编译：
@@ -52,9 +56,11 @@ jobs:
           - os: macos-14
             platform: mac-arm64
             archive: tar.gz
+            mac: '1'
           - os: macos-13
             platform: mac-x64
             archive: tar.gz
+            mac: '1'
     steps:
       - uses: actions/checkout@v4
 

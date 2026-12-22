@@ -2,13 +2,14 @@
 
 版本号跟着 `Cargo.toml` 走，按 [SemVer](https://semver.org/lang/zh-CN/)：`0.x` 阶段认为「已能日常使用」才发 `1.0`。
 
-## 0.2.14（2026-12-22）
+## 0.2.15（2026-12-22）
 
-发布 macOS 版本：Apple Silicon 与 Intel 两条包，自动更新也跟着认这两个平台。
+为 macOS 铺好发布链路（打包、平台识别、自更新），并修正了一处非 Windows 上装不上的老问题。
 
 ### macOS 包
 
-- 新增 `MarkDocs-0.2.14-mac-arm64.tar.gz`（macos-14 runner）与 `MarkDocs-0.2.14-mac-x64.tar.gz`（macos-13 runner），解压得到 `MarkDocs.app`，拖进「应用程序」即可。
+- 打包链路已就绪：`-Platform mac-arm64` / `mac-x64` 会出 `MarkDocs.app`（含 `Info.plist`）并压成 tar.gz。
+- **本版暂不出 mac 包**：这台账号拿不到 macOS runner——`macos-14` 直接报 `The configuration 'macos-14-arm64-us-default' is not supported`，`macos-13` 一直排队。CI 里两条 mac 腿因此改由仓库变量 `BUILD_MAC=1` 控制，没开时自动 skipped，不挡 Windows / Linux 的发布；等 runner 可用，设上这个变量重发即可出包。
 - 用 tar.gz 而不是 zip：zip 在 CI 的 pwsh 里解包会丢可执行位，tar 才保得住 bundle 结构和权限。
 - `release.ps1` 里 `-Platform mac-*` 会按 bundle 布局摆文件并生成 `Info.plist`（CFBundleIdentifier `com.absln.markdocs`，最低系统 11.0），Dock 图标、Cmd+Tab、Retina 缩放才有依据。
 
