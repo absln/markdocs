@@ -1,0 +1,88 @@
+# 单平台构建（reusable）：release.yml 里每个平台调一次。
+#
+# 拆出来的原因只有一个：macOS 的两条腿要能被「仓库变量 BUILD_MAC=1」整体关掉。
+# 作业级 `if` 里不能引用 `matrix`（策略还没展开），所以关不掉的矩阵没法按平台跳过；
+# 拆成两个作业、各自矩阵、各自一个 `if`，才既保留单份步骤又不挡 Windows / Linux。
+#
+# 步骤内容与原先 release.yml 的 build 完全一致，契约见 docs/RELEASE.md。
+name: build-one
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      platform:
+        required: true
+        type: string
+      archive:
+        required: true
+        type: string
+
+jobs:
+  build:
+    name: build (${{ inputs.platform }})
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ inputs.platform }}
+
+      # GPUI on Linux needs X11/Wayland/xkbcommon/fontconfig headers at build time;
+      # rfd's GTK backend also wants gtk+-3.0 via pkg-config.
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
+            libfontconfig1-dev libfreetype6-dev libgtk-3-dev \
+            libxcursor-dev pkg-config
+
+      # 找 Windows SDK 的 fxc.exe 并设定 RUSTFLAGS（GPUI 的 HLSL 要它）。
+      - name: Prepare toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/ci/locate-fxc.ps1
+
+      # 编译 + 打包 + 出清单，和本机 `scripts/release.ps1` 完全同一条路。
+      # 失败时把日志尾巴打成注解：完整日志要登录才能下，注解匿名可读，排障不用猜。
+      - name: Build and package
+        shell: pwsh
+        run: |
+          try {
+            ./scripts/release.ps1 -Platform ${{ inputs.platform }} -Archive ${{ inputs.archive }} *>&1 |
+              Tee-Object -FilePath build.log
+            if ($LASTEXITCODE -ne 0) { throw "release.ps1 退出码 $LASTEXITCODE" }
+          } catch {
+            # 只挑错误行发注解：GitHub 每个 check run 只留前 10 条注解，
+            # 之前把日志尾巴逐行发出去，10 条全被「Compiling ...」占满，
+            # 真正的报错反而看不到。
+            $errs = Select-String -Path build.log -Pattern 'error\[E|^error:|error:|panicked at|failed to run|No such file|not found|exit code [1-9]' -ErrorAction SilentlyContinue |
+              Select-Object -Last 10
+            if (-not $errs) { $errs = Get-Content build.log -Tail 10 -ErrorAction SilentlyContinue }
+            foreach ($line in $errs) {
+              $text = if ($line -is [string]) { $line } else { $line.Line }
+              Write-Host "::error title=build::$($text.Trim())"
+            }
+            throw
+          }
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}-${{ inputs.platform }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+env:
+  ARTIFACT: markdocs

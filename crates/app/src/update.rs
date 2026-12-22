@@ -49,6 +49,11 @@ pub const PLATFORM: &str = if cfg!(all(target_os = "windows", target_arch = "x86
     "unsupported"
 };
 
+/// 是不是一份可安装的归档（`.zip` / `.tar.gz`）。清单里挑不到本平台那一份时的兜底。
+fn is_archive(name: &str) -> bool {
+    name.ends_with(".zip") || name.ends_with(".tar.gz")
+}
+
 /// 资产名是否属于本机这一份：`PLATFORM` 之后必须紧跟扩展名。
 /// `win64` 不能把 `win64-arm64` 也认走——这正是加 arm64 之后最容易踩的坑。
 fn asset_is_for_this_platform(name: &str) -> bool {
@@ -246,7 +251,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
         let zip_url = urls
             .iter()
             .find(|u| asset_is_for_this_platform(u))
-            .or_else(|| urls.iter().find(|u| u.ends_with(platform_archive_ext())))
+            .or_else(|| urls.iter().find(|u| is_archive(u)))
             .or_else(|| urls.first())
             .cloned();
         let digest = json_str(text, "digest").filter(|d| d.starts_with("sha256:"));
@@ -269,7 +274,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
         let zip_url = urls
             .iter()
             .find(|u| asset_is_for_this_platform(u))
-            .or_else(|| urls.iter().find(|u| u.ends_with(platform_archive_ext())))
+            .or_else(|| urls.iter().find(|u| is_archive(u)))
             .cloned();
         let sha_url = urls
             .iter()
