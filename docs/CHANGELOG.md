@@ -8,8 +8,10 @@
 （`macos-14` 报 `The configuration 'macos-14-arm64-us-default' is not supported`，`macos-13` 一直排队），
 CI 的 mac 两条腿改挂这两个标签，并从「默认跳过」改成「默认构建」（要停就在仓库变量里设 `BUILD_MAC=0`）。
 
-- 产物：`MarkDocs-<ver>-mac-arm64.tar.gz`（Apple Silicon）与 `MarkDocs-<ver>-mac-x64.tar.gz`（Intel），
-  里面是完整的 `MarkDocs.app`（含 `Info.plist`、可执行位）。
+- 本版实际发布的是 **`MarkDocs-0.2.18-mac-x64.tar.gz`**（Intel 包，Apple Silicon 上走 Rosetta 也能跑）。
+  另一条 arm64 腿（`macos-15`）连续几次都卡在排队，十几分钟后被判「作业取消」——runner 没分配上，
+  CI 里已把它拆成独立作业并允许失败：哪次抢到 runner，下次发版就多一个原生 arm64 包。
+- 产物是完整的 `MarkDocs.app`（含 `Info.plist`、可执行位）压的 tar.gz。
 - 客户端自更新已认这两个平台串：下载对应的 tar.gz，解包后整包替换 `MarkDocs.app`，失败回滚到 `.old` 再拉起。
 - 包未签名/未公证：首次打开需要「右键 → 打开」，或在系统设置里允许。
 
