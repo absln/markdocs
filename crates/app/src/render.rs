@@ -480,9 +480,9 @@ impl Render for MarkDocs {
                                     .gap_2()
                                     .flex_none()
                                     .overflow_hidden()
-                                    // 和 FastCompare 同一个标签片：宽了封顶 260，窄了按内容收
-                                    .max_w(px(260.0))
-                                    .px_2()
+                                    // 宽度跟着名字走，不写死：名字短就窄，名字长就宽到 name 的封顶
+                                    .min_w(px(72.0))
+                                    .px_1p5()
                                     .py_1()
                                     .rounded_t_md()
                                     .border_1()
@@ -506,7 +506,7 @@ impl Render for MarkDocs {
                                     })
                                     .child(
                                         div()
-                                            .max_w(px(170.0))
+                                            .max_w(px(220.0))
                                             .min_w_0()
                                             .overflow_hidden()
                                             .whitespace_nowrap()
