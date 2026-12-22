@@ -605,12 +605,19 @@ fn netlog(msg: &str) {
         .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
 }
 
-/// 依次问每个清单源，第一个能解析出「比本地新」的版本就返回。
+/// 依次问每个清单源，取「最新的那一份」。
+///
+/// 关键：某个源说「不比本地新」时**不能**就此收工。CNB / Gitee 这些镜像是发版之后异步同步的，
+/// 落后一个版本是常态；早先的写法在第一个能解析的源上就返回，镜像一滞后就等于「永远收不到更新」
+/// （0.2.6 → 0.2.7 就这么被挡掉的）。现在规则是：
+/// 谁比本地新就立刻用它；都不比本地新就继续问，最后返回问到的最新的那一份。
 ///
 /// 全部失败时把每个源的实际错因拼成一句话返回——这样用户看到的不是「检查失败」，
 /// 而是「四个源分别 404 / 超时 / 403」，能立刻判断是没发布还是网络被墙。
 fn fetch_manifest() -> Result<(Manifest, String), String> {
     let mut errors: Vec<String> = Vec::new();
+    let mut best: Option<(Manifest, String)> = None;
+    let local = current_version();
     for url in manifest_urls() {
         let host = url
             .split("//")
@@ -624,15 +631,21 @@ fn fetch_manifest() -> Result<(Manifest, String), String> {
                 netlog(&format!("  {host} 回了 {} 字节", bytes.len()));
                 match parse_manifest(&String::from_utf8_lossy(&bytes)) {
                     Ok(m) => {
+                        use std::cmp::Ordering;
                         netlog(&format!("  {host} 版本 {}", m.version));
-                        if compare_versions(&m.version, current_version())
-                            == std::cmp::Ordering::Greater
-                        {
+                        if compare_versions(&m.version, local) == Ordering::Greater {
+                            // 已经比本地新，别再费流量问后面的源
                             return Ok((m, url));
                         }
-                        // 清单说得比本地还旧/一样新：不用再问其它源了，结论已定
-                        netlog("  已是最新，停止探测其它源");
-                        return Ok((m, url));
+                        // 一样新或更旧：先记下，继续问后面的源（镜像可能落后）
+                        netlog("  不比本地新，继续问下一个源");
+                        let take = match &best {
+                            Some((b, _)) => candidate_is_newer(&m.version, Some(&b.version)),
+                            None => candidate_is_newer(&m.version, None),
+                        };
+                        if take {
+                            best = Some((m, url));
+                        }
                     }
                     Err(e) => {
                         netlog(&format!("  {host} 解析失败：{e}"));
@@ -646,10 +659,21 @@ fn fetch_manifest() -> Result<(Manifest, String), String> {
             }
         }
     }
+    if let Some(found) = best {
+        return Ok(found);
+    }
     Err(format!("所有更新源都失败（{}）", errors.join("；")))
 }
 
 /// 同步执行：有新版本就下好并返回 `(版本, zip 路径)`
+/// 候选清单是不是目前问到的最新的那份。`cur` 为 `None` 表示还没有候选。
+fn candidate_is_newer(cand: &str, cur: Option<&str>) -> bool {
+    match cur {
+        Some(c) => compare_versions(cand, c) == std::cmp::Ordering::Greater,
+        None => true,
+    }
+}
+
 fn check_and_download() -> Result<Option<(String, PathBuf)>, String> {
     netlog("开始取清单");
     let (m, _src) = fetch_manifest()?;
@@ -813,6 +837,19 @@ pub fn begin_check_delayed() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 选源规则：镜像落后一个版本时，后面那个更新的清单必须顶上来。
+    #[test]
+    fn newest_manifest_wins_over_stale_mirror() {
+        // 没有任何候选：第一份能解析的清单先收下（哪怕它和本地一样新）
+        assert!(candidate_is_newer("0.2.7", None));
+        // 镜像说 0.2.7，GitHub 说 0.2.8 → 后者更好
+        assert!(candidate_is_newer("0.2.8", Some("0.2.7")));
+        // 反过来不行：别被落后的镜像把版本拽回去
+        assert!(!candidate_is_newer("0.2.7", Some("0.2.8")));
+        // 一样新不算更好，保持先到的那份（省得来回换源）
+        assert!(!candidate_is_newer("0.2.8", Some("0.2.8")));
+    }
 
     #[test]
     fn sha256_matches_nist_vectors() {
