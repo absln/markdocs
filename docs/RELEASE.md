@@ -190,3 +190,14 @@ pwsh -File .\scripts\release.ps1 -Push
 - 老客户端（≤0.2.2）还能从 `Cargo.toml` 的 `[workspace.package] version` 取版本，
   所以**先确认能打包，再改版本号推上去**，否则 master 一改就等于对外宣布有新版本。
 - `package.ps1` 现在只是 `scripts/release.ps1` 的兼容入口（`-SkipBuild` / `-Register` 照旧可用）。
+## 本地镜像 CNB（Secret 没配好时的补救）
+
+CI 的 sync-cnb.yml 需要仓库 Secret CNB_TOKEN。发布机上另有一条不依赖 Secret 的路径：
+
+``powershell
+.\scripts\mirror-cnb.ps1 -Tag v0.2.12
+``
+
+它推分支与 tag、从 GitHub release 补齐 dist/ 里缺的资产、生成 CNB 版 latest.json 并上传。令牌取 -Token → CNB_TOKEN 环境变量 → %USERPROFILE%\.cnb\token。
+
+只能当补救：四平台产物只有 CI 造得出来（本机 elease.ps1 只出 win64），所以资产下载要绕回 GitHub，网络不好时会缺件。真正的解仍是仓库 Secret。
