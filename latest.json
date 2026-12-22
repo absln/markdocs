@@ -2,28 +2,28 @@
   "schema": 1,
   "releases": [
     {
-      "version": "0.2.17",
-      "date": "2026-12-22T16:05:44Z",
+      "version": "0.2.18",
+      "date": "2026-12-22T16:20:09Z",
       "assets": [
         {
-          "name": "MarkDocs-0.2.17-linux-arm64.tar.gz",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.2.17/MarkDocs-0.2.17-linux-arm64.tar.gz",
-          "digest": "sha256:d3f40d79146c66740ce9cd1e24111208abf859d15e4f01891d2eec58cac7031d"
+          "name": "MarkDocs-0.2.18-linux-arm64.tar.gz",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.2.18/MarkDocs-0.2.18-linux-arm64.tar.gz",
+          "digest": "sha256:70b727fb0c804de956a00daf6962f3ef13c75307643679396488a3c9f55cd404"
         },
         {
-          "name": "MarkDocs-0.2.17-linux-x64.tar.gz",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.2.17/MarkDocs-0.2.17-linux-x64.tar.gz",
-          "digest": "sha256:4a5ed116cc61b3239ccc2eaa0b7fa8d8313caf9aed109613bd8a758537bcde00"
+          "name": "MarkDocs-0.2.18-linux-x64.tar.gz",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.2.18/MarkDocs-0.2.18-linux-x64.tar.gz",
+          "digest": "sha256:675a187f2067d148841febb81c565a761b9bdaa142ecb6d05ae953c079666934"
         },
         {
-          "name": "MarkDocs-0.2.17-win64-arm64.zip",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.2.17/MarkDocs-0.2.17-win64-arm64.zip",
-          "digest": "sha256:e60b5d9de6368dfa5dfcff90f73c30546f3490e5c9060228b2efae80a90ef094"
+          "name": "MarkDocs-0.2.18-win64-arm64.zip",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.2.18/MarkDocs-0.2.18-win64-arm64.zip",
+          "digest": "sha256:debe2c67f42ce6d597e920f6641de087ba2e18bc4577d2d09cb6d1b86ef839d0"
         },
         {
-          "name": "MarkDocs-0.2.17-win64.zip",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.2.17/MarkDocs-0.2.17-win64.zip",
-          "digest": "sha256:eef21ba26defcda1786a8299f25e05bbbf590843b85a85c235e892326d124231"
+          "name": "MarkDocs-0.2.18-win64.zip",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.2.18/MarkDocs-0.2.18-win64.zip",
+          "digest": "sha256:37a32cf96eef184ab2c7552bb82fbd1f7ef801be588412b60a22c23380f4a61b"
         }
       ]
     }
