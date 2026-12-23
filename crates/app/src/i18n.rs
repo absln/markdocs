@@ -236,6 +236,30 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("cfg.sc.zoom_in", "放大字号", "Zoom in"),
     ("cfg.sc.zoom_out", "缩小字号", "Zoom out"),
     ("cfg.sc.zoom_reset", "字号复位", "Reset zoom"),
+    ("cfg.sc.prev_tab", "上一个标签", "Previous tab"),
+    ("cfg.sc.find_prev", "上一个匹配", "Previous match"),
+    ("cfg.sc.replace_all", "全部替换", "Replace all"),
+    ("cfg.sc.outline_filter", "大纲筛选", "Filter outline"),
+    ("cfg.sc.export_html", "导出为 HTML", "Export as HTML"),
+    // 快捷键页：改键
+    (
+        "cfg.sc.hint",
+        "点键位后按下新组合，Esc 取消",
+        "Click a key, then press a new combo. Esc cancels",
+    ),
+    ("cfg.sc.recording", "按下组合…", "Press keys…"),
+    ("cfg.sc.reset_all", "全部恢复默认", "Reset all"),
+    (
+        "cfg.sc.need_mod",
+        "必须带 Ctrl 或 Alt",
+        "Must include Ctrl or Alt",
+    ),
+    (
+        "cfg.sc.taken",
+        "{n} 已被「{m}」占用",
+        "{n} is already used by {m}",
+    ),
+    ("cfg.sc.done", "「{n}」已改为 {m}", "{n} is now {m}"),
 ];
 
 static CURRENT: Mutex<String> = Mutex::new(String::new());

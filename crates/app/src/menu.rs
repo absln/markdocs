@@ -122,6 +122,36 @@ pub fn label_key(action: MenuAction) -> &'static str {
     }
 }
 
+/// 动作 → 快捷键表里的 id（能改键的那些）。改过键之后菜单右侧要跟着变，
+/// 所以菜单不再信自己写死的字符串，能对上就查 `keymap`。
+pub fn bind_id(action: MenuAction) -> Option<&'static str> {
+    Some(match action {
+        MenuAction::NewTab => "new_tab",
+        MenuAction::OpenFile => "open",
+        MenuAction::OpenRecent => "open_recent",
+        MenuAction::Save => "save",
+        MenuAction::SaveAs => "save_as",
+        MenuAction::RenameFile => "rename_file",
+        MenuAction::CloseTab => "close_tab",
+        MenuAction::Undo => "undo",
+        MenuAction::Redo => "redo",
+        MenuAction::Find => "find",
+        MenuAction::Replace => "replace",
+        MenuAction::ProjectReplace => "project_replace",
+        MenuAction::SelectAll => "select_all",
+        MenuAction::Bold => "bold",
+        MenuAction::ToggleNav => "nav",
+        MenuAction::ToggleBacklinks => "backlinks",
+        MenuAction::ToggleOutline => "outline",
+        MenuAction::ToggleSource => "source",
+        MenuAction::ToggleTheme => "theme_toggle",
+        MenuAction::ZoomIn => "zoom_in",
+        MenuAction::ZoomOut => "zoom_out",
+        MenuAction::ZoomReset => "zoom_reset",
+        _ => return None,
+    })
+}
+
 /// 全部动作（测试用：确认每个动作都有文案）
 #[cfg(test)]
 pub fn all_actions() -> &'static [MenuAction] {
@@ -179,6 +209,15 @@ impl MenuItem {
     pub fn label(&self) -> &'static str {
         crate::i18n::t(label_key(self.action))
     }
+
+    /// 界面右侧显示的快捷键：能改键的动作查当前键表，其余用表里写死的
+    /// （导出、导入这些没有键位，`shortcut` 本来就是空串）。
+    pub fn shortcut_text(&self) -> String {
+        match bind_id(self.action) {
+            Some(id) => crate::keymap::pretty(&crate::keymap::keys_of(id)),
+            None => self.shortcut.to_string(),
+        }
+    }
 }
 
 /// 一个可展开的子菜单：`导出 ▸`。悬停或点击父行展开，子项在右侧浮层里。
@@ -218,11 +257,12 @@ impl Entry {
         }
     }
 
-    /// 右侧灰色快捷键提示；子菜单行留空（用 ▸ 代替）
-    pub fn shortcut(&self) -> &'static str {
+    /// 右侧灰色快捷键提示；子菜单行留空（用 ▸ 代替）。
+    /// 能改键的动作走当前键表，改完菜单立刻跟着变。
+    pub fn shortcut(&self) -> String {
         match self {
-            Entry::Action(i) => i.shortcut,
-            Entry::Sub(_) => "",
+            Entry::Action(i) => i.shortcut_text(),
+            Entry::Sub(_) => String::new(),
         }
     }
 

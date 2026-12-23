@@ -2,38 +2,13 @@
   "schema": 1,
   "releases": [
     {
-      "version": "0.2.20",
-      "date": "2026-12-23T09:03:03Z",
+      "version": "0.2.21",
+      "date": "2026-12-23T10:36:22Z",
       "assets": [
         {
-          "name": "MarkDocs-0.2.20-linux-arm64.tar.gz",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.2.20/MarkDocs-0.2.20-linux-arm64.tar.gz",
-          "digest": "sha256:b4838e7cbe07bfaa5e5eba3d2aafdda4a202b724be7ea80689ddd289a87b3661"
-        },
-        {
-          "name": "MarkDocs-0.2.20-linux-x64.tar.gz",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.2.20/MarkDocs-0.2.20-linux-x64.tar.gz",
-          "digest": "sha256:2b0e63a1c3a87621efc032c176a837ce192d214dd1871a2dd97d21ed90d524e0"
-        },
-        {
-          "name": "MarkDocs-0.2.20-mac-arm64.tar.gz",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.2.20/MarkDocs-0.2.20-mac-arm64.tar.gz",
-          "digest": "sha256:d176ed49c8e11108afd869678c6108ab0bf19e9704c46fb631d9ea3170fb98e8"
-        },
-        {
-          "name": "MarkDocs-0.2.20-mac-x64.tar.gz",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.2.20/MarkDocs-0.2.20-mac-x64.tar.gz",
-          "digest": "sha256:450d3ab6855392a2070c0a85c50c1a61c5eb7f6bf0ad823e8c57c35f5fed72ac"
-        },
-        {
-          "name": "MarkDocs-0.2.20-win64-arm64.zip",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.2.20/MarkDocs-0.2.20-win64-arm64.zip",
-          "digest": "sha256:2686abc2f34a1b5ff506fb6dd8b4cef9c865f267803211113dcf729a194c49a6"
-        },
-        {
-          "name": "MarkDocs-0.2.20-win64.zip",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.2.20/MarkDocs-0.2.20-win64.zip",
-          "digest": "sha256:f68a78ba698f14c5ec229816785b3451853efab6d5f201fdaa388d7f3a6d1a22"
+          "name": "MarkDocs-0.2.21-win64.zip",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.2.21/MarkDocs-0.2.21-win64.zip",
+          "digest": "sha256:803205e2735c4d638ca988f8d61f6f473c3e5558fc574fc141d38d37019e97f8"
         }
       ]
     }
