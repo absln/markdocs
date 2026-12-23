@@ -1631,6 +1631,43 @@ impl Element for DocElement {
             );
         }
 
+        // 专注模式：光标所在段之外盖一层页面底色，把其余行压淡（对齐 Typora 的淡化）。
+        // 盖的是整行宽度的两块矩形（上方 / 下方），不用逐块改文字颜色，
+        // 打字时布局一变也不会留下没刷新的旧色。
+        if crate::persist::focus_mode() {
+            let (top, h) = {
+                let v = self.view.read(cx);
+                let idx = v.editor.caret.block;
+                (
+                    v.editor.layout.y_of(idx) as f32 - v.editor.scroll as f32,
+                    v.editor.layout.height_of(idx) as f32,
+                )
+            };
+            let mut scrim: gpui::Hsla = rgb(th().page).into();
+            scrim.a = 0.84;
+            let focus_top = bounds.top() + px(top);
+            let focus_bottom = focus_top + px(h);
+            if focus_top > bounds.top() {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        bounds.origin,
+                        size(bounds.size.width, focus_top - bounds.top()),
+                    ),
+                    scrim,
+                ));
+            }
+            let tail = bounds.bottom() - focus_bottom;
+            if tail > px(0.0) {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.left(), focus_bottom),
+                        size(bounds.size.width, tail),
+                    ),
+                    scrim,
+                ));
+            }
+        }
+
         if let Some(q) = prepaint.caret.take() {
             window.paint_quad(q);
         }

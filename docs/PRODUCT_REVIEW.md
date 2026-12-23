@@ -79,7 +79,7 @@
 
 **已实现**：标准 Markdown 与扩展语法、中文避头尾与标点挤压与中西文间距、IME、段落缓存、多标签（拖拽重排 / 中键关闭）、篇内大纲、查找替换（当前文档 / 整个项目）、整篇源码模式、编辑即渲染、导入 Word/PDF/HTML、导出 HTML/Word/PDF/EPUB/静态网站（单篇与整书）、`.git` 项目根与 `project.md` 元数据、图片递归查找、`[[wiki]]` 与反链、`Ctrl+P` 快速打开、改名保引用、按项目恢复现场、导出前检查、草稿恢复、外部改动提示、保存失败提示、中英双语、明暗主题、快捷键自定义（设置窗里点键位即改，落 `keymap.txt`）、检查更新（CNB / GitHub 双源，含安装更新）、六平台绿色包。
 
-测试：`markdocs-core` 266 项 + `markdocs-app` 80 项，共 346 项全绿；CI 的 fmt / clippy / test 三门与实际发布包同源。
+测试：`markdocs-core` 276 项 + `markdocs-app` 83 项，共 359 项全绿；CI 的 fmt / clippy / test 三门与实际发布包同源。
 
 **六批计划全部完成，`FEATURE_SCOPE.md` 第四节已无未做项。**
 

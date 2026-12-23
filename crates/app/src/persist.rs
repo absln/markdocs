@@ -85,6 +85,36 @@ pub(crate) fn recent_touch(list: &mut Vec<std::path::PathBuf>, path: &std::path:
 static NAV_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static OUTLINE_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+// 三个写作模式（`ui.txt` 的 `focus=` / `typewriter=` / `zen=`）。
+// 和其他界面状态一样放全局原子：切换时不用穿过整棵视图树，渲染那边直接问。
+static FOCUS_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TYPEWRITER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ZEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn focus_mode() -> bool {
+    FOCUS_MODE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn set_focus_mode(on: bool) {
+    FOCUS_MODE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn typewriter() -> bool {
+    TYPEWRITER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn set_typewriter(on: bool) {
+    TYPEWRITER.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn zen() -> bool {
+    ZEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn set_zen(on: bool) {
+    ZEN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn nav_open() -> bool {
     NAV_OPEN.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -179,6 +209,10 @@ pub(crate) fn ui_parse(text: &str) -> UiPrefs {
             "outline" => p.outline = Some(v == "1"),
             // 启动自动检查更新
             "update" => p.auto_update = Some(v == "1"),
+            // 写作模式（专注 / 打字机 / 禅）
+            "focus" => p.focus = Some(v == "1"),
+            "typewriter" => p.typewriter = Some(v == "1"),
+            "zen" => p.zen = Some(v == "1"),
             _ => {}
         }
     }
@@ -208,6 +242,12 @@ pub(crate) struct UiPrefs {
     pub(crate) outline: Option<bool>,
     /// 启动时自动检查更新；`None` = 不自动查
     pub(crate) auto_update: Option<bool>,
+    /// 专注模式；`None` = 关
+    pub(crate) focus: Option<bool>,
+    /// 打字机模式；`None` = 关
+    pub(crate) typewriter: Option<bool>,
+    /// 禅模式；`None` = 关
+    pub(crate) zen: Option<bool>,
 }
 
 pub(crate) fn ui_save() {
@@ -224,7 +264,7 @@ pub(crate) fn ui_save() {
 /// 别处不要再单独改文件里的某一行——否则谁后写谁把别人的键抹掉。
 pub(crate) fn layout_line() -> String {
     format!(
-        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\nnavw={:.0}\noutline={}\n",
+        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\nnavw={:.0}\noutline={}\nfocus={}\ntypewriter={}\nzen={}\n",
         u8::from(DARK_MODE.load(Ordering::Relaxed)),
         crate::theme::mode().as_str(),
         fs(),
@@ -237,6 +277,9 @@ pub(crate) fn layout_line() -> String {
         u8::from(nav_open()),
         nav_w(),
         u8::from(outline_open()),
+        u8::from(focus_mode()),
+        u8::from(typewriter()),
+        u8::from(zen()),
     )
 }
 

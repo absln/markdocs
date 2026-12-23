@@ -63,6 +63,13 @@
 
 **P0 交付判据**：从 Typora 打开同一篇中文长文，依次完成「网页复制粘贴 → `Ctrl+I/U/K/1` 排版 → 输入中文引号与括号 → `F8`/`F9` 写作 → 保存重开」，全程无内容损坏、无键位误触；`cargo test --workspace` 全绿。
 
+**P0 落地情况（0.3.0，2026-12-24）**：P0-1 / P0-2 / P0-3 / P0-4 四项已完成，实际做法与上表有三处偏离，均因既有约束：
+
+1. `Ctrl+U` 下划线**未做**：`model::Style` 没有下划线，`inline.rs` 也不解析行内 HTML，包 `<u>` 只会显示字面标签。要做得先给模型加行内标记，属于改数据模型，不在本批。
+2. `Ctrl+0` / `Ctrl+=` / `Ctrl+-` 已被「字号复位 / 放大 / 缩小」占用，本批按「不破坏现有键位」处理：段落用 `Ctrl+Alt+0`，标题升降用 `Ctrl+Alt+=` / `Ctrl+Alt+-`。用户可在设置里自行改键。
+3. 禅模式收掉了标签条、侧栏与状态栏，**标题栏保留**（菜单、主题、设置、窗口按钮都在上面，整条藏掉就没法退出）。
+4. `Ctrl+Shift+P` 命令面板不在本批（见 P1-9）；自定义快捷键已在 0.2.22 落地。
+
 ---
 
 ### 第二档 · P1：长文与结构化写作（6 件，建议在 0.3.1 交付）
@@ -74,6 +81,8 @@
 | P1-7 | 表格结构化操作 | `core/src/editor.rs`（TSV 行列操作）、`app/src/main.rs`（`bind_keys`）、`app/src/render.rs`（列宽拖动命中） | `Ctrl+Alt+T` 插表（避开 `Ctrl+T` 冲突，见第四节）、`Ctrl+Enter` 下方加行、`Ctrl+Shift+Backspace` 删行、`Alt+←/→` 移列、`Tab` 末格自动补行、鼠标拖列分隔线调宽（宽度写进 `TableLayout` 覆盖表，不改 TSV 原文） | 每条操作可 `Ctrl+Z` 一步退回；未编辑过的表格仍逐字节写回；列宽拖动后光标命中不漂移 | 1.5d |
 | P1-8 | 查找选项：正则 + 全词匹配 | `core/src/editor.rs::find_all`、`app/src/render.rs`（查找面板开关）、`app/src/main.rs` | 查找面板增加 `Aa`（区分大小写）、`W`（全词）、`.*`（正则）三个开关，状态存 `ui.txt`；正则走 `regex` crate（若已传递依赖则不加新依赖，否则评估最小实现）；项目替换同步支持这三个开关 | 中文全词边界按 Unicode 词边界处理不误切；非法正则给出可读提示不崩；替换后仍走备份 + 哈希校验 | 1d |
 | P1-9 | 命令面板 + 自定义快捷键 | 新 `app/src/commands.rs`（动作清单与模糊匹配）、`app/src/persist.rs`（`keymap.txt`）、`app/src/menu.rs`、`app/src/main.rs`（`bind_keys` 合并） | `Ctrl+Shift+P` 列出全部动作，输入即筛、回车执行；`%APPDATA%\MarkDocs\keymap.txt` 用 `键位=动作ID` 行格式覆盖默认绑定，坏行忽略并在状态栏提示；菜单右侧显示当前键位，与绑定表同源生成，避免两处漂移 | 全部菜单动作都能从命令面板调到；改键后重启生效且菜单文案同步；无键位冲突检查通过 | 1.5d |
+
+> 自定义快捷键已在 0.2.22 完成（`app/src/keymap.rs` 一张表 + `%APPDATA%\MarkDocs\keymap.txt` + 设置页录制态）；**剩下的是命令面板 `Ctrl+Shift+P`**。
 | P1-10 | 图片能力补齐 | `core/src/model.rs` / `core/src/inline.rs`（alt 与尺寸）、`app/src/image.rs`、`app/src/render.rs` | 序列化保留 `![alt](path)` 的 alt；支持 `![](path){width=240}` 或 `<img src="..." width="240">` 拖拽缩放（拖动角标改尺寸，不碰文本主体）；网络图只读显示（失败显示占位框 + 重试，复用 `image.rs` 现有逻辑） | 编辑后 alt 不丢；缩放后保存重开尺寸一致；图片前后打字不破坏 `Block.images` 偏移 | 1d |
 
 ---

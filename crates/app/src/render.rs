@@ -41,6 +41,15 @@ impl Render for MarkDocs {
         // 这样打完 `**粗体**` 不用点别处，当场就变成加粗
         self.editor
             .settle_idle(std::time::Duration::from_millis(400));
+        // 打字机模式：光标换段就把那一段滚到视口正中（同一段内不反复拉扯，
+        // 手动滚轮也照常能滚走，只有真的换段才回中）
+        if crate::persist::typewriter() {
+            let idx = self.editor.caret.block;
+            if self.tw_block != Some(idx) {
+                self.tw_block = Some(idx);
+                self.center_caret();
+            }
+        }
         // 别的实例递过来的文件（双击第二个 .md 时走这里）：现在开成新标签。
         // `defer_in` 把动作推到本帧之后，避免在绘制中途改文档状态。
         for p in take_incoming() {
@@ -215,6 +224,36 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::toggle_bold))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_plain))
+            .on_action(cx.listener(Self::copy_markdown))
+            .on_action(cx.listener(Self::copy_html))
+            .on_action(cx.listener(Self::toggle_italic))
+            .on_action(cx.listener(Self::toggle_inline_code))
+            .on_action(cx.listener(Self::toggle_strike))
+            .on_action(cx.listener(Self::insert_link))
+            .on_action(cx.listener(Self::h1))
+            .on_action(cx.listener(Self::h2))
+            .on_action(cx.listener(Self::h3))
+            .on_action(cx.listener(Self::h4))
+            .on_action(cx.listener(Self::h5))
+            .on_action(cx.listener(Self::h6))
+            .on_action(cx.listener(Self::paragraph))
+            .on_action(cx.listener(Self::heading_up))
+            .on_action(cx.listener(Self::heading_down))
+            .on_action(cx.listener(Self::clear_format))
+            .on_action(cx.listener(Self::select_word))
+            .on_action(cx.listener(Self::select_line))
+            .on_action(cx.listener(Self::select_style))
+            .on_action(cx.listener(Self::select_paragraph))
+            .on_action(cx.listener(Self::move_block_up))
+            .on_action(cx.listener(Self::move_block_down))
+            .on_action(cx.listener(Self::focus_mode))
+            .on_action(cx.listener(Self::typewriter))
+            .on_action(cx.listener(Self::zen_mode))
+            .on_action(cx.listener(Self::fullscreen))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::open_file))
@@ -255,8 +294,7 @@ impl Render for MarkDocs {
                 this.scroll_by(-dy, cx);
             }))
             // 整行就是拖拽区（`HTCAPTION`）：菜单、按钮、项目名各自有 hitbox，会盖住它。
-            .child(
-                window_chrome::make_draggable(
+            .child(window_chrome::make_draggable(
                 div()
                     .w(bar_w)
                     .h(px(window_chrome::TITLEBAR_H))
@@ -301,42 +339,37 @@ impl Render for MarkDocs {
                                     }))
                                     .hover(|s| s.bg(rgb(th().code_bg)))
                                     .child("☰")
-                                    .on_click(cx.listener(
-                                        |this, _: &gpui::ClickEvent, _, cx| {
-                                            this.menu_open = !this.menu_open;
-                                            this.theme_menu = false;
-                                            if !this.menu_open {
-                                                this.open_group = None;
-                                                this.open_submenu = None;
-                                            }
-                                            cx.notify();
-                                        },
-                                    )),
+                                    .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                        this.menu_open = !this.menu_open;
+                                        this.theme_menu = false;
+                                        if !this.menu_open {
+                                            this.open_group = None;
+                                            this.open_submenu = None;
+                                        }
+                                        cx.notify();
+                                    })),
                             )
                             .when(!narrow, |g| {
                                 g.child(
-                        div()
-                            .w(px(menu::TITLE_W))
-                            .pl_3()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(th().accent))
-                                    .child("◆"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(th().muted))
-                                    .child("MarkDocs"),
-                            ),
+                                    div()
+                                        .w(px(menu::TITLE_W))
+                                        .pl_3()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .overflow_hidden()
+                                        .child(
+                                            div().text_xs().text_color(rgb(th().accent)).child("◆"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(th().muted))
+                                                .child("MarkDocs"),
+                                        ),
                                 )
-                            })
+                            }),
                     )
                     // 右侧一组：项目名（可选）+ 窗口按钮，靠右摆
                     .child(
@@ -369,20 +402,16 @@ impl Render for MarkDocs {
                                     } else {
                                         th().muted
                                     }))
-                                    .hover(|s| {
-                                        s.bg(rgb(th().code_bg)).text_color(rgb(th().text))
-                                    })
+                                    .hover(|s| s.bg(rgb(th().code_bg)).text_color(rgb(th().text)))
                                     // 跟随系统 ◐ / 明色 ☀ / 暗色 ☾
                                     .child(theme_glyph())
-                                    .on_click(cx.listener(
-                                        |this, _: &gpui::ClickEvent, _, cx| {
-                                            this.theme_menu = !this.theme_menu;
-                                            this.menu_open = false;
-                                            this.open_group = None;
-                                            this.open_submenu = None;
-                                            cx.notify();
-                                        },
-                                    )),
+                                    .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                        this.theme_menu = !this.theme_menu;
+                                        this.menu_open = false;
+                                        this.open_group = None;
+                                        this.open_submenu = None;
+                                        cx.notify();
+                                    })),
                             )
                             .child(
                                 div()
@@ -400,9 +429,7 @@ impl Render for MarkDocs {
                                     } else {
                                         th().muted
                                     }))
-                                    .hover(|s| {
-                                        s.bg(rgb(th().code_bg)).text_color(rgb(th().text))
-                                    })
+                                    .hover(|s| s.bg(rgb(th().code_bg)).text_color(rgb(th().text)))
                                     .child("⚙")
                                     .on_click(cx.listener(
                                         |this, _: &gpui::ClickEvent, window, cx| {
@@ -433,12 +460,14 @@ impl Render for MarkDocs {
                                 )
                             })
                             .child(window_chrome::window_buttons(*th())),
-                    )
-                ),
-            )
+                    ),
+            ))
             // 标签条：独立一行，样式与 FastCompare 一致——贴着内容的圆角「标签片」，
             // 不是等高分段标签；活动标签用内容底色，跟下面的正文连成一片。
-            .child({
+            .child(if crate::persist::zen() {
+                // 禅模式：标签条整条收掉，只留标题栏（菜单/主题/设置）+ 正文
+                div().w(px(0.0)).h(px(0.0)).into_any_element()
+            } else {
                 let entries = self.tab_entries();
                 let mut strip = div()
                     .id("md-tabstrip")
@@ -455,130 +484,120 @@ impl Render for MarkDocs {
                     // 同标题栏：这里也要盖掉正文的 27px 行距，标签片才跟 FastCompare 一样高
                     .line_height(px(16.0))
                     // 滚轮（上下或左右都算）在标签之间循环切换
-                    .on_scroll(cx.listener(
-                        |this, e: &gpui::ScrollEvent, _w, cx| {
-                            let d = e.delta.pixel_delta(px(20.0));
-                            let (dx, dy) = (f32::from(d.x), f32::from(d.y));
-                            let d = if dx.abs() > dy.abs() { dx } else { dy };
-                            if d.abs() < 1.0 {
-                                return;
-                            }
-                            let n = this.tabs.len();
-                            if n < 2 {
-                                return;
-                            }
-                            let next = if d < 0.0 {
-                                (this.active_tab + 1) % n
+                    .on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _w, cx| {
+                        let d = e.delta.pixel_delta(px(20.0));
+                        let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+                        let d = if dx.abs() > dy.abs() { dx } else { dy };
+                        if d.abs() < 1.0 {
+                            return;
+                        }
+                        let n = this.tabs.len();
+                        if n < 2 {
+                            return;
+                        }
+                        let next = if d < 0.0 {
+                            (this.active_tab + 1) % n
+                        } else {
+                            (this.active_tab + n - 1) % n
+                        };
+                        this.switch_tab(next);
+                        cx.notify();
+                    }));
+                for (i, (name, dirty)) in entries.into_iter().enumerate() {
+                    let active = i == self.active_tab;
+                    strip = strip.child(
+                        div()
+                            .id(format!("md-tab-{i}"))
+                            .occlude()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .flex_none()
+                            .overflow_hidden()
+                            // 宽度跟着名字走，不写死：名字短就窄，名字长就宽到 name 的封顶
+                            .min_w(px(72.0))
+                            .px_1p5()
+                            .py_1()
+                            .rounded_t_md()
+                            .border_1()
+                            // 非活动片不画边：边框色给「标签条底色」而不是全透明——
+                            // 透明边在 gpui 里会按黑描一圈，标签之间就多出黑发丝线
+                            .border_color(rgb(if active {
+                                th().status_sep
                             } else {
-                                (this.active_tab + n - 1) % n
-                            };
-                            this.switch_tab(next);
-                            cx.notify();
-                        },
-                    ));
-                        for (i, (name, dirty)) in entries.into_iter().enumerate() {
-                            let active = i == self.active_tab;
-                            strip = strip.child(
+                                th().outline_bg
+                            }))
+                            .bg(rgb(if active { th().page } else { th().code_bg }))
+                            .text_color(rgb(if active { th().text } else { th().outline_text }))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(th().code_bg)).text_color(rgb(th().text)))
+                            .when(dirty, |c| {
+                                c.child(div().text_xs().text_color(rgb(th().dirty)).child("●"))
+                            })
+                            .child(
                                 div()
-                                    .id(format!("md-tab-{i}"))
-                                    .occlude()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .flex_none()
+                                    .max_w(px(220.0))
+                                    .min_w_0()
                                     .overflow_hidden()
-                                    // 宽度跟着名字走，不写死：名字短就窄，名字长就宽到 name 的封顶
-                                    .min_w(px(72.0))
-                                    .px_1p5()
-                                    .py_1()
-                                    .rounded_t_md()
-                                    .border_1()
-                                    // 非活动片不画边：边框色给「标签条底色」而不是全透明——
-                                    // 透明边在 gpui 里会按黑描一圈，标签之间就多出黑发丝线
-                                    .border_color(rgb(if active {
-                                        th().status_sep
-                                    } else {
-                                        th().outline_bg
-                                    }))
-                                    .bg(rgb(if active { th().page } else { th().code_bg }))
-                                    .text_color(rgb(if active {
-                                        th().text
-                                    } else {
-                                        th().outline_text
-                                    }))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(th().code_bg)).text_color(rgb(th().text)))
-                                    .when(dirty, |c| {
-                                        c.child(div().text_xs().text_color(rgb(th().dirty)).child("●"))
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_xs()
+                                    .child(name.clone()),
+                            )
+                            // 每个标签自带 ×：只关这一格（与 FastCompare 同一套小按钮）
+                            .child(
+                                div()
+                                    .id(format!("md-tab-x-{i}"))
+                                    .occlude()
+                                    .px_1()
+                                    .rounded_sm()
+                                    .text_xs()
+                                    .text_color(rgb(th().muted))
+                                    .hover(|s| {
+                                        s.bg(rgb(th().status_sep)).text_color(rgb(th().text))
                                     })
-                                    .child(
-                                        div()
-                                            .max_w(px(220.0))
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .text_xs()
-                                            .child(name.clone()),
-                                    )
-                                    // 每个标签自带 ×：只关这一格（与 FastCompare 同一套小按钮）
-                                    .child(
-                                        div()
-                                            .id(format!("md-tab-x-{i}"))
-                                            .occlude()
-                                            .px_1()
-                                            .rounded_sm()
-                                            .text_xs()
-                                            .text_color(rgb(th().muted))
-                                            .hover(|s| {
-                                                s.bg(rgb(th().status_sep)).text_color(rgb(th().text))
-                                            })
-                                            .child("×")
-                                            .on_click(cx.listener(
-                                                move |this, _: &gpui::ClickEvent, window, cx| {
-                                                    // 别让点击冒泡到标签本体去切标签
-                                                    cx.stop_propagation();
-                                                    this.close_tab_at(i, window, cx);
-                                                },
-                                            )),
-                                    )
-                                    // 拖动标签本身可以把这一格挪到别的标签位置上
-                                    .on_drag(
-                                        TabDrag {
-                                            from: i,
-                                            name: name.clone(),
-                                        },
-                                        |v: &TabDrag, _, _, cx| {
-                                            let n = v.name.clone();
-                                            cx.new(|_| TabGhost { name: n })
-                                        },
-                                    )
-                                    .on_drop(cx.listener(
-                                        move |this, d: &TabDrag, _window, cx| {
-                                            this.move_tab(d.from, i, cx);
-                                        },
-                                    ))
+                                    .child("×")
                                     .on_click(cx.listener(
-                                        move |this, _: &gpui::ClickEvent, _, cx| {
-                                            this.switch_tab(i);
-                                            cx.notify();
-                                        },
-                                    ))
-                                    // 鼠标中键点标签 = 关掉它（浏览器习惯）。
-                                    // 必须用 `on_aux_click`：gpui 只在元素注册了 aux 监听时
-                                    // 才记录非左键的按下，光挂 `on_mouse_down(Middle)` 收不到。
-                                    .on_aux_click(cx.listener(
-                                        move |this, ev: &gpui::ClickEvent, window, cx| {
-                                            if !ev.is_middle_click() {
-                                                return;
-                                            }
+                                        move |this, _: &gpui::ClickEvent, window, cx| {
+                                            // 别让点击冒泡到标签本体去切标签
                                             cx.stop_propagation();
                                             this.close_tab_at(i, window, cx);
                                         },
                                     )),
-                            );
-                        }
+                            )
+                            // 拖动标签本身可以把这一格挪到别的标签位置上
+                            .on_drag(
+                                TabDrag {
+                                    from: i,
+                                    name: name.clone(),
+                                },
+                                |v: &TabDrag, _, _, cx| {
+                                    let n = v.name.clone();
+                                    cx.new(|_| TabGhost { name: n })
+                                },
+                            )
+                            .on_drop(cx.listener(move |this, d: &TabDrag, _window, cx| {
+                                this.move_tab(d.from, i, cx);
+                            }))
+                            .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                                this.switch_tab(i);
+                                cx.notify();
+                            }))
+                            // 鼠标中键点标签 = 关掉它（浏览器习惯）。
+                            // 必须用 `on_aux_click`：gpui 只在元素注册了 aux 监听时
+                            // 才记录非左键的按下，光挂 `on_mouse_down(Middle)` 收不到。
+                            .on_aux_click(cx.listener(
+                                move |this, ev: &gpui::ClickEvent, window, cx| {
+                                    if !ev.is_middle_click() {
+                                        return;
+                                    }
+                                    cx.stop_propagation();
+                                    this.close_tab_at(i, window, cx);
+                                },
+                            )),
+                    );
+                }
                 strip = strip.child(
                     div()
                         .id("md-tab-new")
@@ -598,7 +617,7 @@ impl Render for MarkDocs {
                             this.new_tab(window, cx);
                         })),
                 );
-                strip
+                strip.into_any_element()
             })
             // 主体是左右分栏：左项目导航（认到项目根才出现，可折叠）+ 右编辑区
             .child(
@@ -608,7 +627,7 @@ impl Render for MarkDocs {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(if self.nav_visible() {
+                    .child(if self.nav_visible() && !crate::persist::zen() {
                         let cur = self.path.clone();
                         // 宽度可拖（见下面的分隔条）：用持久化里的值，不再写死
                         let mut col = div()
@@ -620,9 +639,7 @@ impl Render for MarkDocs {
                             .border_r_1()
                             .border_color(rgb(th().status_sep))
                             .overflow_hidden()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation()
-                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 div()
                                     .px_3()
@@ -662,8 +679,7 @@ impl Render for MarkDocs {
                                     ),
                             );
                         for (i, e) in self.nav_nodes.iter().enumerate() {
-                            let active =
-                                !e.is_dir && cur.as_deref() == Some(e.path.as_path());
+                            let active = !e.is_dir && cur.as_deref() == Some(e.path.as_path());
                             let row = div()
                                 .id(format!("md-nav-{i}"))
                                 .pl(px(12.0 + e.depth as f32 * 12.0))
@@ -704,13 +720,15 @@ impl Render for MarkDocs {
                                 col = col.child(row);
                             } else {
                                 let p = e.path.clone();
-                                col = col.child(row.cursor_pointer().hover(|s| {
-                                    s.bg(rgb(th().code_bg))
-                                }).on_click(cx.listener(
-                                    move |this, _: &gpui::ClickEvent, window, cx| {
-                                        this.open_path(&p, window, cx);
-                                    },
-                                )));
+                                col = col.child(
+                                    row.cursor_pointer()
+                                        .hover(|s| s.bg(rgb(th().code_bg)))
+                                        .on_click(cx.listener(
+                                            move |this, _: &gpui::ClickEvent, window, cx| {
+                                                this.open_path(&p, window, cx);
+                                            },
+                                        )),
+                                );
                             }
                         }
                         if self.nav_nodes.is_empty() {
@@ -755,24 +773,26 @@ impl Render for MarkDocs {
                             .min_w_0()
                             .min_h_0()
                             // 正文和状态栏上下分栏：状态栏占自己的一行，不再浮在正文上
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    // 标签栏占了顶部一条，正文这栏要自己撑满剩下高度
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            // 正文自己按源坐标绘制，超出可视区必须裁掉，否则会压到状态栏上
-                            .overflow_hidden()
-                            .child(DocElement { view: cx.entity() }),
-                    )
-                    .child(
-                        div()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    // 标签栏占了顶部一条，正文这栏要自己撑满剩下高度
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            // 正文自己按源坐标绘制，超出可视区必须裁掉，否则会压到状态栏上
+                                            .overflow_hidden()
+                                            .child(DocElement { view: cx.entity() }),
+                                    )
+                                    .child(if crate::persist::zen() {
+                                        div().into_any_element()
+                                    } else {
+                                        div()
                             .w_full()
                             .flex()
                             .flex_row()
@@ -849,11 +869,12 @@ impl Render for MarkDocs {
                                                 },
                                             )),
                                     ),
+                            )
+                            .into_any_element()
+                                    }),
                             ),
                     ),
             )
-        )
-        )
             // 顶部菜单下拉：☰ 一个图标 → 三组（文件 / 编辑 / 视图）→ 组内条目
             // 两级而不是一张长列表：34 条平铺会撑出窗高，而在可滚动容器里
             // 「导出 ▸」那种贴行浮层会被 overflow 裁掉。
@@ -1168,12 +1189,7 @@ impl Render for MarkDocs {
                             .flex_col()
                             .hover(|s| s.bg(rgb(th().code_bg)))
                             .child(div().text_sm().text_color(rgb(th().text)).child(title))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(th().muted))
-                                    .child(desc),
-                            )
+                            .child(div().text_xs().text_color(rgb(th().muted)).child(desc))
                             .on_click(cx.listener(
                                 move |this, _: &gpui::ClickEvent, window, cx| {
                                     this.export_panel_open = false;
@@ -1259,48 +1275,31 @@ impl Render for MarkDocs {
                                 .items_center()
                                 .justify_between()
                                 .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(rgb(th().text))
-                                        .child(*label),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(th().muted))
-                                        .child(*key),
-                                ),
+                                .child(div().text_sm().text_color(rgb(th().text)).child(*label))
+                                .child(div().text_xs().text_color(rgb(th().muted)).child(*key)),
                         );
                     }
                     grid = grid.child(c);
                 }
                 panel = panel.child(grid);
                 panel = panel.child(
-                    div()
-                        .pt_2()
-                        .flex()
-                        .flex_row()
-                        .justify_end()
-                        .child(
-                            div()
-                                .id("md-about-close")
-                                .px_3()
-                                .py_1()
-                                .rounded(px(6.0))
-                                .cursor_pointer()
-                                .text_sm()
-                                .text_color(rgb(th().on_accent))
-                                .bg(rgb(th().accent))
-                                .hover(|s| s.bg(rgb(th().accent_hover)))
-                                .child("关闭")
-                                .on_click(cx.listener(
-                                    |this, _: &gpui::ClickEvent, _, cx| {
-                                        this.about_open = false;
-                                        cx.notify();
-                                    },
-                                )),
-                        ),
+                    div().pt_2().flex().flex_row().justify_end().child(
+                        div()
+                            .id("md-about-close")
+                            .px_3()
+                            .py_1()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .text_sm()
+                            .text_color(rgb(th().on_accent))
+                            .bg(rgb(th().accent))
+                            .hover(|s| s.bg(rgb(th().accent_hover)))
+                            .child("关闭")
+                            .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                this.about_open = false;
+                                cx.notify();
+                            })),
+                    ),
                 );
                 div()
                     .absolute()
@@ -1352,21 +1351,16 @@ impl Render for MarkDocs {
                                     .text_color(rgb(th().text))
                                     .child("有未保存的改动"),
                             )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(th().muted))
-                                    .child({
-                                        let n = self.dirty_tab_count();
-                                        if n > 1 {
-                                            format!(
-                                                "{file_name} 等 {n} 个标签还没保存，关闭会丢掉刚才的修改。"
-                                            )
-                                        } else {
-                                            format!("{file_name} 还没保存，关闭会丢掉刚才的修改。")
-                                        }
-                                    }),
-                            )
+                            .child(div().text_sm().text_color(rgb(th().muted)).child({
+                                let n = self.dirty_tab_count();
+                                if n > 1 {
+                                    format!(
+                                        "{file_name} 等 {n} 个标签还没保存，关闭会丢掉刚才的修改。"
+                                    )
+                                } else {
+                                    format!("{file_name} 还没保存，关闭会丢掉刚才的修改。")
+                                }
+                            }))
                             .child(
                                 div()
                                     .flex()
@@ -1418,128 +1412,113 @@ impl Render for MarkDocs {
                 div()
             })
             // 快速打开（Ctrl+P）：输入过滤，↑↓ 选，Enter 或点行打开
-            .child(if self.palette.open && !self.show_recent && !self.pending_close {
-                let mut panel = div()
-                    .w(px(620.0))
-                    .p_3()
-                    .rounded(px(10.0))
-                    .bg(rgb(th().on_accent))
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(th().muted))
-                                    .child("快速打开"),
-                            )
-                            .child(
-                                div()
-                                    .text_base()
-                                    .text_color(if self.palette.query.is_empty() {
-                                        rgb(th().muted)
-                                    } else {
-                                        rgb(th().text)
-                                    })
-                                    .child(if self.palette.query.is_empty() {
-                                        "输入文件名 / 标题 / 正文".to_string()
-                                    } else {
-                                        format!("{}▏", self.palette.query)
-                                    }),
-                            ),
-                    );
-                let rows = self.palette.rows();
-                if rows.is_empty() {
-                    panel = panel.child(
-                        div()
-                            .py_2()
-                            .text_sm()
-                            .text_color(rgb(th().muted))
-                            .child(if self.path.is_none() {
-                                "当前文档还没保存，先 Ctrl+S 再按 Ctrl+P"
-                            } else {
-                                "没有匹配的文件"
-                            }),
-                    );
-                }
-                for (i, (name, dir, snip, sel)) in rows.into_iter().enumerate() {
-                    let target = self.palette.path_at(i);
-                    let mut row = div()
-                        .id(format!("md-palette-{i}"))
+            .child(
+                if self.palette.open && !self.show_recent && !self.pending_close {
+                    let mut panel = div()
+                        .w(px(620.0))
+                        .p_3()
+                        .rounded(px(10.0))
+                        .bg(rgb(th().on_accent))
+                        .shadow_lg()
                         .flex()
                         .flex_col()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(th().code_bg)))
+                        .gap_1()
                         .child(
                             div()
                                 .flex()
                                 .flex_row()
+                                .items_center()
                                 .gap_2()
                                 .child(
                                     div()
-                                        .text_base()
-                                        .text_color(rgb(th().text))
-                                        .child(name),
+                                        .text_sm()
+                                        .text_color(rgb(th().muted))
+                                        .child("快速打开"),
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .text_color(rgb(th().muted))
-                                        .child(dir),
+                                        .text_base()
+                                        .text_color(if self.palette.query.is_empty() {
+                                            rgb(th().muted)
+                                        } else {
+                                            rgb(th().text)
+                                        })
+                                        .child(if self.palette.query.is_empty() {
+                                            "输入文件名 / 标题 / 正文".to_string()
+                                        } else {
+                                            format!("{}▏", self.palette.query)
+                                        }),
                                 ),
                         );
-                    if !snip.is_empty() {
-                        row = row.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(th().muted))
-                                .child(snip),
-                        );
+                    let rows = self.palette.rows();
+                    if rows.is_empty() {
+                        panel =
+                            panel.child(div().py_2().text_sm().text_color(rgb(th().muted)).child(
+                                if self.path.is_none() {
+                                    "当前文档还没保存，先 Ctrl+S 再按 Ctrl+P"
+                                } else {
+                                    "没有匹配的文件"
+                                },
+                            ));
                     }
-                    if sel {
-                        row = row.bg(rgb(th().code_bg));
+                    for (i, (name, dir, snip, sel)) in rows.into_iter().enumerate() {
+                        let target = self.palette.path_at(i);
+                        let mut row = div()
+                            .id(format!("md-palette-{i}"))
+                            .flex()
+                            .flex_col()
+                            .px_2()
+                            .py_1()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(th().code_bg)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .child(div().text_base().text_color(rgb(th().text)).child(name))
+                                    .child(div().text_xs().text_color(rgb(th().muted)).child(dir)),
+                            );
+                        if !snip.is_empty() {
+                            row =
+                                row.child(div().text_xs().text_color(rgb(th().muted)).child(snip));
+                        }
+                        if sel {
+                            row = row.bg(rgb(th().code_bg));
+                        }
+                        if target.is_some() {
+                            row = row.on_click(cx.listener(
+                                move |this, _: &gpui::ClickEvent, window, cx| {
+                                    this.palette.cur = i;
+                                    if let Some(p) = this.palette.cur_path() {
+                                        this.palette.close();
+                                        this.open_path(&p, window, cx);
+                                    }
+                                },
+                            ));
+                        }
+                        panel = panel.child(row);
                     }
-                    if target.is_some() {
-                        row = row.on_click(cx.listener(
-                            move |this, _: &gpui::ClickEvent, window, cx| {
-                                this.palette.cur = i;
-                                if let Some(p) = this.palette.cur_path() {
-                                    this.palette.close();
-                                    this.open_path(&p, window, cx);
-                                }
-                            },
-                        ));
-                    }
-                    panel = panel.child(row);
-                }
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgba(th().mask))
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
-                            this.palette.close();
-                            cx.notify();
-                        }),
-                    )
-                    .child(panel)
-            } else {
-                div()
-            })
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgba(th().mask))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                                this.palette.close();
+                                cx.notify();
+                            }),
+                        )
+                        .child(panel)
+                } else {
+                    div()
+                },
+            )
             // 反链面板（Ctrl+Shift+I）：列出引用本文的每一处，↑↓ 选、Enter 打开
             .child(if self.palette.backlinks_open && !self.pending_close {
                 let mut panel = div()
@@ -1557,20 +1536,12 @@ impl Render for MarkDocs {
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(th().muted))
-                                    .child("反链"),
-                            )
+                            .child(div().text_sm().text_color(rgb(th().muted)).child("反链"))
                             .child(
                                 div()
                                     .text_base()
                                     .text_color(rgb(th().text))
-                                    .child(format!(
-                                        "{} 处引用",
-                                        self.palette.backlinks.len()
-                                    )),
+                                    .child(format!("{} 处引用", self.palette.backlinks.len())),
                             )
                             .child(
                                 div()
@@ -1610,28 +1581,17 @@ impl Render for MarkDocs {
                                         .text_color(rgb(th().wiki_link))
                                         .child(name),
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(th().muted))
-                                        .child(where_),
-                                ),
+                                .child(div().text_xs().text_color(rgb(th().muted)).child(where_)),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(th().muted))
-                                .child(snip),
-                        );
+                        .child(div().text_xs().text_color(rgb(th().muted)).child(snip));
                     if sel {
                         row = row.bg(rgb(th().code_bg));
                     }
-                    row = row.on_click(cx.listener(
-                        move |this, _: &gpui::ClickEvent, window, cx| {
+                    row =
+                        row.on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                             this.palette.backlink_cur = i;
                             this.open_backlink(window, cx);
-                        },
-                    ));
+                        }));
                     panel = panel.child(row);
                 }
                 div()
@@ -1693,12 +1653,7 @@ impl Render for MarkDocs {
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(th().muted))
-                                    .child("查找"),
-                            )
+                            .child(div().text_xs().text_color(rgb(th().muted)).child("查找"))
                             .child(
                                 div()
                                     .flex_1()
@@ -1750,11 +1705,9 @@ impl Render for MarkDocs {
                                     } else {
                                         "当前文档"
                                     })
-                                    .on_click(cx.listener(
-                                        |this, _: &gpui::ClickEvent, _, cx| {
-                                            this.toggle_replace_scope(cx);
-                                        },
-                                    )),
+                                    .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                        this.toggle_replace_scope(cx);
+                                    })),
                             )
                             .child(
                                 div()
@@ -1767,12 +1720,10 @@ impl Render for MarkDocs {
                                     .text_sm()
                                     .text_color(rgb(th().muted))
                                     .child("↑")
-                                    .on_click(cx.listener(
-                                        |this, _: &gpui::ClickEvent, _, cx| {
-                                            this.find_prev();
-                                            cx.notify();
-                                        },
-                                    )),
+                                    .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                        this.find_prev();
+                                        cx.notify();
+                                    })),
                             )
                             .child(
                                 div()
@@ -1785,12 +1736,10 @@ impl Render for MarkDocs {
                                     .text_sm()
                                     .text_color(rgb(th().muted))
                                     .child("↓")
-                                    .on_click(cx.listener(
-                                        |this, _: &gpui::ClickEvent, _, cx| {
-                                            this.find_next();
-                                            cx.notify();
-                                        },
-                                    )),
+                                    .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                        this.find_next();
+                                        cx.notify();
+                                    })),
                             )
                             .child(
                                 div()
@@ -1803,100 +1752,90 @@ impl Render for MarkDocs {
                                     .text_sm()
                                     .text_color(rgb(th().muted))
                                     .child("×")
+                                    .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                        this.close_find();
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                if self.replace_open {
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_xs().text_color(rgb(th().muted)).child("替换"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_base()
+                                    .text_color(rgb(if self.replace_with.is_empty() {
+                                        th().muted
+                                    } else {
+                                        th().text
+                                    }))
+                                    .child(if self.replace_with.is_empty() {
+                                        if self.replace_focus == 1 {
+                                            "输入替换为… ▏".to_string()
+                                        } else {
+                                            "输入替换为…".to_string()
+                                        }
+                                    } else if self.replace_focus == 1 {
+                                        format!("{}▏", self.replace_with)
+                                    } else {
+                                        self.replace_with.clone()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("md-replace-one")
+                                    .occlude()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(rgb(th().code_bg))
+                                    .hover(|s| s.bg(rgb(th().status_sep)))
+                                    .text_xs()
+                                    .text_color(rgb(th().text))
+                                    .child("替换")
+                                    .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                        this.replace_current();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("md-replace-all")
+                                    .occlude()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(rgb(th().code_bg))
+                                    .hover(|s| s.bg(rgb(th().status_sep)))
+                                    .text_xs()
+                                    .text_color(rgb(th().text))
+                                    .child(if self.projfind.project {
+                                        format!(
+                                            "替换 {} 篇 {} 处",
+                                            self.projfind.picked_files(),
+                                            self.projfind.picked()
+                                        )
+                                    } else {
+                                        "全部".to_string()
+                                    })
                                     .on_click(cx.listener(
-                                        |this, _: &gpui::ClickEvent, _, cx| {
-                                            this.close_find();
+                                        |this, _: &gpui::ClickEvent, window, cx| {
+                                            this.replace_all(&ReplaceAll, window, cx);
                                             cx.notify();
                                         },
                                     )),
                             ),
                     );
-                if self.replace_open {
-                    panel = panel
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(th().muted))
-                                        .child("替换"),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_base()
-                                        .text_color(rgb(if self.replace_with.is_empty() {
-                                            th().muted
-                                        } else {
-                                            th().text
-                                        }))
-                                        .child(if self.replace_with.is_empty() {
-                                            if self.replace_focus == 1 {
-                                                "输入替换为… ▏".to_string()
-                                            } else {
-                                                "输入替换为…".to_string()
-                                            }
-                                        } else if self.replace_focus == 1 {
-                                            format!("{}▏", self.replace_with)
-                                        } else {
-                                            self.replace_with.clone()
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .id("md-replace-one")
-                                        .occlude()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .bg(rgb(th().code_bg))
-                                        .hover(|s| s.bg(rgb(th().status_sep)))
-                                        .text_xs()
-                                        .text_color(rgb(th().text))
-                                        .child("替换")
-                                        .on_click(cx.listener(
-                                            |this, _: &gpui::ClickEvent, _, cx| {
-                                                this.replace_current();
-                                                cx.notify();
-                                            },
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .id("md-replace-all")
-                                        .occlude()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .bg(rgb(th().code_bg))
-                                        .hover(|s| s.bg(rgb(th().status_sep)))
-                                        .text_xs()
-                                        .text_color(rgb(th().text))
-                                        .child(if self.projfind.project {
-                                            format!(
-                                                "替换 {} 篇 {} 处",
-                                                self.projfind.picked_files(),
-                                                self.projfind.picked()
-                                            )
-                                        } else {
-                                            "全部".to_string()
-                                        })
-                                        .on_click(cx.listener(
-                                            |this, _: &gpui::ClickEvent, window, cx| {
-                                                this.replace_all(&ReplaceAll, window, cx);
-                                                cx.notify();
-                                            },
-                                        )),
-                                ),
-                        );
                 }
                 // 项目范围的结果列表：文件行（整篇全勾/全不勾）+ 命中行（单处勾选）
                 if self.projfind.project {
@@ -2037,12 +1976,7 @@ impl Render for MarkDocs {
                 } else {
                     format!("Enter 下一个 · {tab_hint}")
                 };
-                panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(th().muted))
-                        .child(footer),
-                )
+                panel.child(div().text_xs().text_color(rgb(th().muted)).child(footer))
             } else {
                 div()
             })
@@ -2063,12 +1997,7 @@ impl Render for MarkDocs {
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(th().muted))
-                                    .child("重命名"),
-                            )
+                            .child(div().text_sm().text_color(rgb(th().muted)).child("重命名"))
                             .child(
                                 div()
                                     .text_base()
@@ -2076,16 +2005,13 @@ impl Render for MarkDocs {
                                     .child(format!("{}▏.md", self.rename_buf)),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(th().muted))
-                            .child(if self.palette.ready() {
-                                "全库指向这个名字的双链与链接会一起改 · Enter 确认 · Esc 取消"
-                            } else {
-                                "还没有索引：只改文件名，引用不会被改写"
-                            }),
-                    );
+                    .child(div().text_xs().text_color(rgb(th().muted)).child(
+                        if self.palette.ready() {
+                            "全库指向这个名字的双链与链接会一起改 · Enter 确认 · Esc 取消"
+                        } else {
+                            "还没有索引：只改文件名，引用不会被改写"
+                        },
+                    ));
                 div()
                     .absolute()
                     .inset_0()
@@ -2149,18 +2075,8 @@ impl Render for MarkDocs {
                             .rounded(px(6.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(th().code_bg)))
-                            .child(
-                                div()
-                                    .text_base()
-                                    .text_color(rgb(th().text))
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(th().muted))
-                                    .child(dir),
-                            )
+                            .child(div().text_base().text_color(rgb(th().text)).child(name))
+                            .child(div().text_xs().text_color(rgb(th().muted)).child(dir))
                             .on_click(cx.listener(
                                 move |this, _: &gpui::ClickEvent, window, cx| {
                                     this.open_path(&target, window, cx);

@@ -176,6 +176,194 @@ pub(crate) const BINDS: &[Bind] = &[
     b("bold", "cfg.sc.edit", "menu.bold", "ctrl-b", true, || {
         Box::new(ToggleBold) as Box<dyn Action>
     }),
+    // ── 剪贴板（gpui 0.3.0 的 Windows 后端不派发这几个键，自己接）──────────
+    b("copy", "cfg.sc.clip", "menu.copy", "ctrl-c", true, || {
+        Box::new(Copy) as Box<dyn Action>
+    }),
+    b("cut", "cfg.sc.clip", "menu.cut", "ctrl-x", true, || {
+        Box::new(Cut) as Box<dyn Action>
+    }),
+    b("paste", "cfg.sc.clip", "menu.paste", "ctrl-v", true, || {
+        Box::new(Paste) as Box<dyn Action>
+    }),
+    b(
+        "paste_plain",
+        "cfg.sc.clip",
+        "menu.paste_plain",
+        "ctrl-shift-v",
+        true,
+        || Box::new(PastePlain) as Box<dyn Action>,
+    ),
+    b(
+        "copy_md",
+        "cfg.sc.clip",
+        "menu.copy_md",
+        "ctrl-shift-c",
+        true,
+        || Box::new(CopyMarkdown) as Box<dyn Action>,
+    ),
+    // ── 格式（对齐 Typora；和已有键冲突的按「不抢旧键」处理）──────────────
+    b(
+        "italic",
+        "cfg.sc.format",
+        "menu.italic",
+        "ctrl-i",
+        true,
+        || Box::new(ToggleItalic) as Box<dyn Action>,
+    ),
+    b(
+        "inline_code",
+        "cfg.sc.format",
+        "menu.inline_code",
+        r"ctrl-shift-`",
+        true,
+        || Box::new(ToggleInlineCode) as Box<dyn Action>,
+    ),
+    b(
+        "strike",
+        "cfg.sc.format",
+        "menu.strike",
+        "alt-shift-5",
+        true,
+        || Box::new(ToggleStrike) as Box<dyn Action>,
+    ),
+    b("link", "cfg.sc.format", "menu.link", "ctrl-k", true, || {
+        Box::new(InsertLink) as Box<dyn Action>
+    }),
+    b("h1", "cfg.sc.format", "menu.h1", "ctrl-1", true, || {
+        Box::new(Heading1) as Box<dyn Action>
+    }),
+    b("h2", "cfg.sc.format", "menu.h2", "ctrl-2", true, || {
+        Box::new(Heading2) as Box<dyn Action>
+    }),
+    b("h3", "cfg.sc.format", "menu.h3", "ctrl-3", true, || {
+        Box::new(Heading3) as Box<dyn Action>
+    }),
+    b("h4", "cfg.sc.format", "menu.h4", "ctrl-4", true, || {
+        Box::new(Heading4) as Box<dyn Action>
+    }),
+    b("h5", "cfg.sc.format", "menu.h5", "ctrl-5", true, || {
+        Box::new(Heading5) as Box<dyn Action>
+    }),
+    b("h6", "cfg.sc.format", "menu.h6", "ctrl-6", true, || {
+        Box::new(Heading6) as Box<dyn Action>
+    }),
+    // `Ctrl+0` / `Ctrl+=` / `Ctrl+-` 已经是「缩放」，这里不抢：
+    // 段落与升降级改用 `Ctrl+Alt+…`，用户想在设置页改回 Typora 的键也随时能改
+    b(
+        "paragraph",
+        "cfg.sc.format",
+        "menu.paragraph",
+        "ctrl-alt-0",
+        true,
+        || Box::new(Paragraph) as Box<dyn Action>,
+    ),
+    b(
+        "heading_up",
+        "cfg.sc.format",
+        "menu.heading_up",
+        "ctrl-alt-=",
+        true,
+        || Box::new(HeadingUp) as Box<dyn Action>,
+    ),
+    b(
+        "heading_down",
+        "cfg.sc.format",
+        "menu.heading_down",
+        "ctrl-alt--",
+        true,
+        || Box::new(HeadingDown) as Box<dyn Action>,
+    ),
+    b(
+        "clear_format",
+        "cfg.sc.format",
+        "menu.clear_format",
+        r"ctrl-\",
+        true,
+        || Box::new(ClearFormat) as Box<dyn Action>,
+    ),
+    // ── 选区 ──────────────────────────────────────────────
+    b(
+        "select_word",
+        "cfg.sc.sel",
+        "menu.select_word",
+        "ctrl-d",
+        true,
+        || Box::new(SelectWord) as Box<dyn Action>,
+    ),
+    b(
+        "select_line",
+        "cfg.sc.sel",
+        "menu.select_line",
+        "ctrl-l",
+        true,
+        || Box::new(SelectLine) as Box<dyn Action>,
+    ),
+    b(
+        "select_style",
+        "cfg.sc.sel",
+        "menu.select_style",
+        "ctrl-e",
+        true,
+        || Box::new(SelectStyle) as Box<dyn Action>,
+    ),
+    b(
+        "select_paragraph",
+        "cfg.sc.sel",
+        "menu.select_paragraph",
+        "ctrl-alt-p",
+        true,
+        || Box::new(SelectParagraph) as Box<dyn Action>,
+    ),
+    b(
+        "move_block_up",
+        "cfg.sc.sel",
+        "menu.move_block_up",
+        "alt-up",
+        true,
+        || Box::new(MoveBlockUp) as Box<dyn Action>,
+    ),
+    b(
+        "move_block_down",
+        "cfg.sc.sel",
+        "menu.move_block_down",
+        "alt-down",
+        true,
+        || Box::new(MoveBlockDown) as Box<dyn Action>,
+    ),
+    // ── 写作模式 ──────────────────────────────────────────
+    b(
+        "focus_mode",
+        "cfg.sc.write",
+        "menu.focus",
+        "f8",
+        true,
+        || Box::new(FocusMode) as Box<dyn Action>,
+    ),
+    b(
+        "typewriter",
+        "cfg.sc.write",
+        "menu.typewriter",
+        "f9",
+        true,
+        || Box::new(Typewriter) as Box<dyn Action>,
+    ),
+    b(
+        "zen_mode",
+        "cfg.sc.write",
+        "menu.zen",
+        "ctrl-shift-enter",
+        true,
+        || Box::new(ZenMode) as Box<dyn Action>,
+    ),
+    b(
+        "fullscreen",
+        "cfg.sc.write",
+        "menu.fullscreen",
+        "f11",
+        true,
+        || Box::new(Fullscreen) as Box<dyn Action>,
+    ),
     b(
         "palette",
         "cfg.sc.edit",

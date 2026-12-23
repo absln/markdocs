@@ -1641,6 +1641,629 @@ fn split_list_marker(s: &str) -> (String, &str) {
     (String::new(), s)
 }
 
+// ---------- 选区语义、格式键、复制切片、自动配对 ----------
+//
+// 这一组是「手感层」的骨架：Typora 那几个格式键与选区键都落在选中范围上，
+// 所以先有一套统一的「选区 → 块切片」口径，复制（HTML/Markdown 两种味道）、
+// 加样式、改标题、清格式全都复用它，避免每处各写一遍字节运算。
+
+impl Editor {
+    /// 选区覆盖到的块。整块选中的原样克隆（保留 `source`，写回还是一字节不差），
+    /// 首尾部分选中的按字节切出来（图片/公式/链接/脚注的偏移一起平移）。
+    pub fn sliced_span(&self, a: Caret, b: Caret) -> Vec<Block> {
+        let mut out = Vec::new();
+        for i in a.block..=b.block.min(self.doc.blocks.len().saturating_sub(1)) {
+            let Some(blk) = self.doc.blocks.get(i) else {
+                break;
+            };
+            let len = blk.text.len();
+            let start = if i == a.block { a.byte.min(len) } else { 0 };
+            let end = if i == b.block { b.byte.min(len) } else { len };
+            if start == 0 && end == len {
+                out.push(blk.clone());
+                continue;
+            }
+            // 表格/对象块没法按字节切：部分选中就先跳过，别切出一个坏模型
+            if matches!(
+                blk.kind,
+                BlockKind::Table
+                    | BlockKind::Image
+                    | BlockKind::Math
+                    | BlockKind::ThematicBreak
+                    | BlockKind::Raw
+            ) {
+                continue;
+            }
+            if start >= end {
+                continue;
+            }
+            let mut c = blk.clone();
+            c.source = None;
+            c.text = blk.text[start..end].to_string();
+            c.runs = blk.slice_runs(start, end);
+            c.normalize_runs();
+            c.images = blk
+                .images
+                .iter()
+                .filter(|im| im.pos >= start && im.pos < end)
+                .map(|im| crate::model::InlineImage {
+                    pos: im.pos - start,
+                    ..im.clone()
+                })
+                .collect();
+            c.inline_math = blk
+                .inline_math
+                .iter()
+                .filter(|(p, _)| *p >= start && *p < end)
+                .map(|(p, s)| (p - start, s.clone()))
+                .collect();
+            c.links = blk
+                .links
+                .iter()
+                .filter(|l| l.end > start && l.start < end)
+                .map(|l| crate::model::InlineLink {
+                    start: l.start.saturating_sub(start),
+                    end: l.end.saturating_sub(start),
+                    ..l.clone()
+                })
+                .collect();
+            c.footnotes = blk
+                .footnotes
+                .iter()
+                .filter(|(s, e, _)| *e > start && *s < end)
+                .map(|(s, e, l)| (s.saturating_sub(start), e.saturating_sub(start), l.clone()))
+                .collect();
+            out.push(c);
+        }
+        out
+    }
+
+    /// 复制用的 Markdown：没选区就是整篇，有选区就是选中那几块。
+    pub fn copy_markdown(&self) -> String {
+        match self.selection_range() {
+            None => self.markdown(),
+            Some((a, b)) => {
+                let blocks = self.sliced_span(a, b);
+                // 空块只是段落之间的「空行」占位，复制出去不该多出空行
+                let blocks: Vec<&Block> = blocks
+                    .iter()
+                    .filter(|b| {
+                        !b.text.is_empty() || b.source.as_deref().is_some_and(|s| !s.is_empty())
+                    })
+                    .collect();
+                let mut out = String::new();
+                for (i, blk) in blocks.iter().enumerate() {
+                    if i > 0 {
+                        // 两个列表项之间单换行，只要有一头不是列表项就空一行
+                        let both_list = matches!(
+                            blocks[i - 1].kind,
+                            BlockKind::Bullet | BlockKind::Task(_) | BlockKind::Ordered(_)
+                        ) && matches!(
+                            blk.kind,
+                            BlockKind::Bullet | BlockKind::Task(_) | BlockKind::Ordered(_)
+                        );
+                        out.push_str(if both_list { "\n" } else { "\n\n" });
+                    }
+                    out.push_str(&inline::serialize_block(blk));
+                }
+                out
+            }
+        }
+    }
+
+    /// 复制用的 HTML 片段（不带 `<head>`，粘进 Word/网页时保留结构）。
+    pub fn copy_html(&self) -> String {
+        match self.selection_range() {
+            None => crate::export::body_html(&self.doc),
+            Some((a, b)) => {
+                let blocks: Vec<Block> = self
+                    .sliced_span(a, b)
+                    .into_iter()
+                    .filter(|b| {
+                        !b.text.is_empty() || b.source.as_deref().is_some_and(|s| !s.is_empty())
+                    })
+                    .collect();
+                if blocks.is_empty() {
+                    return String::new();
+                }
+                crate::export::body_html(&Document::from_blocks(blocks))
+            }
+        }
+    }
+
+    /// `Ctrl+D`：选中光标所在的词（中文按连续汉字/字母数字算一个词）。
+    pub fn select_word(&mut self) {
+        let idx = self.caret.block;
+        let Some(blk) = self.doc.blocks.get(idx) else {
+            return;
+        };
+        let text = &blk.text;
+        let at = self.caret.byte.min(text.len());
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+        // 光标右边先找，找不到就在左边找（停在词尾时选的是前一个词）
+        let mut start = at;
+        let mut end = at;
+        if let Some((p, c)) = text[..at].char_indices().next_back() {
+            if word(c) {
+                start = p;
+                end = at;
+            }
+        }
+        if end == start {
+            if let Some((p, c)) = text[at..].char_indices().next() {
+                if word(c) {
+                    start = at;
+                    end = at + p + c.len_utf8();
+                }
+            }
+        }
+        while let Some((p, c)) = text[..start].char_indices().next_back() {
+            if !word(c) {
+                break;
+            }
+            start = p;
+        }
+        while let Some((p, c)) = text[end..].char_indices().next() {
+            if !word(c) {
+                break;
+            }
+            end += p + c.len_utf8();
+        }
+        if start == end {
+            return;
+        }
+        self.anchor = Some(Caret {
+            block: idx,
+            byte: start,
+        });
+        self.caret = Caret {
+            block: idx,
+            byte: end,
+        };
+    }
+
+    /// `Ctrl+L`：选中当前这一行（源码模式按 `\n` 切，渲染模式一块就是一行）。
+    pub fn select_line(&mut self) {
+        let idx = self.caret.block;
+        let Some(blk) = self.doc.blocks.get(idx) else {
+            return;
+        };
+        let text = &blk.text;
+        let at = self.caret.byte.min(text.len());
+        let start = if self.source_mode {
+            text[..at].rfind('\n').map(|i| i + 1).unwrap_or(0)
+        } else {
+            0
+        };
+        let end = if self.source_mode {
+            text[at..].find('\n').map(|i| at + i).unwrap_or(text.len())
+        } else {
+            text.len()
+        };
+        self.anchor = Some(Caret {
+            block: idx,
+            byte: start,
+        });
+        self.caret = Caret {
+            block: idx,
+            byte: end,
+        };
+    }
+
+    /// `Ctrl+E`：选中光标处的样式区间（同一段加粗/斜体/代码连成一圈）。
+    pub fn select_style_range(&mut self) {
+        let idx = self.caret.block;
+        let Some(blk) = self.doc.blocks.get(idx) else {
+            return;
+        };
+        let at = self.caret.byte.min(blk.text.len());
+        let probe = if at == 0 {
+            0
+        } else {
+            offsets::cluster_step_left(&blk.text, at, 1)
+        };
+        let style = blk.style_at(probe);
+        let mut acc = 0usize;
+        let (mut start, mut end) = (probe, probe);
+        for r in &blk.runs {
+            let s = acc;
+            let e = acc + r.len;
+            acc = e;
+            if r.style == style && s <= probe && probe < e {
+                start = s;
+                end = e;
+                break;
+            }
+        }
+        if start == end {
+            return;
+        }
+        self.anchor = Some(Caret {
+            block: idx,
+            byte: start,
+        });
+        self.caret = Caret {
+            block: idx,
+            byte: end,
+        };
+    }
+
+    /// `Ctrl+Alt+P`：选中整段（含空段落，方便整段替换）。
+    pub fn select_paragraph(&mut self) {
+        let idx = self.caret.block;
+        let Some(blk) = self.doc.blocks.get(idx) else {
+            return;
+        };
+        let len = blk.text.len();
+        self.anchor = Some(Caret {
+            block: idx,
+            byte: 0,
+        });
+        self.caret = Caret {
+            block: idx,
+            byte: len,
+        };
+    }
+
+    /// `Alt+↑/↓`：把当前块（或选中的几块）整体上移/下移一行，光标跟着走。
+    pub fn move_block(&mut self, dir: i32) {
+        let (a, b) = self.selection_range().unwrap_or((self.caret, self.caret));
+        let (start, end) = (a.block, b.block);
+        // 空块是段落之间的空行：移动时跳过它们，只跟「有字的那一段」换位置，
+        // 空行留在原位，视觉上就是整段上移/下移一格
+        let next_text_block = |from: usize, down: bool| -> Option<usize> {
+            if down {
+                ((from + 1)..self.doc.blocks.len()).find(|i| !self.doc.blocks[*i].text.is_empty())
+            } else {
+                (0..from)
+                    .rev()
+                    .find(|i| !self.doc.blocks[*i].text.is_empty())
+            }
+        };
+        let Some(j) = next_text_block(if dir < 0 { start } else { end }, dir > 0) else {
+            return;
+        };
+        let (win_start, win_end) = if dir < 0 { (j, end) } else { (start, j) };
+        let before: Vec<Block> = self.doc.blocks[win_start..=win_end].to_vec();
+        let caret_before = self.caret;
+        let moved: Vec<Block> = self.doc.blocks[start..=end].to_vec();
+        let between: Vec<Block> = if dir < 0 {
+            self.doc.blocks[j + 1..start].to_vec()
+        } else {
+            self.doc.blocks[end + 1..j].to_vec()
+        };
+        let neighbour = self.doc.blocks[j].clone();
+        let mut rebuilt: Vec<Block> = Vec::with_capacity(moved.len() + between.len() + 1);
+        if dir < 0 {
+            // 上移：本段占掉上一段的位置，上一段落到本段原来的位置
+            rebuilt.extend(moved.iter().cloned());
+            rebuilt.extend(between);
+            rebuilt.push(neighbour);
+        } else {
+            // 下移：反过来
+            rebuilt.push(neighbour);
+            rebuilt.extend(between);
+            rebuilt.extend(moved);
+        }
+        for (k, blk) in rebuilt.into_iter().enumerate() {
+            self.doc.blocks[win_start + k] = blk;
+        }
+        self.layout.sync_len(self.doc.blocks.len());
+        let delta = if dir < 0 {
+            -((start - j) as i32)
+        } else {
+            (j - end) as i32
+        };
+        self.caret.block = (self.caret.block as i32 + delta).max(0) as usize;
+        if let Some(an) = self.anchor.as_mut() {
+            an.block = (an.block as i32 + delta).max(0) as usize;
+        }
+        self.push_undo(Undo::Structure {
+            start: win_start,
+            before,
+            caret: caret_before,
+        });
+        for i in win_start..=win_end {
+            self.touch(i);
+        }
+        self.reveal_caret();
+    }
+
+    /// 当前块能不能当标题/段落改（对象型的块不参与）。
+    fn kind_switchable(blk: &Block) -> bool {
+        !matches!(
+            blk.kind,
+            BlockKind::CodeFence(_)
+                | BlockKind::Math
+                | BlockKind::Table
+                | BlockKind::Image
+                | BlockKind::ThematicBreak
+                | BlockKind::Raw
+                | BlockKind::LinkDef
+                | BlockKind::FootnoteDef
+        )
+    }
+
+    /// `Ctrl+1..6` / `Ctrl+0`：把选中的段改成 N 级标题 / 普通段落。
+    pub fn set_heading(&mut self, level: Option<u8>) {
+        let (a, b) = self.selection_range().unwrap_or((self.caret, self.caret));
+        let (s, e) = (
+            a.block,
+            b.block.min(self.doc.blocks.len().saturating_sub(1)),
+        );
+        let before: Vec<Block> = self.doc.blocks[s..=e].to_vec();
+        let mut changed = false;
+        for blk in &mut self.doc.blocks[s..=e] {
+            if !Editor::kind_switchable(blk) {
+                continue;
+            }
+            let new = match level {
+                Some(n) => BlockKind::Heading(n.clamp(1, 6)),
+                None => {
+                    if matches!(blk.kind, BlockKind::Heading(_)) {
+                        BlockKind::Paragraph
+                    } else {
+                        continue;
+                    }
+                }
+            };
+            if blk.kind != new {
+                blk.kind = new;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        self.push_undo(Undo::Structure {
+            start: s,
+            before,
+            caret: self.caret,
+        });
+        for i in s..=e {
+            self.touch(i);
+        }
+    }
+
+    /// `Ctrl+=` / `Ctrl+-`：标题升降一级（普通段落按 1 级起）。
+    pub fn shift_heading(&mut self, delta: i32) {
+        let level = match self.doc.blocks.get(self.caret.block).map(|b| b.kind) {
+            Some(BlockKind::Heading(n)) => (n as i32 + delta).clamp(1, 6) as u8,
+            Some(_) if delta > 0 => 1,
+            Some(_) => return,
+            None => return,
+        };
+        self.set_heading(Some(level));
+    }
+
+    /// `Ctrl+\`：清掉选区（或当前段）的行内样式与标题级别。
+    pub fn clear_style(&mut self) {
+        let (a, b) = self.selection_range().unwrap_or((self.caret, self.caret));
+        let (s, e) = (
+            a.block,
+            b.block.min(self.doc.blocks.len().saturating_sub(1)),
+        );
+        let before: Vec<Block> = self.doc.blocks[s..=e].to_vec();
+        let mut changed = false;
+        for blk in &mut self.doc.blocks[s..=e] {
+            if matches!(blk.kind, BlockKind::Heading(_)) {
+                blk.kind = BlockKind::Paragraph;
+                changed = true;
+            }
+            if Editor::kind_switchable(blk) && blk.runs.iter().any(|r| r.style != Style::PLAIN) {
+                let len = blk.text.len();
+                blk.runs = if len == 0 {
+                    Vec::new()
+                } else {
+                    vec![crate::model::Run {
+                        len,
+                        style: Style::PLAIN,
+                    }]
+                };
+                changed = true;
+            }
+            if changed {
+                blk.source = None;
+            }
+        }
+        if !changed {
+            return;
+        }
+        self.push_undo(Undo::Structure {
+            start: s,
+            before,
+            caret: self.caret,
+        });
+        for i in s..=e {
+            self.touch(i);
+        }
+    }
+
+    /// 用前后缀包住选区（同块才包；跨块不动，避免造出半个标记）。
+    pub fn wrap_with(&mut self, head: &str, tail: &str) -> bool {
+        let (a, b) = self.selection_range().unwrap_or((self.caret, self.caret));
+        if a.block != b.block {
+            return false;
+        }
+        let idx = a.block;
+        let Some(blk) = self.doc.blocks.get(idx) else {
+            return false;
+        };
+        let inner = blk.text[a.byte.min(blk.text.len())..b.byte.min(blk.text.len())].to_string();
+        let with = format!("{head}{inner}{tail}");
+        if !self.replace_range(idx, a.byte, b.byte, &with) {
+            return false;
+        }
+        let start = a.byte + head.len();
+        self.anchor = Some(Caret {
+            block: idx,
+            byte: start,
+        });
+        self.caret = Caret {
+            block: idx,
+            byte: start + inner.len(),
+        };
+        true
+    }
+
+    /// `Ctrl+K`：把选区包成 `[文字](url)`，并把 `url` 选中，直接打字就替换。
+    pub fn link_selection(&mut self) -> bool {
+        let (a, b) = self.selection_range().unwrap_or((self.caret, self.caret));
+        if a.block != b.block {
+            return false;
+        }
+        let idx = a.block;
+        let Some(blk) = self.doc.blocks.get(idx) else {
+            return false;
+        };
+        let inner = blk.text[a.byte.min(blk.text.len())..b.byte.min(blk.text.len())].to_string();
+        let with = format!("[{inner}](url)");
+        if !self.replace_range(idx, a.byte, b.byte, &with) {
+            return false;
+        }
+        let url = a.byte + 1 + inner.len() + 2;
+        self.anchor = Some(Caret {
+            block: idx,
+            byte: url,
+        });
+        self.caret = Caret {
+            block: idx,
+            byte: url + 3,
+        };
+        true
+    }
+
+    /// 自动配对：括号、引号成对补全。
+    ///
+    /// 只在渲染模式、没在输入法组合态、光标与选区同块时生效——这三条各自都能
+    /// 把中文输入打乱，所以宁可少配也不误配。返回 `true` 表示这次按键已被消化。
+    pub fn typed(&mut self, s: &str) -> bool {
+        if self.source_mode || self.composition.is_some() || s.chars().count() != 1 {
+            return false;
+        }
+        let Some(ch) = s.chars().next() else {
+            return false;
+        };
+        // 左符 → 右符。引号左右同形，靠「下一个字符是不是同一个」判跳过。
+        let pair = match ch {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            '{' => Some('}'),
+            '（' => Some('）'),
+            '「' => Some('」'),
+            '『' => Some('』'),
+            '“' => Some('”'),
+            '‘' => Some('’'),
+            '"' => Some('"'),
+            '\'' => Some('\''),
+            '`' => Some('`'),
+            _ => None,
+        };
+        let idx = self.caret.block;
+        let Some(blk) = self.doc.blocks.get(idx) else {
+            return false;
+        };
+        let text = blk.text.clone();
+        let at = self.caret.byte.min(text.len());
+        // 光标正停在「该配的右符」前面：只把光标挪过去，不再补一个
+        if let Some((_, c)) = text[at..].char_indices().next() {
+            let closes = [')', ']', '}', '）', '」', '』', '”', '’', '"', '\'', '`'];
+            if closes.contains(&c) && (pair == Some(c) || ch == c) {
+                self.caret = Caret {
+                    block: idx,
+                    byte: at + c.len_utf8(),
+                };
+                self.anchor = None;
+                return true;
+            }
+        }
+        let Some(close) = pair else {
+            return false;
+        };
+        // 有选区就包起来，选中的内容留在中间
+        if self.selection_range().is_some() {
+            if self.sliced_sel_same_block() {
+                let head = ch.to_string();
+                let tail = close.to_string();
+                return self.wrap_with(&head, &tail);
+            }
+            return false;
+        }
+        let pair_text = format!("{ch}{close}");
+        self.insert_text(&pair_text);
+        self.caret.byte -= close.len_utf8();
+        self.anchor = None;
+        true
+    }
+
+    fn sliced_sel_same_block(&self) -> bool {
+        matches!(self.selection_range(), Some((a, b)) if a.block == b.block)
+    }
+
+    /// 退格删空的一对括号/引号：`(|)` 一次删掉两个。
+    pub fn pair_backspace(&mut self) -> bool {
+        if self.source_mode || self.selection_range().is_some() {
+            return false;
+        }
+        let idx = self.caret.block;
+        let Some(blk) = self.doc.blocks.get(idx) else {
+            return false;
+        };
+        let text = blk.text.clone();
+        let at = self.caret.byte;
+        if at == 0 || at >= text.len() {
+            return false;
+        }
+        let left = offsets::cluster_step_left(&text, at, 1);
+        let right = offsets::cluster_step_right(&text, at, 1);
+        let l = text[left..at].chars().next();
+        let r = text[at..right].chars().next();
+        let empty_pair = matches!(
+            (l, r),
+            (Some('('), Some(')'))
+                | (Some('['), Some(']'))
+                | (Some('{'), Some('}'))
+                | (Some('（'), Some('）'))
+                | (Some('「'), Some('」'))
+                | (Some('『'), Some('』'))
+                | (Some('“'), Some('”'))
+                | (Some('‘'), Some('’'))
+                | (Some('"'), Some('"'))
+                | (Some('\''), Some('\''))
+                | (Some('`'), Some('`'))
+        );
+        if !empty_pair {
+            return false;
+        }
+        let start = left;
+        let end = right;
+        let before = self.doc.blocks[idx].clone();
+        let block = &mut self.doc.blocks[idx];
+        block.text.replace_range(start..end, "");
+        block.shift_images_after_remove(start, end);
+        block.shift_math_after_remove(start, end);
+        block.shift_links_after_remove(start, end);
+        let mut runs = block.slice_runs(0, start);
+        runs.extend(block.slice_runs(end, before.text.len()));
+        block.runs = runs;
+        block.normalize_runs();
+        self.caret = Caret {
+            block: idx,
+            byte: start,
+        };
+        self.push_undo(Undo::Text {
+            idx,
+            before,
+            caret: Caret {
+                block: idx,
+                byte: end,
+            },
+        });
+        self.touch(idx);
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2509,5 +3132,146 @@ mod tests {
         let last = e.doc.blocks.len() - 1;
         assert_eq!(e.caret.block, last);
         assert_eq!(e.caret.byte, e.doc.blocks[last].text.len());
+    }
+
+    // ---------- 0.3.0：剪贴板语义 / 格式键 / 选区 / 自动配对 ----------
+
+    /// 选区复制：整块原样走 `source`，首尾被切到的那块只出选中的那截；
+    /// 列表块之间用单换行，别的块之间空一行——粘回去才还是同一份结构
+    #[test]
+    fn copy_markdown_slices_selection() {
+        let mut e = Editor::from_markdown("前段\n\n- 甲\n- 乙\n\n尾段\n");
+        // 空行在模型里是空块，真正的文字块下标是 0 / 2 / 3 / 5
+        e.anchor = Some(Caret { block: 2, byte: 0 });
+        e.caret = Caret { block: 3, byte: 3 };
+        assert_eq!(
+            e.copy_markdown(),
+            "- 甲\n- 乙",
+            "列表之间单换行，别多出空行"
+        );
+
+        // 跨两个普通段落（中间夹着空行块）：空行不重复计入
+        e.anchor = Some(Caret { block: 0, byte: 0 });
+        e.caret = Caret { block: 5, byte: 6 };
+        assert_eq!(e.copy_markdown(), "前段\n\n- 甲\n- 乙\n\n尾段");
+    }
+
+    /// 选区复制成 HTML：只包含选中的文字，不把整篇带出去
+    #[test]
+    fn copy_html_only_selected() {
+        let mut e = Editor::from_markdown("甲段\n\n乙段\n");
+        e.anchor = Some(Caret { block: 2, byte: 0 });
+        e.caret = Caret { block: 2, byte: 6 };
+        let html = e.copy_html();
+        assert!(html.contains("乙段"), "选中段要在：{html}");
+        assert!(!html.contains("甲段"), "没选中的段不该出现：{html}");
+        assert!(!html.contains("<p></p>"), "空行块不该变成空段落：{html}");
+    }
+
+    /// Ctrl+D：词边界按字母数字/下划线/连字符算，停在词中间也能整词选中
+    #[test]
+    fn select_word_expands_both_ways() {
+        let mut e = Editor::from_markdown("看 hello-world 这个词\n");
+        e.set_caret(0, 6);
+        e.select_word();
+        let (a, b) = e.selection_range().unwrap();
+        assert_eq!(&e.doc.blocks[0].text[a.byte..b.byte], "hello-world");
+    }
+
+    /// Ctrl+L：整行；Ctrl+E：同一样式那一段
+    #[test]
+    fn select_line_and_style() {
+        let mut e = Editor::from_markdown("前 **粗** 后\n");
+        e.set_caret(0, 7);
+        e.select_style_range();
+        let (a, b) = e.selection_range().unwrap();
+        let picked = &e.doc.blocks[0].text[a.byte..b.byte];
+        assert!(picked.contains("粗"), "样式段应覆盖加粗那几个字：{picked}");
+
+        e.anchor = None;
+        e.set_caret(0, 2);
+        e.select_line();
+        let (a, b) = e.selection_range().unwrap();
+        assert_eq!(a.byte, 0);
+        assert_eq!(b.byte, e.doc.blocks[0].text.len());
+    }
+
+    /// Ctrl+1..6 / Ctrl+Alt+0：标题与正文互转，一步撤销回得去
+    #[test]
+    fn heading_keys_switch_kind() {
+        let mut e = Editor::from_markdown("标题\n");
+        e.set_caret(0, 1);
+        e.set_heading(Some(2));
+        assert!(matches!(e.doc.blocks[0].kind, BlockKind::Heading(2)));
+        assert_eq!(e.markdown(), "## 标题\n");
+
+        e.shift_heading(1);
+        assert!(matches!(e.doc.blocks[0].kind, BlockKind::Heading(3)));
+        e.set_heading(None);
+        assert!(matches!(e.doc.blocks[0].kind, BlockKind::Paragraph));
+        assert_eq!(e.markdown(), "标题\n");
+
+        e.undo();
+        assert!(
+            matches!(e.doc.blocks[0].kind, BlockKind::Heading(3)),
+            "撤销要回到「标题」那一步"
+        );
+    }
+
+    /// 代码块/表格这类块不能改成标题：按了就当没按，绝不能切坏模型
+    #[test]
+    fn heading_keys_skip_unswitchable_blocks() {
+        let mut e = Editor::from_markdown("```\ncode\n```\n");
+        e.set_caret(0, 0);
+        e.set_heading(Some(1));
+        assert!(matches!(e.doc.blocks[0].kind, BlockKind::CodeFence(_)));
+    }
+
+    /// Alt+↑/↓：整段换位置，光标跟着这一段走
+    #[test]
+    fn move_block_swaps_with_neighbour() {
+        let mut e = Editor::from_markdown("甲\n\n乙\n");
+        e.set_caret(0, 0);
+        e.move_block(1);
+        assert_eq!(e.markdown(), "乙\n\n甲\n");
+        assert_eq!(e.caret.block, 2, "光标跟着换到新位置的那一段");
+    }
+
+    /// 自动配对：敲左括号补右括号并把光标夹在中间；停在右括号前只挪光标
+    #[test]
+    fn typed_pairs_and_skips_closer() {
+        let mut e = Editor::from_markdown("x\n");
+        e.set_caret(0, 1);
+        assert!(e.typed("（"));
+        assert_eq!(e.doc.blocks[0].text, "x（）");
+        assert_eq!(e.caret.byte, "x（".len(), "光标夹在中间");
+
+        // 再敲一次「）」：跳过已有右符，不会变成 `（））`
+        assert!(e.typed("）"));
+        assert_eq!(e.doc.blocks[0].text, "x（）");
+        assert_eq!(e.caret.byte, "x（）".len());
+    }
+
+    /// 空的一对括号退格：一次删两个
+    #[test]
+    fn backspace_removes_empty_pair() {
+        let mut e = Editor::from_markdown("x\n");
+        e.set_caret(0, 1);
+        e.typed("(");
+        assert_eq!(e.doc.blocks[0].text, "x()");
+        assert!(e.pair_backspace());
+        assert_eq!(e.doc.blocks[0].text, "x");
+    }
+
+    /// Ctrl+K：把选中的文字变成链接，URL 处选中好直接改
+    #[test]
+    fn link_selection_wraps_text() {
+        let mut e = Editor::from_markdown("点这里\n");
+        e.anchor = Some(Caret { block: 0, byte: 0 });
+        e.caret = Caret { block: 0, byte: 9 };
+        assert!(e.link_selection());
+        assert_eq!(e.doc.blocks[0].text, "[点这里](url)");
+        let (a, b) = e.selection_range().unwrap();
+        assert_eq!(&e.doc.blocks[0].text[a.byte..b.byte], "url");
     }
 }

@@ -37,6 +37,7 @@ use markdocs_core::offsets;
 
 mod assoc;
 mod book_export;
+mod clipboard;
 mod console;
 mod drafts;
 mod draw;
@@ -134,6 +135,39 @@ actions!(
         RenameFile,
         ToggleSource,
         OpenSettings,
+        // 剪贴板（gpui 0.3.0 在 Windows 上不派发这四个键，得我们自己接）
+        Copy,
+        Cut,
+        Paste,
+        PastePlain,
+        CopyMarkdown,
+        CopyHtml,
+        // 格式与选区
+        ToggleItalic,
+        ToggleInlineCode,
+        ToggleStrike,
+        InsertLink,
+        Heading1,
+        Heading2,
+        Heading3,
+        Heading4,
+        Heading5,
+        Heading6,
+        Paragraph,
+        HeadingUp,
+        HeadingDown,
+        ClearFormat,
+        SelectWord,
+        SelectLine,
+        SelectStyle,
+        SelectParagraph,
+        MoveBlockUp,
+        MoveBlockDown,
+        // 写作模式
+        FocusMode,
+        Typewriter,
+        ZenMode,
+        Fullscreen,
     ]
 );
 
@@ -222,6 +256,8 @@ struct MarkDocs {
     focus_handle: FocusHandle,
     last_bounds: Option<Bounds<Pixels>>,
     last_caret: Option<Bounds<Pixels>>,
+    /// 打字机模式记住「上一帧光标在哪一段」：只有真的换段才回中
+    tw_block: Option<usize>,
     selecting: bool,
     path: Option<std::path::PathBuf>,
     status: Option<String>,
@@ -336,6 +372,17 @@ struct MarkDocs {
     project_words_at: Option<std::time::Instant>,
 }
 
+/// 剪贴板里的 HTML 到底有没有结构：只有纯文本包一层 `<html><body>` 的不算，
+/// 那种情况下走 HTML → Markdown 反而会多绕一圈、丢掉原文里的换行。
+fn looks_like_markup(html: &str) -> bool {
+    const TAGS: [&str; 14] = [
+        "<p", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6", "<ul", "<ol", "<li", "<table", "<strong",
+        "<b>", "<a ",
+    ];
+    let lower = html.to_ascii_lowercase();
+    TAGS.iter().any(|t| lower.contains(t))
+}
+
 /// 文件的修改时间（毫秒）。读不到就是 `None`。
 fn mtime_of(path: &std::path::Path) -> Option<u64> {
     std::fs::metadata(path)
@@ -443,6 +490,11 @@ impl MarkDocs {
                 self.search_query.pop();
                 self.refind();
             }
+            cx.notify();
+            return;
+        }
+        // 空的一对括号/引号：一次退格删两个，别留半个
+        if self.editor.pair_backspace() {
             cx.notify();
             return;
         }
@@ -1271,6 +1323,16 @@ impl MarkDocs {
             }
             menu::MenuAction::Undo => self.undo(&Undo, window, cx),
             menu::MenuAction::Redo => self.redo(&Redo, window, cx),
+            menu::MenuAction::Copy => self.copy(&Copy, window, cx),
+            menu::MenuAction::Cut => self.cut(&Cut, window, cx),
+            menu::MenuAction::Paste => self.paste(&Paste, window, cx),
+            menu::MenuAction::PastePlain => self.paste_plain(&PastePlain, window, cx),
+            menu::MenuAction::CopyMarkdown => self.copy_markdown(&CopyMarkdown, window, cx),
+            menu::MenuAction::CopyHtml => self.copy_html(&CopyHtml, window, cx),
+            menu::MenuAction::FocusMode => self.focus_mode(&FocusMode, window, cx),
+            menu::MenuAction::Typewriter => self.typewriter(&Typewriter, window, cx),
+            menu::MenuAction::ZenMode => self.zen_mode(&ZenMode, window, cx),
+            menu::MenuAction::Fullscreen => self.fullscreen(&Fullscreen, window, cx),
             menu::MenuAction::Find => self.find(&Find, window, cx),
             menu::MenuAction::Replace => self.replace(&Replace, window, cx),
             menu::MenuAction::ProjectReplace => self.project_replace(&ProjectReplace, window, cx),
@@ -1642,6 +1704,380 @@ impl MarkDocs {
     fn toggle_bold(&mut self, _: &ToggleBold, _: &mut Window, cx: &mut Context<Self>) {
         self.editor.toggle_style(|s| MdStyle { bold: !s.bold, ..s });
         cx.notify();
+    }
+
+    // ---------- 剪贴板 ----------
+    //
+    // gpui 0.3.0 的 Windows 后端不派发 Ctrl+C/X/V（`EntityInputHandler` 里根本没有
+    // 这条路径），所以复制粘贴得由我们自己绑键、自己读写剪贴板。语义对齐 Typora：
+    // 默认复制出去的是 Markdown 原文 + 一份 HTML 味道（粘进 Word 保留粗体标题），
+    // 默认粘贴优先认 HTML（从网页粘进来能认出标题、列表、链接）。
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        let md = self.editor.copy_markdown();
+        if md.is_empty() {
+            return;
+        }
+        let html = self.editor.copy_html();
+        clipboard::write(
+            cx,
+            &md,
+            if html.is_empty() {
+                None
+            } else {
+                Some(html.as_str())
+            },
+        );
+        self.status = Some(i18n::t("st.copied").to_string());
+        cx.notify();
+    }
+
+    fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.selection_range().is_none() {
+            return;
+        }
+        let md = self.editor.copy_markdown();
+        let html = self.editor.copy_html();
+        clipboard::write(
+            cx,
+            &md,
+            if html.is_empty() {
+                None
+            } else {
+                Some(html.as_str())
+            },
+        );
+        self.editor.insert_text("");
+        self.editor.reveal_caret();
+        self.status = Some(i18n::t("st.cut").to_string());
+        cx.notify();
+    }
+
+    fn copy_markdown(&mut self, _: &CopyMarkdown, _: &mut Window, cx: &mut Context<Self>) {
+        let md = self.editor.copy_markdown();
+        if md.is_empty() {
+            return;
+        }
+        clipboard::write_text(cx, &md);
+        self.status = Some(i18n::t("st.copied_md").to_string());
+        cx.notify();
+    }
+
+    fn copy_html(&mut self, _: &CopyHtml, _: &mut Window, cx: &mut Context<Self>) {
+        let html = self.editor.copy_html();
+        if html.is_empty() {
+            return;
+        }
+        // CF_HTML 要求同时有纯文本兜底：这里拿 Markdown 原文当纯文本味道
+        let md = self.editor.copy_markdown();
+        clipboard::write(cx, &md, Some(html.as_str()));
+        self.status = Some(i18n::t("st.copied_html").to_string());
+        cx.notify();
+    }
+
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        let p = clipboard::read(cx);
+        if p.is_empty() {
+            return;
+        }
+        // 图片优先：截图直接粘进来时只有图，没有文本
+        if p.text.trim().is_empty() {
+            if let Some((ext, bytes)) = p.image {
+                self.paste_image(ext, bytes, cx);
+                return;
+            }
+        }
+        // 富文本味道优先：从网页/Word 粘进来的 HTML 转成 Markdown，结构才留得住
+        if let Some(html) = p.html {
+            if !html.trim().is_empty() && looks_like_markup(&html) {
+                let stem = self
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let md = markdocs_core::import::html_to_md(&html, &stem);
+                if !md.trim().is_empty() {
+                    self.insert_plain(&md, cx);
+                    return;
+                }
+            }
+        }
+        if !p.text.is_empty() {
+            self.insert_plain(&p.text, cx);
+        }
+    }
+
+    fn paste_plain(&mut self, _: &PastePlain, _: &mut Window, cx: &mut Context<Self>) {
+        let p = clipboard::read(cx);
+        if p.text.is_empty() {
+            if let Some((ext, bytes)) = p.image {
+                self.paste_image(ext, bytes, cx);
+            }
+            return;
+        }
+        self.insert_plain(&p.text, cx);
+    }
+
+    /// 把一段文本按「换行分段」插进文档（和输入法上屏走同一条路）。
+    fn insert_plain(&mut self, text: &str, cx: &mut Context<Self>) {
+        // 面板开着时，粘进来的内容进面板的输入串，不碰文档
+        if self.rename_open {
+            let t: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            self.rename_buf.push_str(&t);
+            cx.notify();
+            return;
+        }
+        if self.outline_filter_on {
+            let t: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            self.outline_filter.push_str(&t);
+            self.outline_scroll_rows = 0.0;
+            cx.notify();
+            return;
+        }
+        if self.palette.open {
+            let t: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            if !t.is_empty() {
+                self.palette.push(&t);
+            }
+            cx.notify();
+            return;
+        }
+        if self.search_open {
+            let t: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            if self.replace_open && self.replace_focus == 1 {
+                self.replace_with.push_str(&t);
+            } else {
+                self.search_query.push_str(&t);
+                self.refind();
+            }
+            cx.notify();
+            return;
+        }
+        self.editor.composition = None;
+        for (i, part) in text.split('\n').enumerate() {
+            if i > 0 {
+                self.editor.enter();
+            }
+            let part = part.trim_end_matches('\r');
+            if !part.is_empty() {
+                self.editor.insert_text(part);
+            }
+        }
+        self.editor.reveal_caret();
+        cx.notify();
+    }
+
+    /// 粘贴图片：落到 `<文档名>.assets/`，正文里插相对路径。
+    fn paste_image(&mut self, ext: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let Some(doc) = self.path.clone() else {
+            self.status = Some(i18n::t("st.paste_img_unsaved").to_string());
+            cx.notify();
+            return;
+        };
+        let stem = doc
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "doc".to_string());
+        let dir_name = format!("{stem}.assets");
+        let dir = doc.parent().map(|d| d.join(&dir_name)).unwrap_or_default();
+        if std::fs::create_dir_all(&dir).is_err() {
+            self.status = Some(i18n::t("st.paste_img_failed").to_string());
+            cx.notify();
+            return;
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let name = format!("pasted-{stamp}.{ext}");
+        // BMP（截图走 DIB 转过来的）统一转成 PNG 再存：资源目录里别留 BMP
+        let data = if ext == "bmp" {
+            ::image::load_from_memory_with_format(&bytes, ::image::ImageFormat::Bmp)
+                .ok()
+                .and_then(|img| {
+                    let mut buf = Vec::new();
+                    img.write_to(
+                        &mut std::io::Cursor::new(&mut buf),
+                        ::image::ImageFormat::Png,
+                    )
+                    .ok()
+                    .map(|_| buf)
+                })
+                .unwrap_or(bytes)
+        } else {
+            bytes
+        };
+        let final_ext = if data.first() == Some(&0x89) {
+            "png"
+        } else {
+            &ext
+        };
+        let name = if final_ext == ext {
+            name
+        } else {
+            format!("pasted-{stamp}.{final_ext}")
+        };
+        if std::fs::write(dir.join(&name), &data).is_err() {
+            self.status = Some(i18n::t("st.paste_img_failed").to_string());
+            cx.notify();
+            return;
+        }
+        self.editor.insert_text(&format!("![]({dir_name}/{name})"));
+        self.editor.reveal_caret();
+        self.status = Some(i18n::t("st.paste_img_ok").to_string());
+        cx.notify();
+    }
+
+    // ---------- 格式与选区 ----------
+
+    fn toggle_italic(&mut self, _: &ToggleItalic, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.toggle_style(|s| MdStyle {
+            italic: !s.italic,
+            ..s
+        });
+        cx.notify();
+    }
+
+    fn toggle_inline_code(&mut self, _: &ToggleInlineCode, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.toggle_style(|s| MdStyle { code: !s.code, ..s });
+        cx.notify();
+    }
+
+    fn toggle_strike(&mut self, _: &ToggleStrike, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.toggle_style(|s| MdStyle {
+            strike: !s.strike,
+            ..s
+        });
+        cx.notify();
+    }
+
+    fn insert_link(&mut self, _: &InsertLink, _: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.link_selection() {
+            cx.notify();
+        }
+    }
+
+    fn heading_level(&mut self, level: Option<u8>, cx: &mut Context<Self>) {
+        self.editor.set_heading(level);
+        cx.notify();
+    }
+
+    fn heading_up(&mut self, _: &HeadingUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.shift_heading(1);
+        cx.notify();
+    }
+
+    fn h1(&mut self, _: &Heading1, _: &mut Window, cx: &mut Context<Self>) {
+        self.heading_level(Some(1), cx);
+    }
+
+    fn h2(&mut self, _: &Heading2, _: &mut Window, cx: &mut Context<Self>) {
+        self.heading_level(Some(2), cx);
+    }
+
+    fn h3(&mut self, _: &Heading3, _: &mut Window, cx: &mut Context<Self>) {
+        self.heading_level(Some(3), cx);
+    }
+
+    fn h4(&mut self, _: &Heading4, _: &mut Window, cx: &mut Context<Self>) {
+        self.heading_level(Some(4), cx);
+    }
+
+    fn h5(&mut self, _: &Heading5, _: &mut Window, cx: &mut Context<Self>) {
+        self.heading_level(Some(5), cx);
+    }
+
+    fn h6(&mut self, _: &Heading6, _: &mut Window, cx: &mut Context<Self>) {
+        self.heading_level(Some(6), cx);
+    }
+
+    fn paragraph(&mut self, _: &Paragraph, _: &mut Window, cx: &mut Context<Self>) {
+        self.heading_level(None, cx);
+    }
+
+    fn heading_down(&mut self, _: &HeadingDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.shift_heading(-1);
+        cx.notify();
+    }
+
+    fn clear_format(&mut self, _: &ClearFormat, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.clear_style();
+        cx.notify();
+    }
+
+    fn select_word(&mut self, _: &SelectWord, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.select_word();
+        cx.notify();
+    }
+
+    fn select_line(&mut self, _: &SelectLine, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.select_line();
+        cx.notify();
+    }
+
+    fn select_style(&mut self, _: &SelectStyle, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.select_style_range();
+        cx.notify();
+    }
+
+    fn select_paragraph(&mut self, _: &SelectParagraph, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.select_paragraph();
+        cx.notify();
+    }
+
+    fn move_block_up(&mut self, _: &MoveBlockUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.move_block(-1);
+        cx.notify();
+    }
+
+    fn move_block_down(&mut self, _: &MoveBlockDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.move_block(1);
+        cx.notify();
+    }
+
+    // ---------- 写作模式 ----------
+
+    fn focus_mode(&mut self, _: &FocusMode, _: &mut Window, cx: &mut Context<Self>) {
+        let on = !persist::focus_mode();
+        persist::set_focus_mode(on);
+        persist::ui_save();
+        self.status = Some(i18n::t(if on { "st.focus_on" } else { "st.focus_off" }).to_string());
+        cx.notify();
+    }
+
+    fn typewriter(&mut self, _: &Typewriter, _: &mut Window, cx: &mut Context<Self>) {
+        let on = !persist::typewriter();
+        persist::set_typewriter(on);
+        persist::ui_save();
+        if on {
+            self.center_caret();
+        }
+        cx.notify();
+    }
+
+    fn zen_mode(&mut self, _: &ZenMode, _: &mut Window, cx: &mut Context<Self>) {
+        let on = !persist::zen();
+        persist::set_zen(on);
+        persist::ui_save();
+        self.status = Some(i18n::t(if on { "st.zen_on" } else { "st.zen_off" }).to_string());
+        cx.notify();
+    }
+
+    fn fullscreen(&mut self, _: &Fullscreen, window: &mut Window, cx: &mut Context<Self>) {
+        window.toggle_fullscreen();
+        cx.notify();
+    }
+
+    /// 打字机模式：把光标所在行滚到视口正中。
+    fn center_caret(&mut self) {
+        let idx = self.editor.caret.block;
+        self.editor.ensure_laid_out(idx);
+        let y = self.editor.layout.y_of(idx) as f32;
+        let h = self.editor.layout.height_of(idx) as f32;
+        let target = (y + h / 2.0) as f64 - self.editor.viewport_height / 2.0;
+        let max = (self.editor.layout.total_height() - self.editor.viewport_height).max(0.0);
+        self.editor.scroll = target.clamp(0.0, max);
     }
 
     /// Ctrl+S：按 MarkDocs 的文档模型重新序列化回 .md。
@@ -2983,7 +3419,7 @@ impl EntityInputHandler for MarkDocs {
             cx.notify();
             return;
         }
-        if let Some(range) = range_utf16 {
+        if let Some(range) = range_utf16.clone() {
             let idx = self.editor.caret.block;
             let text = self.editor.doc.blocks[idx].text.clone();
             self.editor.anchor = Some(markdocs_core::Caret {
@@ -3003,6 +3439,11 @@ impl EntityInputHandler for MarkDocs {
                 if !part.is_empty() {
                     self.editor.insert_text(part);
                 }
+            }
+        } else if range_utf16.is_none() {
+            // 单个字直接敲进来时先过一遍自动配对（括号/引号补右符、跳过闭合）
+            if !self.editor.typed(new_text) {
+                self.editor.insert_text(new_text);
             }
         } else {
             self.editor.insert_text(new_text);
@@ -3432,6 +3873,7 @@ fn main() {
                     focus_handle: cx.focus_handle(),
                     last_bounds: None,
                     last_caret: None,
+                    tw_block: None,
                     selecting: false,
                     path: path.clone(),
                     status: start_note.clone(),

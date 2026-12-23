@@ -33,6 +33,12 @@
 | 整篇源码模式（`Ctrl+/`，回车续列表/引用前缀） | 已有 | `Editor::from_source` + `source_continue_prefix` |
 | 编辑即渲染：停手 400ms 或换块时重解析光标块（`**粗体**`、段首 `# ` 当场生效） | 已有 | `editor.rs::settle_idle` / `settle_block` |
 | 项目级查找替换（`Ctrl+Shift+H`，跨文件分组预览、逐文件/逐处勾选、先备份再写） | 已有 | `project_replace.rs`（扫描/计划/备份写盘 + 哈希校验）、`projfind.rs`（勾选与视口）、面板在 `render.rs` |
+| 剪贴板语义（复制同时写 Markdown 与 `CF_HTML`、智能粘贴 HTML→Markdown、粘贴为纯文本、复制为 Markdown/HTML） | 已有 | `app/src/clipboard.rs`（Win32 一次开剪贴板写两种格式）+ `editor.rs::copy_markdown/copy_html`（选区切片） |
+| 图片粘贴（截图直接粘，落 `<文档名>.assets/`，BMP 转 PNG） | 已有 | `main.rs::paste_image` |
+| 格式快捷键（斜体 / 行内代码 / 删除线 / 链接 / 一至六级标题 / 正文 / 标题升降级 / 清除格式） | 已有 | `editor.rs::set_heading`、`shift_heading`、`clear_style`、`wrap_with`、`link_selection` |
+| 选区语义（选词 / 选行 / 选同样式段 / 选整段 / 整段上下移动） | 已有 | `editor.rs::select_word`、`select_line`、`select_style_range`、`select_paragraph`、`move_block` |
+| 自动配对（括号与引号补右符、跳过闭合、包裹选区、退格删空对；IME 组合中不触发） | 已有 | `editor.rs::typed`、`pair_backspace` |
+| 专注 / 打字机 / 禅模式 + 全屏（状态写 `ui.txt`） | 已有 | `draw.rs` 淡化层、`main.rs::center_caret`、`render.rs` 收 chrome |
 
 ### B. 项目组织与关联
 
@@ -90,7 +96,7 @@
 
 ---
 
-## 四、完成度结论（2026-12-23，0.2.23）
+## 四、完成度结论（2026-12-24，0.3.0）
 
 原计划六个批次（数据安全 → 视图拆分 → 项目与编辑 → 索引 → 导出 → 分发）全部落地：
 
@@ -101,7 +107,7 @@
 5. EPUB、导出前检查、Word `.docx`、PDF、静态网站。
 6. 绿色版六平台包、版本/关于、检查更新与安装更新、中英双语。
 
-**仍未做**：无（六批全部完成）。
+**0.3.0 又补了一批「对齐 Typora 手感」**：剪贴板语义与图片粘贴、格式快捷键与选区语义、自动配对、专注/打字机/禅三种写作模式（见 `docs/PLAN-0.3-TYPORA-PARITY.md` 第一档）。
 
 「导出到哪」的首次引导、账号体系、云同步仍在待评估。
 
@@ -114,5 +120,5 @@
 1. 是否改写用户未编辑的 `.md` 字节？—— 否：未编辑块带 `source`，序列化原样写回。
 2. 笔记目录是否出现缓存、配置或私有文件？—— 否：草稿、索引、`ui.txt`、`session.txt` 全在 `%APPDATA%\MarkDocs`。
 3. 关键路径是否等待后台索引？—— 否。
-4. 索引是否可删可重建？—— 是（不落盘，开项目重建）。
+4. 索引是否可删可重建？—— 是（`%APPDATA%\MarkDocs\index\` 整目录删掉即重建）。
 5. 导出与发布物是否可重复生成且不改源？—— 是。
