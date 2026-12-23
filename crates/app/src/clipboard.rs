@@ -133,11 +133,18 @@ pub(crate) fn fragment_of(payload: &str) -> Option<String> {
         let rest = &payload[at + field.len()..];
         let rest = rest.strip_prefix(':')?;
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-        digits.parse().ok()
+        // 畸形的头部能写出几百位数字：解析失败或超出正文长度一律不信
+        let n: usize = digits.parse().ok()?;
+        (n <= payload.len()).then_some(n)
     };
     let start = num("StartFragment")?;
     let end = num("EndFragment")?;
     if start >= end || end > payload.len() {
+        return None;
+    }
+    // 偏移是别人写进来的，不保证落在 UTF-8 字符边界上（按 UTF-16 计数、
+    // 或读回时走过 `from_utf8_lossy` 都可能偏）：切在汉字中间会直接 panic
+    if !payload.is_char_boundary(start) || !payload.is_char_boundary(end) {
         return None;
     }
     Some(payload[start..end].to_string())
@@ -164,23 +171,25 @@ mod win {
     }
 
     /// 把一段字节按 `format` 交给系统。成功后内存归系统所有，不能再 free。
-    unsafe fn put(bytes: &[u8], format: u32) {
+    /// 返回 `false` 表示这一步没成，调用方要能察觉（别静默留下空剪贴板）。
+    unsafe fn put(bytes: &[u8], format: u32) -> bool {
         let alloc = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)) };
         let Ok(global) = alloc else {
-            return;
+            return false;
         };
         let ptr = unsafe { GlobalLock(global) };
         if ptr.is_null() {
-            return;
+            return false;
         }
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as _, bytes.len());
             let _ = GlobalUnlock(global);
-            let _ = SetClipboardData(format, Some(HANDLE(global.0)));
+            SetClipboardData(format, Some(HANDLE(global.0))).is_ok()
         }
     }
 
-    /// 写：纯文本（Markdown）+ HTML 味道。返回 false 表示没写成功，调用方退 gpui。
+    /// 写：纯文本（Markdown）+ HTML 味道。返回 false 表示纯文本都没写进去，
+    /// 调用方退 gpui（此时剪贴板已被 `EmptyClipboard` 清空，不补就粘不出东西）。
     pub(super) fn write(md: &str, html: Option<&str>) -> bool {
         unsafe {
             if OpenClipboard(None).is_err() {
@@ -197,12 +206,15 @@ mod win {
                     wide.as_ptr() as *const u8,
                     wide.len() * std::mem::size_of::<u16>(),
                 );
-                put(bytes, CF_UNICODETEXT.0 as u32);
-                if let Some(frag) = html {
-                    let payload = super::html_payload(frag);
-                    put(payload.as_bytes(), html_format());
+                ok = put(bytes, CF_UNICODETEXT.0 as u32);
+                // 纯文本成了再补 HTML 味道：这条失败只是「粘进 Word 没样式」，
+                // 不该把已经放好的纯文本一起作废
+                if ok {
+                    if let Some(frag) = html {
+                        let payload = super::html_payload(frag);
+                        put(payload.as_bytes(), html_format());
+                    }
                 }
-                ok = true;
             }
             let _ = CloseClipboard();
             ok
@@ -278,6 +290,26 @@ mod tests {
         assert!(fragment_of("没有头").is_none());
         assert!(fragment_of("StartFragment:10\r\nEndFragment:5\r\n").is_none());
         assert!(fragment_of("StartFragment:10\r\nEndFragment:9999\r\n").is_none());
+    }
+
+    /// 偏移是外部程序写进来的：落在汉字中间必须认栽返回 None，不能 panic
+    #[test]
+    fn fragment_of_rejects_offsets_inside_a_char() {
+        let p = html_payload("<p>中文</p>");
+        let start: usize = p[p.find("StartFragment:").unwrap() + 14..][..10]
+            .parse()
+            .unwrap();
+        // `>` 后面紧跟 `中`（3 字节），偏移 +1 就切在它中间
+        let broken = format!(
+            "StartFragment:{:010}\r\nEndFragment:{:010}\r\n{}",
+            start + 1,
+            start + 4,
+            &p[start..]
+        );
+        assert!(fragment_of(&broken).is_none(), "切在字符中间应当放弃");
+        // 几十位数字的畸形头也只是 None，不炸
+        let huge = format!("StartFragment:{}\r\nEndFragment:20\r\n", "9".repeat(40));
+        assert!(fragment_of(&huge).is_none());
     }
 
     #[test]

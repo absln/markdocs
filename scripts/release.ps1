@@ -265,6 +265,17 @@ if ($LASTEXITCODE -ne 0) { throw "git push 分支失败（$LASTEXITCODE）" }
 git push origin $tag
 if ($LASTEXITCODE -ne 0) { throw "git push tag 失败（$LASTEXITCODE）" }
 
+# VERSION.txt 里的提交号是「打包那一刻的 HEAD」。本地先打包、再提交、最后才打 tag 时，
+# 那个哈希立刻过期（0.3.0 就是 rebase 前的旧哈希）。tag 落定后按 tag 指向的提交重写这一行，
+# 说明文件与发布标签才对得上。
+$tagCommit = (git rev-parse --short "$tag^{commit}").Trim()
+if ($LASTEXITCODE -eq 0 -and $tagCommit) {
+    $v = Get-Content 'dist/VERSION.txt' -Raw -Encoding utf8
+    $v = [regex]::Replace($v, '(?m)^构建：.*$', "构建：$(Get-Date -Format 'yyyy-MM-dd') · 提交 $tagCommit（tag $tag）")
+    Set-Content 'dist/VERSION.txt' -Value $v -Encoding utf8 -NoNewline
+    Write-Step "dist/VERSION.txt 的提交号已对齐 tag：$tagCommit"
+}
+
 Write-Host ''
 Write-Host "已推送。CI 会出 $name.zip 与 latest.json：" -ForegroundColor Green
 Write-Host "  https://github.com/$($cfg.Slug)/releases"

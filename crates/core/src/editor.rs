@@ -34,6 +34,9 @@ pub enum Undo {
     Structure {
         start: usize,
         before: Vec<Block>,
+        /// 这一步在 `start` 处「留下了几个块」。撤销时用它把整段换回 `before`，
+        /// 块数变化（回车多出一个、退格少掉一个、粘贴多出好几个）才不会残留。
+        count: usize,
         caret: Caret,
     },
 }
@@ -702,6 +705,7 @@ impl Editor {
         self.push_undo(Undo::Structure {
             start,
             before,
+            count: 1,
             caret: caret_before,
         });
         self.touch(start);
@@ -724,8 +728,61 @@ impl Editor {
         self.insert_text(&format!("\n{prefix}"));
     }
 
+    /// 粘贴多行纯文本：第一行接在当前段，其余每行各起一个**普通段落**，
+    /// 不续 `- ` / `1. ` / `> ` 前缀（粘进来的文本应当和原文逐行一致）。
+    /// 表格、代码块和整篇源码模式里「换行」就是文本里的 `\n`，不拆块。
+    pub fn paste_lines(&mut self, text: &str) {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let kind = self.doc.blocks.get(self.caret.block).map(|b| b.kind);
+        if self.source_mode
+            || matches!(kind, Some(BlockKind::Table) | Some(BlockKind::CodeFence(_)))
+        {
+            self.insert_text(&text);
+            return;
+        }
+        let mut lines = text.split('\n');
+        // 整次粘贴压一条撤销：中途每行都会压 Text / Structure，收尾时并成一条
+        let start = self.caret.block;
+        let caret_before = self.caret;
+        let undo_len = self.undo_stack.len();
+        let before: Vec<Block> = self.doc.blocks[start..].to_vec();
+        if let Some(first) = lines.next() {
+            if !first.is_empty() {
+                self.insert_text(first);
+            }
+        }
+        for line in lines {
+            self.enter_plain();
+            if !line.is_empty() {
+                self.insert_text(line);
+            }
+        }
+        if self.undo_stack.len() > undo_len {
+            self.undo_stack.truncate(undo_len);
+            let count = self.doc.blocks.len() - start;
+            if count != before.len() {
+                self.push_undo(Undo::Structure {
+                    start,
+                    count,
+                    before,
+                    caret: caret_before,
+                });
+            }
+        }
+    }
+
     /// 回车：按光标切分块，新块继承类型（列表/引用会续上）。
     pub fn enter(&mut self) {
+        self.enter_inner(false);
+    }
+
+    /// 只切块、不续任何前缀：粘多行纯文本时用（源文本里的每一行就是一个新段落，
+    /// 不该被续成 `- ` / `1. ` / `> `）。
+    pub fn enter_plain(&mut self) {
+        self.enter_inner(true);
+    }
+
+    fn enter_inner(&mut self, force_paragraph: bool) {
         // 整篇源码模式：这里是原文，不是块。回车先看当前这一行是什么，
         // 该续列表就续 `- `、该续引用就续 `> `，别让人每次手动敲前缀。
         if self.source_mode {
@@ -756,13 +813,16 @@ impl Editor {
         let tail_runs = self.doc.blocks[idx].slice_runs(at, self.doc.blocks[idx].text.len());
         let kind = self.doc.blocks[idx].kind;
         // 列表 / 引用的空条目上回车 = 退出这一层，和 Typora 一致
-        let escaped = matches!(
-            kind,
-            BlockKind::Bullet | BlockKind::Task(_) | BlockKind::Ordered(_) | BlockKind::Quote
-        ) && at == 0
+        // （粘贴多行时只负责切块，不做「退出列表」这套判断）
+        let escaped = !force_paragraph
+            && matches!(
+                kind,
+                BlockKind::Bullet | BlockKind::Task(_) | BlockKind::Ordered(_) | BlockKind::Quote
+            )
+            && at == 0
             && head.trim().is_empty();
         // 标题后面回车应该接着写正文，不是又开一个标题
-        let next_kind = if escaped {
+        let next_kind = if force_paragraph || escaped {
             BlockKind::Paragraph
         } else {
             match kind {
@@ -856,9 +916,9 @@ impl Editor {
             moved
         };
         let mut new_block = Block::new(new_id, next_kind, tail);
-        // 新条目继承父项的层级；空条目退出列表时层级归零（否则退出来一个
-        // 缩进的普通段落，看着像没退）
-        new_block.indent = if escaped {
+        // 新条目继承父项的层级；空条目退出列表、以及粘贴切出来的段落，
+        // 层级都归零（粘贴不该把内容塞进列表缩进里）
+        new_block.indent = if escaped || force_paragraph {
             0
         } else {
             self.doc.blocks[idx].indent
@@ -879,6 +939,7 @@ impl Editor {
         self.push_undo(Undo::Structure {
             start: idx,
             before,
+            count: 2,
             caret: caret_before,
         });
         self.touch(idx);
@@ -1105,6 +1166,7 @@ impl Editor {
         self.undo_stack.push(Undo::Structure {
             start: 0,
             before,
+            count: self.doc.blocks.len(),
             caret: caret_before,
         });
         self.redo_stack.clear();
@@ -1165,6 +1227,7 @@ impl Editor {
             self.undo_stack.push(Undo::Structure {
                 start: 0,
                 before,
+                count: self.doc.blocks.len(),
                 caret: caret_before,
             });
             self.redo_stack.clear();
@@ -1219,6 +1282,7 @@ impl Editor {
         self.push_undo(Undo::Structure {
             start: idx,
             before: vec![before],
+            count: 1,
             caret: caret_before,
         });
         self.touch(idx);
@@ -1246,6 +1310,7 @@ impl Editor {
         self.push_undo(Undo::Structure {
             start: idx,
             before,
+            count: 1,
             caret: caret_before,
         });
         self.touch(idx);
@@ -1386,23 +1451,21 @@ impl Editor {
             Undo::Structure {
                 start,
                 before,
+                count,
                 caret,
             } => {
-                let n = before.len();
-                let after: Vec<Block> =
-                    self.doc.blocks[*start..(*start + n).min(self.doc.blocks.len())].to_vec();
-                self.doc.blocks.splice(
-                    *start..(*start + n).min(self.doc.blocks.len()),
-                    before.clone(),
-                );
+                let e = (*start + *count).min(self.doc.blocks.len());
+                let after: Vec<Block> = self.doc.blocks[*start..e].to_vec();
+                self.doc.blocks.splice(*start..e, before.clone());
                 self.caret = *caret;
                 self.layout.sync_len(self.doc.blocks.len());
                 self.redo_stack.push(Undo::Structure {
                     start: *start,
                     before: after,
+                    count: before.len(),
                     caret: *caret,
                 });
-                for i in *start..(*start + n).min(self.doc.blocks.len()) {
+                for i in *start..(*start + before.len()).min(self.doc.blocks.len()) {
                     self.touch(i);
                 }
             }
@@ -1429,23 +1492,21 @@ impl Editor {
             Undo::Structure {
                 start,
                 before,
+                count,
                 caret,
             } => {
-                let n = before.len();
-                let after: Vec<Block> =
-                    self.doc.blocks[*start..(*start + n).min(self.doc.blocks.len())].to_vec();
-                self.doc.blocks.splice(
-                    *start..(*start + n).min(self.doc.blocks.len()),
-                    before.clone(),
-                );
+                let e = (*start + *count).min(self.doc.blocks.len());
+                let after: Vec<Block> = self.doc.blocks[*start..e].to_vec();
+                self.doc.blocks.splice(*start..e, before.clone());
                 self.caret = *caret;
                 self.layout.sync_len(self.doc.blocks.len());
                 self.undo_stack.push(Undo::Structure {
                     start: *start,
                     before: after,
+                    count: before.len(),
                     caret: *caret,
                 });
-                for i in *start..(*start + n).min(self.doc.blocks.len()) {
+                for i in *start..(*start + before.len()).min(self.doc.blocks.len()) {
                     self.touch(i);
                 }
             }
@@ -1958,9 +2019,11 @@ impl Editor {
         if let Some(an) = self.anchor.as_mut() {
             an.block = (an.block as i32 + delta).max(0) as usize;
         }
+        let before_len = before.len();
         self.push_undo(Undo::Structure {
             start: win_start,
             before,
+            count: before_len,
             caret: caret_before,
         });
         for i in win_start..=win_end {
@@ -2015,9 +2078,11 @@ impl Editor {
         if !changed {
             return;
         }
+        let before_len = before.len();
         self.push_undo(Undo::Structure {
             start: s,
             before,
+            count: before_len,
             caret: self.caret,
         });
         for i in s..=e {
@@ -2069,9 +2134,11 @@ impl Editor {
         if !changed {
             return;
         }
+        let before_len = before.len();
         self.push_undo(Undo::Structure {
             start: s,
             before,
+            count: before_len,
             caret: self.caret,
         });
         for i in s..=e {
@@ -2180,6 +2247,15 @@ impl Editor {
         let Some(close) = pair else {
             return false;
         };
+        // ASCII 引号贴着字母/数字时不成对：不然 `don't` 会写成 `don''t`、
+        // 光标还卡在中间。中文全角引号（“”‘’「」）任何时候都成对。
+        if (ch == '\'' || ch == '"') && at > 0 {
+            if let Some((_, prev)) = text[..at].char_indices().next_back() {
+                if prev.is_alphanumeric() {
+                    return false;
+                }
+            }
+        }
         // 有选区就包起来，选中的内容留在中间
         if self.selection_range().is_some() {
             if self.sliced_sel_same_block() {
@@ -3252,6 +3328,50 @@ mod tests {
         assert_eq!(e.caret.byte, "x（）".len());
     }
 
+    /// 回车把一段切成两段，撤销必须把两段合回一段（以前会残留后半段）
+    #[test]
+    fn tmp_enter_undo() {
+        let mut e = Editor::from_markdown("abcdef\n");
+        e.set_caret(0, 3);
+        e.enter();
+        let after: Vec<String> = e.doc.blocks.iter().map(|b| b.text.clone()).collect();
+        assert_eq!(after, vec!["abc", "def"]);
+        e.undo();
+        let undone: Vec<String> = e.doc.blocks.iter().map(|b| b.text.clone()).collect();
+        assert_eq!(undone, vec!["abcdef"]);
+        assert_eq!(e.caret, Caret { block: 0, byte: 3 });
+        e.redo();
+        let redone: Vec<String> = e.doc.blocks.iter().map(|b| b.text.clone()).collect();
+        assert_eq!(redone, vec!["abc", "def"]);
+    }
+
+    /// 退格合并两块，撤销要把被吃掉的那块还回来
+    #[test]
+    fn backspace_merge_undo_restores_both_blocks() {
+        let mut e = Editor::from_markdown("abc\ndef\n");
+        e.set_caret(1, 0);
+        e.backspace();
+        let merged: Vec<String> = e.doc.blocks.iter().map(|b| b.text.clone()).collect();
+        assert_eq!(merged[0], "abcdef");
+        e.undo();
+        let undone: Vec<String> = e.doc.blocks.iter().map(|b| b.text.clone()).collect();
+        assert_eq!(undone, vec!["abc", "def"]);
+    }
+
+    /// 粘一次三行，Ctrl+Z 一次就该全退回去
+    #[test]
+    fn paste_lines_is_one_undo_step() {
+        let mut e = Editor::from_markdown("头\n");
+        e.set_caret(0, 3);
+        e.paste_lines("a\nb\nc");
+        let pasted: Vec<String> = e.doc.blocks.iter().map(|b| b.text.clone()).collect();
+        assert_eq!(pasted, vec!["头a", "b", "c"]);
+        e.undo();
+        let undone: Vec<String> = e.doc.blocks.iter().map(|b| b.text.clone()).collect();
+        assert_eq!(undone, vec!["头"], "整次粘贴应当一条撤销就退回");
+        assert_eq!(e.caret, Caret { block: 0, byte: 3 });
+    }
+
     /// 空的一对括号退格：一次删两个
     #[test]
     fn backspace_removes_empty_pair() {
@@ -3273,5 +3393,53 @@ mod tests {
         assert_eq!(e.doc.blocks[0].text, "[点这里](url)");
         let (a, b) = e.selection_range().unwrap();
         assert_eq!(&e.doc.blocks[0].text[a.byte..b.byte], "url");
+    }
+
+    /// 撇号后面紧跟字母（don't / it's）不该被配成一对引号
+    #[test]
+    fn typed_quote_does_not_pair_after_letter() {
+        let mut e = Editor::from_markdown("don\n");
+        e.set_caret(0, 3);
+        // 返回 false = 不接管，调用方按普通输入插一个字
+        assert!(!e.typed("'"));
+        e.insert_text("'");
+        assert_eq!(e.doc.blocks[0].text, "don'");
+        assert!(!e.typed("t"));
+        e.insert_text("t");
+        assert_eq!(e.doc.blocks[0].text, "don't");
+        // 空白后面仍然照常配一对
+        let mut e = Editor::from_markdown("a \n");
+        e.set_caret(0, 2);
+        assert!(e.typed("'"));
+        assert_eq!(e.doc.blocks[0].text, "a ''");
+    }
+
+    /// 粘多行纯文本：逐行成段，不续列表 / 引用前缀，层级不继承
+    #[test]
+    fn paste_lines_does_not_continue_list_prefix() {
+        let mut e = Editor::from_markdown("- 第一项\n");
+        let n = e.doc.blocks[0].text.len();
+        e.set_caret(0, n);
+        e.paste_lines("续写\n第二行\r\n第三行");
+        let texts: Vec<String> = e.doc.blocks.iter().map(|b| b.text.clone()).collect();
+        assert_eq!(texts[0], "第一项续写");
+        assert_eq!(texts[1], "第二行");
+        assert_eq!(texts[2], "第三行");
+        assert!(
+            e.doc.blocks[1..]
+                .iter()
+                .all(|b| b.kind == BlockKind::Paragraph && b.indent == 0),
+            "粘贴出来的段落不该变成列表项"
+        );
+    }
+
+    /// 空行照样留段（粘一份带空行的清单进来，空行不能被吃掉）
+    #[test]
+    fn paste_lines_keeps_blank_lines() {
+        let mut e = Editor::from_markdown("头\n");
+        e.set_caret(0, 3);
+        e.paste_lines("a\n\nb");
+        let texts: Vec<String> = e.doc.blocks.iter().map(|b| b.text.clone()).collect();
+        assert_eq!(texts, vec!["头a", "", "b"]);
     }
 }

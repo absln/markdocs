@@ -1855,15 +1855,9 @@ impl MarkDocs {
             return;
         }
         self.editor.composition = None;
-        for (i, part) in text.split('\n').enumerate() {
-            if i > 0 {
-                self.editor.enter();
-            }
-            let part = part.trim_end_matches('\r');
-            if !part.is_empty() {
-                self.editor.insert_text(part);
-            }
-        }
+        // 多行粘贴走 `paste_lines`：粘进来的每一行就是一个新段落，
+        // 不会被续成 `- ` / `1. ` / `> `（粘一份清单进来还是原样清单）
+        self.editor.paste_lines(text);
         self.editor.reveal_caret();
         cx.notify();
     }
