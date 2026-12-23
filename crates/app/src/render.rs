@@ -602,8 +602,9 @@ impl Render for MarkDocs {
                     .w_full()
                     .child(if self.nav_visible() {
                         let cur = self.path.clone();
+                        // 宽度可拖（见下面的分隔条）：用持久化里的值，不再写死
                         let mut col = div()
-                            .w(px(nav::NAV_W))
+                            .w(px(crate::persist::nav_w()))
                             .h_full()
                             .flex()
                             .flex_col()
@@ -676,11 +677,21 @@ impl Render for MarkDocs {
                                 } else {
                                     th().outline_bg
                                 }))
-                                .child(if e.is_dir {
-                                    format!("▸ {}", e.name)
-                                } else {
-                                    e.name.clone()
-                                });
+                                // 单行 + 省略号：名字再长也只在自己的栏里截断，
+                                // 不能像以前那样撑出去压到正文上
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(if e.is_dir {
+                                            format!("▸ {}", e.name)
+                                        } else {
+                                            e.name.clone()
+                                        }),
+                                );
                             if e.is_dir {
                                 col = col.child(row);
                             } else {
@@ -707,6 +718,26 @@ impl Render for MarkDocs {
                         col
                     } else {
                         div()
+                    })
+                    // 分隔条：拖它改左侧面板宽度（面板从窗口左边起算，鼠标 x 就是宽度）
+                    .child(if self.nav_visible() {
+                        div()
+                            .id("md-nav-grip")
+                            .w(px(5.0))
+                            .h_full()
+                            .flex_none()
+                            .cursor(CursorStyle::ResizeLeftRight)
+                            .hover(|s| s.bg(rgb(th().accent)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                                    this.nav_resizing = true;
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
                     })
                     .child(
                         div()

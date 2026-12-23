@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use markdocs_core::project::PROJECT_MARKER;
 
 /// 左侧导航栏宽度（逻辑像素）
-pub(crate) const NAV_W: f32 = 220.0;
 const MAX_ENTRIES: usize = 500;
 const MAX_DEPTH: usize = 8;
 

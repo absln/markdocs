@@ -89,6 +89,22 @@ pub(crate) fn nav_open() -> bool {
     NAV_OPEN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// 左侧面板宽度（逻辑像素，放大 100 倍存整数）。拖分隔条改它，落盘 `ui.txt` 的 `navw=`。
+static NAV_W: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(220 * 100);
+
+/// 拖拽下限 / 上限：再窄放不下文件名，再宽正文就没地方了
+pub(crate) const NAV_W_MIN: f32 = 150.0;
+pub(crate) const NAV_W_MAX: f32 = 480.0;
+
+pub(crate) fn nav_w() -> f32 {
+    NAV_W.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0
+}
+
+pub(crate) fn set_nav_w(w: f32) {
+    let w = w.clamp(NAV_W_MIN, NAV_W_MAX);
+    NAV_W.store((w * 100.0).round() as u32, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn set_nav_open(open: bool) {
     NAV_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
 }
@@ -154,6 +170,9 @@ pub(crate) fn ui_parse(text: &str) -> UiPrefs {
             "source" if !v.is_empty() => p.update_source = Some(v.to_string()),
             // 左侧面板开关；老文件没有这两项，按「开」算
             "nav" => p.nav_open = Some(v == "1"),
+            "navw" => {
+                p.nav_w = v.parse::<f32>().ok().map(|w| w.clamp(NAV_W_MIN, NAV_W_MAX));
+            }
             "outline" => p.outline = Some(v == "1"),
             // 启动自动检查更新
             "update" => p.auto_update = Some(v == "1"),
@@ -180,6 +199,8 @@ pub(crate) struct UiPrefs {
     pub(crate) update_source: Option<String>,
     /// 项目导航是否展开；`None` = 老文件，按展开算
     pub(crate) nav_open: Option<bool>,
+    /// 项目导航宽度；`None` = 老文件，按默认 220
+    pub(crate) nav_w: Option<f32>,
     /// 篇内大纲是否展开；`None` = 老文件，按展开算
     pub(crate) outline: Option<bool>,
     /// 启动时自动检查更新；`None` = 不自动查
@@ -200,7 +221,7 @@ pub(crate) fn ui_save() {
 /// 别处不要再单独改文件里的某一行——否则谁后写谁把别人的键抹掉。
 pub(crate) fn layout_line() -> String {
     format!(
-        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\noutline={}\n",
+        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\nnavw={:.0}\noutline={}\n",
         u8::from(DARK_MODE.load(Ordering::Relaxed)),
         crate::theme::mode().as_str(),
         fs(),
@@ -211,6 +232,7 @@ pub(crate) fn layout_line() -> String {
         crate::update::source_pref(),
         u8::from(crate::update::auto_check_setting().unwrap_or(false)),
         u8::from(nav_open()),
+        nav_w(),
         u8::from(outline_open()),
     )
 }

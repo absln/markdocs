@@ -636,7 +636,11 @@ impl Element for DocElement {
                 }
                 // 字号按级别递减，缩进按级别递增：三级以内够用，更深的按三级算
                 let depth = (*level).clamp(1, 3) as f32;
-                let px_size = px(fs() - 2.0 - (depth - 1.0) * 1.5);
+                let font_px_f = fs() - 2.0 - (depth - 1.0) * 1.5;
+                let px_size = px(font_px_f);
+                // 自绘不经过 overflow 裁剪：先按可用宽度把标题截掉，否则长标题会压到正文上
+                let indent = 14.0 + (depth - 1.0) * 12.0;
+                let text = &truncate_to_width(text, font_px_f, OUTLINE_W - indent - 10.0);
                 let color = if *idx == active_block {
                     rgb(th().accent)
                 } else {
@@ -656,7 +660,6 @@ impl Element for DocElement {
                     &[run],
                     None,
                 );
-                let indent = 14.0 + (depth - 1.0) * 12.0;
                 outline_rows.push((top, bounds.left() + px(indent), shaped, px_size));
             }
         }
@@ -2047,4 +2050,27 @@ mod tests {
         assert_eq!(ime_run.len, 2);
         assert_eq!(ime_run.color, rgb(th().accent).into());
     }
+}
+
+/// 把一行文本粗估着截到 `avail` 像素内，超出补省略号。
+///
+/// 左侧栏是自绘的，没有 gpui 的 overflow 裁剪，长标题会直接画到正文上；
+/// 这里按「中日韩字符 ≈ 1 个字号、其余 ≈ 0.55 个字号」估宽，够用且便宜。
+fn truncate_to_width(text: &str, font_px: f32, avail: f32) -> String {
+    let mut out = String::new();
+    let mut w = 0.0f32;
+    for ch in text.chars() {
+        let cw = if (ch as u32) >= 0x2E80 {
+            font_px
+        } else {
+            font_px * 0.55
+        };
+        if w + cw > avail {
+            out.push('…');
+            return out;
+        }
+        w += cw;
+        out.push(ch);
+    }
+    out
 }

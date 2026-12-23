@@ -289,6 +289,8 @@ struct MarkDocs {
     about_open: bool,
     /// 项目导航栏是否展开（默认展开；有项目根时才显示）
     nav_open: bool,
+    /// 正在拖左侧面板的分隔条（拖动期间按鼠标 x 改宽度，松手落盘）
+    nav_resizing: bool,
     /// 当前文档所属项目根（最近的 `project.md` 所在目录）
     project_root: Option<std::path::PathBuf>,
     /// 项目书名（`project.md` title，没有就用目录名）
@@ -2519,6 +2521,12 @@ impl MarkDocs {
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // 拖分隔条：面板从窗口左边起算，鼠标 x 就是新宽度
+        if self.nav_resizing {
+            persist::set_nav_w(e.position.x.as_f32());
+            cx.notify();
+            return;
+        }
         if !self.selecting {
             return;
         }
@@ -2532,6 +2540,11 @@ impl MarkDocs {
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.selecting = false;
+        // 拖完才落盘：拖动过程中每帧写文件没必要
+        if self.nav_resizing {
+            self.nav_resizing = false;
+            persist::ui_save();
+        }
     }
 
     /// 点击命中：用缓存的块高度定位块，再在块内按字符宽度定位字节。
@@ -3357,6 +3370,7 @@ fn main() {
                         .unwrap_or_else(|_| persist::nav_open()),
                     project_root: None,
                     project_title: String::new(),
+                    nav_resizing: false,
                     nav_nodes: Vec::new(),
                     project_words: 0,
                     project_words_at: None,
