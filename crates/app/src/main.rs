@@ -320,9 +320,9 @@ struct MarkDocs {
     nav_open: bool,
     /// 正在拖左侧面板的分隔条（拖动期间按鼠标 x 改宽度，松手落盘）
     nav_resizing: bool,
-    /// 当前文档所属项目根（最近的 `project.md` 所在目录）
+    /// 当前文档所属项目根（最近的 `.git` 仓库根，其次 `project.md` 所在目录）
     project_root: Option<std::path::PathBuf>,
-    /// 项目书名（`project.md` title，没有就用目录名）
+    /// 项目书名（`project.md` 的 title，没有就用目录名）
     project_title: String,
     /// 导航树缓存：打开/保存/切标签时刷新，渲染路径不扫盘
     nav_nodes: Vec<nav::NavEntry>,
@@ -1102,7 +1102,7 @@ impl MarkDocs {
     /// 视图菜单 / 状态栏开关：展开或收起项目文件树（没有项目时只给提示）
     fn toggle_nav(&mut self, _: &ToggleNav, _: &mut Window, cx: &mut Context<Self>) {
         if self.project_root.is_none() {
-            self.status = Some("当前文件不在项目里（目录及上级没有 project.md）".to_string());
+            self.status = Some("当前文件不在项目里（找不到 .git 仓库，也没有 project.md）".to_string());
             cx.notify();
             return;
         }
@@ -1244,7 +1244,7 @@ impl MarkDocs {
             ExportScope::Book => match self.project_root.clone() {
                 Some(root) => book_export::book_from_project(&root),
                 None => Err(
-                    "当前文件不在项目里（所在目录没有 project.md），请用「导出当前文档」".to_string(),
+                    "当前文件不在项目里（找不到 .git 仓库，也没有 project.md），请用「导出当前文档」".to_string(),
                 ),
             },
         };

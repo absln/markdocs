@@ -135,11 +135,11 @@ impl Render for MarkDocs {
         } else {
             rgb(th().muted)
         };
-        // 项目总字数：最多每 3 秒重算一次，不拖输入路径
+        // 项目总字数：最多每 10 秒重算一次——项目根现在可能是整个仓库，扫盘的代价更大
         let project_words = if let Some(root) = self.project_root.clone() {
             let stale = self
                 .project_words_at
-                .map(|t| t.elapsed().as_secs() >= 3)
+                .map(|t| t.elapsed().as_secs() >= 10)
                 .unwrap_or(true);
             if stale {
                 self.project_words = status::project_word_count(&root);
@@ -592,7 +592,7 @@ impl Render for MarkDocs {
                 );
                 strip
             })
-            // 主体是左右分栏：左项目导航（有 project.md 才出现，可折叠）+ 右编辑区
+            // 主体是左右分栏：左项目导航（认到项目根才出现，可折叠）+ 右编辑区
             .child(
                 div()
                     .flex()
@@ -1100,7 +1100,7 @@ impl Render for MarkDocs {
                     (
                         ExportJob::book(ExportKind::Html),
                         "HTML（整个项目）",
-                        "所有章节合成一个单文件，需要项目（目录里有 project.md）",
+                        "所有章节合成一个单文件，需要项目（.git 仓库或含 project.md 的目录）",
                     ),
                     (
                         ExportJob::book(ExportKind::Epub),

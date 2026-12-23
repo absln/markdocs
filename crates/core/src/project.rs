@@ -1,15 +1,20 @@
-//! 项目根：`project.md` 向上探测、元数据、章节清单、图片按项目根递归查找。
+//! 项目根：按 `.git`（其次 `project.md`）向上探测，外加元数据、章节清单、图片按项目根递归查找。
 //!
-//! 为什么用标记文件而不是配置文件里的路径：标记跟着文件夹一起拷贝、一起进 git、
-//! 一起同步网盘，换机器就自动生效；写在 `%APPDATA%` 里的配置换个环境就废。
+//! 为什么用 `.git` 当主要依据：用户脑子里的「一个项目」就是「一个仓库」，
+//! 而不是「哪里多了个我手动放进去的 project.md」。仓库标记跟着文件夹一起拷贝、
+//! 一起进 git、一起同步网盘，换机器自动生效；写在 `%APPDATA%` 里的配置换个环境就废。
 //!
-//! `project.md` 是纯 Markdown，不是私有格式——用户在别的编辑器里打开它也该读得懂。
+//! `project.md` 退居其次：老的项目文件夹（还没 `git init` 的书稿）照样认；
+//! 它顺带提供书名、作者、章节清单，是纯 Markdown，不是私有格式。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// 项目根标记文件名
+/// 项目根标记文件名（可选，提供书名/章节清单）
 pub const PROJECT_MARKER: &str = "project.md";
+
+/// 版本库标记：有它就算是一个项目
+pub const VCS_MARKER: &str = ".git";
 
 /// 递归查找图片时最多看多少个目录项。防止把整个盘扫一遍。
 const MAX_SCAN_ENTRIES: usize = 20_000;
@@ -33,10 +38,11 @@ impl ProjectRoot {
     }
 }
 
-/// 从 `path` 所在目录逐层向上找最近的 `project.md`，返回它所在目录。
+/// 从 `path` 所在目录逐层向上找最近的项目根，返回该目录。
 ///
+/// 依据按优先级：`.git`（目录或 worktree/submodule 的 gitdir 文件）> `project.md`。
 /// `path` 可以是文件也可以是目录。盘符根 / `/` 是边界，不会再往上找。
-/// 最近的胜出，因此支持嵌套项目：子目录里的 `project.md` 覆盖外层。
+/// 最近的胜出，因此支持仓库里再套一个书稿目录：内层 `project.md` 覆盖外层仓库根。
 pub fn project_root_for(path: &Path) -> Option<PathBuf> {
     let start = if path.is_dir() {
         path.to_path_buf()
@@ -45,12 +51,22 @@ pub fn project_root_for(path: &Path) -> Option<PathBuf> {
     };
     let mut cur: Option<&Path> = Some(start.as_path());
     while let Some(dir) = cur {
-        if dir.join(PROJECT_MARKER).is_file() {
+        if is_project_dir(dir) {
             return Some(dir.to_path_buf());
         }
         cur = dir.parent();
     }
     None
+}
+
+/// 这个目录本身是不是项目根
+fn is_project_dir(dir: &Path) -> bool {
+    // `.git` 可能是目录（普通仓库），也可能是文件（worktree / submodule 的 gitdir 指针）
+    let git = dir.join(VCS_MARKER);
+    if git.is_dir() || git.is_file() {
+        return true;
+    }
+    dir.join(PROJECT_MARKER).is_file()
 }
 
 /// 读 `project.md`：`key: value` 元数据 + 章节清单。
@@ -200,6 +216,49 @@ mod tests {
         let file = base.join("a/b/c/x.md");
         std::fs::write(&file, "x").unwrap();
         assert_eq!(project_root_for(&file).unwrap(), base.join("a/b"));
+    }
+
+    #[test]
+    fn git_dir_is_project_root() {
+        // 有仓库就算项目：不需要 project.md
+        let base = tmp("gitdir");
+        std::fs::create_dir_all(base.join("repo/.git/objects")).unwrap();
+        std::fs::create_dir_all(base.join("repo/docs/deep")).unwrap();
+        let file = base.join("repo/docs/deep/x.md");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(project_root_for(&file).unwrap(), base.join("repo"));
+        // 目录本身也能查
+        assert_eq!(
+            project_root_for(base.join("repo/docs").as_path()).unwrap(),
+            base.join("repo")
+        );
+    }
+
+    #[test]
+    fn git_file_is_project_root() {
+        // worktree / submodule：`.git` 是个 gitdir 指针文件，也算仓库
+        let base = tmp("gitfile");
+        std::fs::create_dir_all(base.join("wt/sub")).unwrap();
+        std::fs::write(
+            base.join("wt/.git"),
+            "gitdir: /somewhere/.git/worktrees/wt\n",
+        )
+        .unwrap();
+        let file = base.join("wt/sub/x.md");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(project_root_for(&file).unwrap(), base.join("wt"));
+    }
+
+    #[test]
+    fn inner_book_overrides_outer_repo() {
+        // 仓库里再放一本带 project.md 的书稿：内层胜出
+        let base = tmp("nested");
+        std::fs::create_dir_all(base.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(base.join("repo/book/ch")).unwrap();
+        std::fs::write(base.join("repo/book").join(PROJECT_MARKER), "title: 书").unwrap();
+        let file = base.join("repo/book/ch/01.md");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(project_root_for(&file).unwrap(), base.join("repo/book"));
     }
 
     #[test]
