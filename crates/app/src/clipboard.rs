@@ -89,13 +89,16 @@ pub(crate) fn write_text(cx: &App, text: &str) {
 
 // ---------- CF_HTML 的拼装与解析（纯字符串，可单测） ----------
 
+#[cfg_attr(not(windows), allow(dead_code))] // Linux 上只有单测用到
 const HTML_HEAD: &str = "<html><body>\r\n<!--StartFragment-->";
+#[cfg_attr(not(windows), allow(dead_code))]
 const HTML_TAIL: &str = "<!--EndFragment-->\r\n</body></html>";
 
 /// 拼一份 `CF_HTML` 剪贴板内容。
 ///
 /// 头里的四个偏移是**字节**偏移（从整份内容的第 0 个字节算起，包含头本身），
 /// 各占 10 位定宽——定宽是必须的，否则算偏移要先知道头的长度、算完长度又变了。
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn html_payload(fragment: &str) -> String {
     let mut head = String::from(
         "Version:0.9\r\nStartHTML:0000000000\r\nEndHTML:0000000000\r\n\
@@ -121,6 +124,7 @@ pub(crate) fn html_payload(fragment: &str) -> String {
 }
 
 /// 从一份 `CF_HTML` 内容里取出片段（`<!--StartFragment-->` 之间那段）。
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn fragment_of(payload: &str) -> Option<String> {
     let num = |field: &str| -> Option<usize> {
         let at = payload.find(field)?;
