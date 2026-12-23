@@ -56,6 +56,10 @@ pub struct Editor {
     pub goal_x: Option<f32>,
     /// 上一次文本编辑落点（块, 边界字节, 时间）。用来把「连打一串字」合成一步撤销。
     pub last_edit: Option<(usize, usize, std::time::Instant)>,
+    /// 上一次渲染时光标停在哪一块。settle_active 拿它判「换块了没有」。
+    pub active_seen: Option<usize>,
+    /// settled 到哪一版内容了（同一版只试一次，别每帧都重解析）。
+    pub settle_tried: u64,
     /// 整篇源码模式：文档被装成「一个不含语言名的围栏块」，
     /// 保存/草稿导出的都是块里的原始文本，而不是重新序列化的 markdown。
     pub source_mode: bool,
@@ -76,6 +80,8 @@ impl Editor {
             revision: 0,
             goal_x: None,
             last_edit: None,
+            active_seen: None,
+            settle_tried: 0,
             source_mode: false,
         };
         let n = e.doc.blocks.len();
@@ -336,6 +342,159 @@ impl Editor {
             let b = b.clone();
             self.layout.relayout(idx, &b);
         }
+    }
+
+    /// 光标换块了就把上一块「定稿」：重新解析它的行内语法与块级前缀。
+    ///
+    /// 打字过程里光标必须一动不动，所以不可能一边打一边重解析（`**` 一旦被
+    /// 收进标记，文本就短了、光标得跟着挪）。折中的落点是**光标离开这一块**：
+    /// 这时人已经不看那一行了，收标记、换样式都不会有位移感。
+    ///
+    /// 少了这一步，用户打完 `**粗体**` 看到的还是带星号的原文，得按一次
+    /// Ctrl+/ 来回切换才变成真加粗——感受就是「编辑完了没渲染成浏览样式」。
+    pub fn settle_active(&mut self) {
+        if self.active_seen == Some(self.caret.block) {
+            return;
+        }
+        let prev = self.active_seen.replace(self.caret.block);
+        if let Some(p) = prev {
+            if p != self.caret.block {
+                self.settle_block(p);
+            }
+        }
+    }
+
+    /// 停手一小会儿就把光标所在块重新解析一遍（视图层每帧调）。
+    ///
+    /// 打字途中一个字都不能动，所以只在这三者都成立时下手：没在输入法组合、
+    /// 距上次按键 ≥ `after`、这一版内容还没试过。打完 `**粗` 先不认，
+    /// 等 `**` 收尾停手，星号收成标记、字变加粗，光标原地不动。
+    pub fn settle_idle(&mut self, after: std::time::Duration) {
+        if self.source_mode || self.composition.is_some() {
+            return;
+        }
+        // 同一版内容只试一次，否则每帧都要序列化+解析一遍
+        if self.settle_tried == self.revision {
+            return;
+        }
+        let Some((_, _, t)) = self.last_edit else {
+            return;
+        };
+        if t.elapsed() < after {
+            return;
+        }
+        self.settle_tried = self.revision;
+        self.settle_block(self.caret.block);
+    }
+
+    /// 把某一块的行内文本重新过一遍解析器。
+    ///
+    /// 只在三种情况下什么都不做：源码模式（整篇是一个围栏块）、块从没被编辑过
+    /// （`source` 还在，原文要一字节不差写回）、块是对象型的（代码/公式/表格/
+    /// 图片/定义行/原始块，重新解析会把它们的字段冲掉）。
+    pub fn settle_block(&mut self, idx: usize) {
+        if self.source_mode {
+            return;
+        }
+        let Some(b) = self.doc.blocks.get(idx) else {
+            return;
+        };
+        if b.source.is_some() {
+            return;
+        }
+        if matches!(
+            b.kind,
+            BlockKind::CodeFence(_)
+                | BlockKind::Math
+                | BlockKind::Table
+                | BlockKind::Image
+                | BlockKind::LinkDef
+                | BlockKind::FootnoteDef
+                | BlockKind::Raw
+        ) {
+            return;
+        }
+        let raw = inline::serialize_block(b);
+        if raw.is_empty() {
+            return;
+        }
+        // 引用式链接 `[字][a]` 得查定义表才认得出是链接；把文档里的定义行一起喂给
+        // 解析器（只在真出现引用写法时才拼，常规段落零成本）
+        let mut src = raw.clone();
+        if raw.contains("][") || raw.contains("[^") {
+            for d in &self.doc.blocks {
+                if matches!(d.kind, BlockKind::LinkDef | BlockKind::FootnoteDef) {
+                    src.push('\n');
+                    src.push_str(&inline::serialize_block(d));
+                }
+            }
+        }
+        let mut parsed = inline::parse_document(&src);
+        if parsed.is_empty() {
+            return;
+        }
+        let (kind, inl, _) = parsed.remove(0);
+        // 段落可以升级成标题/列表/引用/分割线；其他块只更新行内样式，
+        // 不改种类——前缀不在文本里，用户本来也删不掉，硬降级只会把两块搅在一起
+        let adopt_kind = matches!(
+            kind,
+            BlockKind::Paragraph
+                | BlockKind::Heading(_)
+                | BlockKind::Bullet
+                | BlockKind::Task(_)
+                | BlockKind::Ordered(_)
+                | BlockKind::Quote
+                | BlockKind::ThematicBreak
+                | BlockKind::Callout(_)
+        ) && (b.kind == BlockKind::Paragraph || kind == b.kind);
+        let indent = if matches!(kind, BlockKind::Quote | BlockKind::Callout(_)) {
+            inline::quote_depth(&raw).saturating_sub(1)
+        } else {
+            inline::indent_level(&raw)
+        };
+        let b = &mut self.doc.blocks[idx];
+        let changed = b.text != inl.text || b.runs != inl.runs || (adopt_kind && b.kind != kind);
+        if !changed {
+            return;
+        }
+        // 光标可能正停在这一块里（停手就重排的那条路径）。标记被收进 runs 之后
+        // 文本会变短，光标得按「新串是旧串的子序列」重算，否则会跳到行尾以外
+        let caret_in_block = idx == self.caret.block;
+        let mapped = if caret_in_block {
+            match remap_caret(&b.text, &inl.text, self.caret.byte) {
+                Some(p) => Some(p),
+                // 对不齐（标记字和正文撞车）就整块都不动，宁可这次不渲染
+                None => return,
+            }
+        } else {
+            None
+        };
+        if adopt_kind {
+            b.kind = kind;
+            b.indent = indent;
+        }
+        b.text = inl.text;
+        b.runs = inl.runs;
+        b.images = inl.images;
+        b.links = inl.links;
+        b.inline_math = inl.maths;
+        b.footnotes = inl.footnotes;
+        b.table = inl.table;
+        b.source = None;
+        if let Some(byte) = mapped {
+            // 标记收走之后文本短了，光标得跟着挪到同一个字前面
+            self.caret.byte = byte;
+            self.anchor = None;
+        }
+        // 选区另一端若也落在这一块，偏移同样失效了，直接放弃选区（比错位选中安全）
+        if self.anchor.map(|a| a.block) == Some(idx) {
+            self.anchor = None;
+        }
+        self.revision += 1;
+        self.goal_x = None;
+        let b = self.doc.blocks[idx].clone();
+        self.layout.invalidate(idx);
+        self.layout.relayout(idx, &b);
     }
 
     pub fn set_caret(&mut self, block: usize, byte: usize) {
@@ -1400,6 +1559,30 @@ impl Editor {
 /// - 列表 `- ` `* ` `+ ` 续同一个符号，任务项 `- [ ] ` 续未勾选的新项；
 /// - 有序列表 `3. ` / `3) ` 续下一个号；
 /// - 都没有就是普通文字，不补任何东西。
+/// 解析只会**删掉**标记字符（`**`、`` ` ``、`[`…），不会插入或改写正文，
+/// 所以新串一定是旧串的子序列。按这个贪心对齐把旧光标位置换算到新串：
+/// 返回「旧位置之前有多少个字节落进了新串」。对不齐就返回 `None`（调用方放弃这次重排）。
+fn remap_caret(old: &str, new: &str, old_pos: usize) -> Option<usize> {
+    let nb = new.as_bytes();
+    let mut ni = 0usize;
+    for (oi, ch) in old.char_indices() {
+        if oi >= old_pos {
+            return Some(ni);
+        }
+        let mut buf = [0u8; 4];
+        let cb = ch.encode_utf8(&mut buf).as_bytes();
+        if ni + cb.len() <= nb.len() && &nb[ni..ni + cb.len()] == cb {
+            ni += cb.len();
+        }
+    }
+    // 走完旧串还没把新串吃干净：说明有字符对不上，别再猜
+    if ni == new.len() {
+        Some(ni)
+    } else {
+        None
+    }
+}
+
 pub fn source_continue_prefix(line: &str) -> String {
     let indent_len = line.len() - line.trim_start_matches([' ', '\t']).len();
     let indent = &line[..indent_len];
@@ -1468,6 +1651,94 @@ fn split_list_marker(s: &str) -> (String, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_settle_renders_in_place_and_keeps_the_caret_on_its_char() {
+        // 打完 `**加粗**` 停手（不换块）：星号收走，光标还停在同一处
+        let mut e = Editor::from_markdown("前缀\n\n后段\n");
+        e.set_caret(0, 6);
+        e.insert_text("**加粗**");
+        assert_eq!(e.caret.byte, 6 + "**加粗**".len());
+        // 把「上次按键」的时间拨回过去，模拟停手
+        e.last_edit = e
+            .last_edit
+            .map(|(i, b, _)| (i, b, std::time::Instant::now() - std::time::Duration::from_secs(1)));
+        e.settle_idle(std::time::Duration::from_millis(400));
+        let b = &e.doc.blocks[0];
+        assert_eq!(b.text, "前缀加粗");
+        assert!(b.runs.iter().any(|r| r.style.bold));
+        // 光标落在「加粗」之后 = 前缀(6) + 加粗(6)
+        assert_eq!(e.caret.byte, 12);
+    }
+
+    #[test]
+    fn caret_remap_walks_markers_out_of_the_way() {
+        assert_eq!(remap_caret("a**b**c", "abc", 0), Some(0));
+        assert_eq!(remap_caret("a**b**c", "abc", 3), Some(1)); // 在 b 前面
+        assert_eq!(remap_caret("a**b**c", "abc", 4), Some(2)); // 在 b 后面
+        assert_eq!(remap_caret("a**b**c", "abc", 7), Some(3)); // 行尾
+        assert_eq!(remap_caret("中文", "中文", 3), Some(3));
+        // 对不齐就放弃，别猜
+        assert_eq!(remap_caret("a", "b", 1), None);
+    }
+
+    #[test]
+    fn leaving_a_block_renders_the_markup_typed_into_it() {
+        // 打完 `**粗体**` 就换块：星号要被收进标记，文字变成真加粗
+        let mut e = Editor::from_markdown("第一段\n\n第二段\n");
+        e.set_caret(0, 9);
+        e.insert_text("**加粗**");
+        e.settle_active(); // 上一帧：光标停在这一块
+        e.set_caret(1, 0);
+        e.settle_active();
+        let b = &e.doc.blocks[0];
+        assert_eq!(b.text, "第一段加粗");
+        assert!(b.runs.iter().any(|r| r.style.bold));
+        // 写回磁盘时标记要回来，一个字都不能丢
+        assert!(e.markdown().contains("**加粗**"));
+    }
+
+    #[test]
+    fn a_typed_prefix_promotes_the_paragraph_kind() {
+        let mut e = Editor::from_markdown("标题\n\n正文\n");
+        e.set_caret(0, 0);
+        e.insert_text("## ");
+        e.settle_active();
+        e.set_caret(1, 0);
+        e.settle_active();
+        assert_eq!(e.doc.blocks[0].kind, BlockKind::Heading(2));
+        assert_eq!(e.doc.blocks[0].text, "标题");
+
+        // 列表同理
+        e.set_caret(1, 0);
+        e.insert_text("- 条目");
+        e.settle_active();
+        e.set_caret(0, 0);
+        e.settle_active();
+        assert!(matches!(e.doc.blocks[1].kind, BlockKind::Bullet));
+        assert_eq!(e.doc.blocks[1].text, "条目");
+    }
+
+    #[test]
+    fn settling_keeps_untouched_blocks_byte_identical() {
+        // 没编辑过的块 `source` 还在，定稿不能改写它的原文（缩进、`*` 还是 `-`）
+        let mut e = Editor::from_markdown("* 用星号\n\n   缩进两格\n");
+        let before: Vec<Option<String>> = e
+            .doc
+            .blocks
+            .iter()
+            .map(|b| b.source.clone())
+            .collect();
+        e.set_caret(0, 1);
+        e.set_caret(1, 1);
+        e.settle_active();
+        let after: Vec<Option<String>> = e
+            .doc
+            .blocks
+            .iter()
+            .map(|b| b.source.clone())
+            .collect();
+        assert_eq!(before, after);
+    }
     #[test]
     fn source_enter_continues_list_and_quote() {
         use super::source_continue_prefix as p;

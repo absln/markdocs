@@ -3607,6 +3607,17 @@ fn main() {
                             if image::retry_due() && !busy {
                                 img_view.update(cx, |_v, cx| cx.notify());
                             }
+                            // 停手 400ms 后把刚打的标记（`**`、`` ` ``、`# `）收进样式：
+                            // 没人动键盘鼠标时 GPUI 不会给帧，所以靠这个 200ms 的轮询
+                            // 兜底叫醒一次，打完字不用点别处就变渲染态
+                            img_view.update(cx, |v, cx| {
+                                let before = v.editor.revision;
+                                v.editor
+                                    .settle_idle(std::time::Duration::from_millis(400));
+                                if v.editor.revision != before {
+                                    cx.notify();
+                                }
+                            });
                             if done.is_empty() && !busy {
                                 continue;
                             }
