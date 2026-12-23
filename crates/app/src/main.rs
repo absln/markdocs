@@ -134,53 +134,82 @@ actions!(
     ]
 );
 
-/// 菜单「导出」/ 导出面板里的目标类型
+/// 导出的取材范围：当前文档单篇，或者整个项目成书
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ExportJob {
+enum ExportScope {
+    Doc,
+    Book,
+}
+
+/// 导出产物形态
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExportKind {
     Html,
     Pdf,
     Docx,
     Epub,
     Site,
-    Publish,
+}
+
+/// 菜单「导出」/ 导出面板里的一个出口：范围 + 形态
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ExportJob {
+    scope: ExportScope,
+    kind: ExportKind,
 }
 
 impl ExportJob {
+    fn doc(kind: ExportKind) -> Self {
+        Self {
+            scope: ExportScope::Doc,
+            kind,
+        }
+    }
+
+    fn book(kind: ExportKind) -> Self {
+        Self {
+            scope: ExportScope::Book,
+            kind,
+        }
+    }
+
     fn target(self) -> markdocs_core::export::Target {
         use markdocs_core::export::Target;
-        match self {
-            ExportJob::Html | ExportJob::Pdf => Target::Html,
-            ExportJob::Docx => Target::Docx,
-            ExportJob::Epub => Target::Epub,
-            ExportJob::Site | ExportJob::Publish => Target::Site,
+        match self.kind {
+            ExportKind::Html | ExportKind::Pdf => Target::Html,
+            ExportKind::Docx => Target::Docx,
+            ExportKind::Epub => Target::Epub,
+            ExportKind::Site => Target::Site,
         }
     }
 
     fn suggested(self, book: &markdocs_core::export::Book) -> String {
         let stem = book_export::safe_name_of(&book.effective_title());
-        match self {
-            ExportJob::Html => format!("{stem}.html"),
-            ExportJob::Pdf => format!("{stem}.pdf"),
-            ExportJob::Docx => format!("{stem}.docx"),
-            ExportJob::Epub => format!("{stem}.epub"),
-            ExportJob::Site | ExportJob::Publish => String::new(),
+        match self.kind {
+            ExportKind::Html => format!("{stem}.html"),
+            ExportKind::Pdf => format!("{stem}.pdf"),
+            ExportKind::Docx => format!("{stem}.docx"),
+            ExportKind::Epub => format!("{stem}.epub"),
+            ExportKind::Site => String::new(),
         }
     }
 
     fn is_dir(self) -> bool {
-        matches!(self, ExportJob::Site | ExportJob::Publish)
+        matches!(self.kind, ExportKind::Site)
     }
 
     fn ok_verb(self) -> &'static str {
-        match self {
-            ExportJob::Html => "已导出 HTML",
-            ExportJob::Pdf => "已导出 PDF",
-            ExportJob::Docx => "已导出 Word",
-            ExportJob::Epub => "已导出 EPUB",
-            ExportJob::Site => "已生成静态网站",
-            ExportJob::Publish => {
-                "已生成站点（发布到公网需配置托管服务，当前未配置；文件可直接部署）"
-            }
+        match (self.scope, self.kind) {
+            (ExportScope::Doc, ExportKind::Html) => "已导出 HTML（当前文档）",
+            (ExportScope::Doc, ExportKind::Pdf) => "已导出 PDF（当前文档）",
+            (ExportScope::Doc, ExportKind::Docx) => "已导出 Word（当前文档）",
+            (ExportScope::Book, ExportKind::Html) => "已导出 HTML（整书）",
+            (ExportScope::Book, ExportKind::Pdf) => "已导出 PDF（整书）",
+            (ExportScope::Book, ExportKind::Docx) => "已导出 Word（整书）",
+            (ExportScope::Book, ExportKind::Epub) => "已导出 EPUB",
+            (ExportScope::Book, ExportKind::Site) => "已生成静态网站",
+            // 单篇没有 EPUB / 站点：菜单里不给入口，这里只是兜底
+            (ExportScope::Doc, _) => "已导出",
         }
     }
 }
@@ -1135,8 +1164,6 @@ impl MarkDocs {
             menu::MenuAction::SelectAll => self.select_all(&SelectAll, window, cx),
             menu::MenuAction::Bold => self.toggle_bold(&ToggleBold, window, cx),
             menu::MenuAction::UploadImages => self.upload_images(cx),
-            menu::MenuAction::CheckUpdate => self.check_update(cx),
-            menu::MenuAction::InstallUpdate => self.install_update(cx),
             menu::MenuAction::ToggleNav => self.toggle_nav(&ToggleNav, window, cx),
             menu::MenuAction::ToggleBacklinks => {
                 self.toggle_backlinks(&ToggleBacklinks, window, cx)
@@ -1148,15 +1175,30 @@ impl MarkDocs {
             menu::MenuAction::ZoomOut => self.zoom_out(&ZoomOut, window, cx),
             menu::MenuAction::ZoomReset => self.zoom_reset(&ZoomReset, window, cx),
             menu::MenuAction::About => self.about_open = true,
-            menu::MenuAction::ExportPanel => {
-                self.export_panel_open = true;
+            menu::MenuAction::ExportDocHtml => {
+                self.export_target(ExportJob::doc(ExportKind::Html), window, cx)
             }
-            menu::MenuAction::ExportHtml => self.export_target(ExportJob::Html, window, cx),
-            menu::MenuAction::ExportDocx => self.export_target(ExportJob::Docx, window, cx),
-            menu::MenuAction::ExportPdf => self.export_target(ExportJob::Pdf, window, cx),
-            menu::MenuAction::ExportEpub => self.export_target(ExportJob::Epub, window, cx),
-            menu::MenuAction::ExportSite => self.export_target(ExportJob::Site, window, cx),
-            menu::MenuAction::PublishSite => self.export_target(ExportJob::Publish, window, cx),
+            menu::MenuAction::ExportDocDocx => {
+                self.export_target(ExportJob::doc(ExportKind::Docx), window, cx)
+            }
+            menu::MenuAction::ExportDocPdf => {
+                self.export_target(ExportJob::doc(ExportKind::Pdf), window, cx)
+            }
+            menu::MenuAction::ExportBookHtml => {
+                self.export_target(ExportJob::book(ExportKind::Html), window, cx)
+            }
+            menu::MenuAction::ExportBookDocx => {
+                self.export_target(ExportJob::book(ExportKind::Docx), window, cx)
+            }
+            menu::MenuAction::ExportBookPdf => {
+                self.export_target(ExportJob::book(ExportKind::Pdf), window, cx)
+            }
+            menu::MenuAction::ExportBookEpub => {
+                self.export_target(ExportJob::book(ExportKind::Epub), window, cx)
+            }
+            menu::MenuAction::ExportBookSite => {
+                self.export_target(ExportJob::book(ExportKind::Site), window, cx)
+            }
         }
         cx.notify();
     }
@@ -1185,17 +1227,28 @@ impl MarkDocs {
         Ok(bytes)
     }
 
-    /// 成书导出入口：组装当前项目（无项目时为当前文档）→ 让用户选项位置 → 写盘。
+    /// 导出入口：按范围取素材（当前文档 / 整个项目）→ 用户选位置 → 写盘。
     ///
     /// 组装与打包都在 core 纯函数里完成；这里只负责选路径和把结果写进状态栏。
     /// 导出产物绝不写回源 `.md`。
     fn export_target(&mut self, job: ExportJob, window: &mut Window, cx: &mut Context<Self>) {
-        let (book, mut notes) = match book_export::build_book(
-            self.project_root.as_deref(),
-            &self.editor.doc,
-            self.path.as_deref(),
-            &self.export_title(),
-        ) {
+        let built = match job.scope {
+            ExportScope::Doc => Ok((
+                book_export::book_from_doc(
+                    &self.editor.doc,
+                    self.path.as_deref(),
+                    &self.export_title(),
+                ),
+                Vec::new(),
+            )),
+            ExportScope::Book => match self.project_root.clone() {
+                Some(root) => book_export::book_from_project(&root),
+                None => Err(
+                    "当前文件不在项目里（所在目录没有 project.md），请用「导出当前文档」".to_string(),
+                ),
+            },
+        };
+        let (book, mut notes) = match built {
             Ok(v) => v,
             Err(e) => {
                 self.status = Some(format!("导出失败：{e}"));
@@ -1209,22 +1262,21 @@ impl MarkDocs {
                 notes.push(w.clone());
             }
         }
-        let dir = self
-            .project_root
-            .clone()
-            .or_else(|| self.base_dir.clone())
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        // 单篇默认落在文档所在目录；整书默认落在项目根
+        let dir = match job.scope {
+            ExportScope::Doc => self.base_dir.clone(),
+            ExportScope::Book => self.project_root.clone(),
+        }
+        .or_else(|| self.project_root.clone())
+        .or_else(|| self.base_dir.clone())
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
         let suggested = job.suggested(&book);
         self.status = Some("选择导出位置…".to_string());
         cx.notify();
 
         if job.is_dir() {
-            let prompt = if job == ExportJob::Publish {
-                "选择站点输出文件夹（生成后可直接部署）"
-            } else {
-                "选择静态网站输出文件夹"
-            };
+            let prompt = "选择静态网站输出文件夹（生成后可直接部署）";
             let rx = cx.prompt_for_paths(PathPromptOptions {
                 files: false,
                 directories: true,
@@ -1282,9 +1334,9 @@ impl MarkDocs {
                 // Ok 里带的是附加说明（PDF 会回填体积），Errs 是给人看的原因
                 let result: Result<String, String> = match bundle.files.first() {
                     None => Err("导出没有生成任何文件".to_string()),
-                    Some((_, data)) => match job {
+                    Some((_, data)) => match job.kind {
                         // PDF 不是「写文件」：把打印版 HTML 交给系统浏览器 headless 打出来
-                        ExportJob::Pdf => match pdf::html_to_pdf(data, &path) {
+                        ExportKind::Pdf => match pdf::html_to_pdf(data, &path) {
                             Ok(size) => Ok(format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))),
                             Err(e) => {
                                 // 退回到旧行为：同名存一份打印页，至少还能手动打印
@@ -3790,11 +3842,23 @@ fn main() {
                         let spec = spec.trim().to_ascii_lowercase();
                         // 菜单已经收成一个 ☰：任何非空值都只是「打开它」
                         v.menu_open = !spec.is_empty() && spec != "0";
-                        // 导出组在文件组里：这个别名顺带把「导出 ▸」子菜单展开
-                        if v.menu_open && matches!(spec.as_str(), "export" | "导出") {
-                            v.open_submenu = menu::items(menu::MenuId::File)
-                                .iter()
-                                .position(|e| e.children().is_some());
+                        // 导出现在分两锅：export 展开「导出当前文档」，export2 展开「导出整个项目」
+                        if v.menu_open {
+                            let which = match spec.as_str() {
+                                "export" | "导出" => Some(0usize),
+                                "export2" | "导出2" => Some(1),
+                                _ => None,
+                            };
+                            if let Some(n) = which {
+                                // 顺带把「文件」组展开，否则只有 ☰ 那一列，看不到子菜单
+                                v.open_group = Some(0);
+                                v.open_submenu = menu::items(menu::MenuId::File)
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, e)| e.children().is_some())
+                                    .nth(n)
+                                    .map(|(i, _)| i);
+                            }
                         }
                         cx.notify();
                     });

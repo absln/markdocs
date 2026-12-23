@@ -1083,43 +1083,43 @@ impl Render for MarkDocs {
             .child(if self.export_panel_open && !self.pending_close {
                 let rows: [(ExportJob, &str, &str); 6] = [
                     (
-                        ExportJob::Html,
-                        "HTML（整书）",
-                        "单文件、图片内嵌，可直接打开或打印",
+                        ExportJob::doc(ExportKind::Html),
+                        "HTML（当前文档）",
+                        "单篇、图片内嵌，可直接打开或打印",
                     ),
                     (
-                        ExportJob::Pdf,
-                        "PDF",
-                        "A4 分页，借系统里的 Edge / Chrome 直接转成 PDF",
-                    ),
-                    (
-                        ExportJob::Docx,
-                        "Word（.docx）",
+                        ExportJob::doc(ExportKind::Docx),
+                        "Word（当前文档）",
                         "标题 / 段落 / 列表 / 表格 / 图片 / 链接",
                     ),
                     (
-                        ExportJob::Epub,
-                        "EPUB 电子书",
+                        ExportJob::doc(ExportKind::Pdf),
+                        "PDF（当前文档）",
+                        "A4 分页，借系统里的 Edge / Chrome 直接转成 PDF",
+                    ),
+                    (
+                        ExportJob::book(ExportKind::Html),
+                        "HTML（整个项目）",
+                        "所有章节合成一个单文件，需要项目（目录里有 project.md）",
+                    ),
+                    (
+                        ExportJob::book(ExportKind::Epub),
+                        "EPUB 电子书（整个项目）",
                         "章节顺序、图片打包、包内互链",
                     ),
                     (
-                        ExportJob::Site,
-                        "静态网站",
+                        ExportJob::book(ExportKind::Site),
+                        "静态网站（整个项目）",
                         "index.html + chapters/ + assets/",
-                    ),
-                    (
-                        ExportJob::Publish,
-                        "发布成网站…",
-                        "生成站点并给出发布入口",
                     ),
                 ];
                 let scope = if self.project_root.is_some() {
                     format!(
-                        "按项目《{}》整书导出；导出物不改写源 .md",
+                        "项目《{}》：单篇与整书都能导；导出物不改写源 .md",
                         self.project_title
                     )
                 } else {
-                    "当前文档单独导出；导出物不改写源 .md".to_string()
+                    "当前文件不在项目里，只能导出当前文档；导出物不改写源 .md".to_string()
                 };
                 let mut panel = div()
                     .w(px(560.0))

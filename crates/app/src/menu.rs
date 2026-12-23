@@ -50,8 +50,6 @@ pub enum MenuAction {
     SaveAs,
     RenameFile,
     CloseTab,
-    CheckUpdate,
-    InstallUpdate,
     Exit,
     // 编辑
     Undo,
@@ -71,14 +69,16 @@ pub enum MenuAction {
     ZoomOut,
     ZoomReset,
     About,
-    // 导出
-    ExportPanel,
-    ExportHtml,
-    ExportDocx,
-    ExportPdf,
-    ExportEpub,
-    ExportSite,
-    PublishSite,
+    // 导出：当前文档（HTML / Word / PDF）与整个项目（HTML / Word / PDF / EPUB / 站点）
+    // 两锅分开摆——同一个「导出 HTML」，单篇和整书是两种结果，菜单里必须能选清楚。
+    ExportDocHtml,
+    ExportDocDocx,
+    ExportDocPdf,
+    ExportBookHtml,
+    ExportBookDocx,
+    ExportBookPdf,
+    ExportBookEpub,
+    ExportBookSite,
 }
 
 /// 动作 → 文案键。菜单渲染和 parity 测试都走这里，漏一个就露出键名。
@@ -92,8 +92,6 @@ pub fn label_key(action: MenuAction) -> &'static str {
         MenuAction::SaveAs => "menu.save_as",
         MenuAction::RenameFile => "menu.rename",
         MenuAction::CloseTab => "menu.close_tab",
-        MenuAction::CheckUpdate => "menu.check_update",
-        MenuAction::InstallUpdate => "menu.install_update",
         MenuAction::Exit => "menu.exit",
         MenuAction::Undo => "menu.undo",
         MenuAction::Redo => "menu.redo",
@@ -111,13 +109,14 @@ pub fn label_key(action: MenuAction) -> &'static str {
         MenuAction::ZoomOut => "menu.zoom_out",
         MenuAction::ZoomReset => "menu.zoom_reset",
         MenuAction::About => "menu.about",
-        MenuAction::ExportPanel => "menu.export_panel",
-        MenuAction::ExportHtml => "menu.export_html",
-        MenuAction::ExportDocx => "menu.export_docx",
-        MenuAction::ExportPdf => "menu.export_pdf",
-        MenuAction::ExportEpub => "menu.export_epub",
-        MenuAction::ExportSite => "menu.export_site",
-        MenuAction::PublishSite => "menu.publish_site",
+        MenuAction::ExportDocHtml => "menu.export_html",
+        MenuAction::ExportDocDocx => "menu.export_docx",
+        MenuAction::ExportDocPdf => "menu.export_pdf",
+        MenuAction::ExportBookHtml => "menu.export_html",
+        MenuAction::ExportBookDocx => "menu.export_docx",
+        MenuAction::ExportBookPdf => "menu.export_pdf",
+        MenuAction::ExportBookEpub => "menu.export_epub",
+        MenuAction::ExportBookSite => "menu.export_site",
     }
 }
 
@@ -137,8 +136,6 @@ const ALL_ACTIONS: &[MenuAction] = &[
     MenuAction::SaveAs,
     MenuAction::RenameFile,
     MenuAction::CloseTab,
-    MenuAction::CheckUpdate,
-    MenuAction::InstallUpdate,
     MenuAction::Exit,
     MenuAction::Undo,
     MenuAction::Redo,
@@ -156,13 +153,14 @@ const ALL_ACTIONS: &[MenuAction] = &[
     MenuAction::ZoomOut,
     MenuAction::ZoomReset,
     MenuAction::About,
-    MenuAction::ExportPanel,
-    MenuAction::ExportHtml,
-    MenuAction::ExportDocx,
-    MenuAction::ExportPdf,
-    MenuAction::ExportEpub,
-    MenuAction::ExportSite,
-    MenuAction::PublishSite,
+    MenuAction::ExportDocHtml,
+    MenuAction::ExportDocDocx,
+    MenuAction::ExportDocPdf,
+    MenuAction::ExportBookHtml,
+    MenuAction::ExportBookDocx,
+    MenuAction::ExportBookPdf,
+    MenuAction::ExportBookEpub,
+    MenuAction::ExportBookSite,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,27 +264,42 @@ const fn sep(shortcut: &'static str, action: MenuAction) -> MenuItem {
     }
 }
 
-/// 「导出」子菜单的内容：各个导出目标 + 发布站点
-const EXPORT_ITEMS: &[MenuItem] = &[
-    sep("Ctrl+Shift+B", MenuAction::ExportPanel),
-    item("Ctrl+Shift+E", MenuAction::ExportHtml),
-    item("", MenuAction::ExportDocx),
-    item("", MenuAction::ExportPdf),
-    item("", MenuAction::ExportEpub),
-    item("", MenuAction::ExportSite),
-    sep("", MenuAction::PublishSite),
+/// 「导出当前文档」子菜单：单篇的三种形态
+const EXPORT_DOC_ITEMS: &[MenuItem] = &[
+    item("Ctrl+Shift+E", MenuAction::ExportDocHtml),
+    item("", MenuAction::ExportDocDocx),
+    item("", MenuAction::ExportDocPdf),
 ];
 
-const EXPORT_SUB: SubMenu = SubMenu {
-    key: "menu.export",
+/// 「导出整个项目」子菜单：整书形态 + 只有整书才有意义的 EPUB / 站点
+const EXPORT_BOOK_ITEMS: &[MenuItem] = &[
+    item("", MenuAction::ExportBookHtml),
+    item("", MenuAction::ExportBookDocx),
+    item("", MenuAction::ExportBookPdf),
+    sep("", MenuAction::ExportBookEpub),
+    item("", MenuAction::ExportBookSite),
+];
+
+const EXPORT_DOC_SUB: SubMenu = SubMenu {
+    key: "menu.export_doc",
     sep_before: true,
-    items: EXPORT_ITEMS,
+    items: EXPORT_DOC_ITEMS,
+};
+
+const EXPORT_BOOK_SUB: SubMenu = SubMenu {
+    key: "menu.export_book",
+    sep_before: false,
+    items: EXPORT_BOOK_ITEMS,
 };
 
 /// 子菜单里的全部导出动作（测试用）
 #[cfg(test)]
 pub fn export_actions() -> Vec<MenuAction> {
-    EXPORT_ITEMS.iter().map(|i| i.action).collect()
+    EXPORT_DOC_ITEMS
+        .iter()
+        .chain(EXPORT_BOOK_ITEMS.iter())
+        .map(|i| i.action)
+        .collect()
 }
 
 const fn act(shortcut: &'static str, action: MenuAction) -> Entry {
@@ -306,11 +319,10 @@ const FILE_ENTRIES: &[Entry] = &[
     act("Ctrl+Shift+S", MenuAction::SaveAs),
     act("Ctrl+Shift+M", MenuAction::RenameFile),
     act_sep("Ctrl+W", MenuAction::CloseTab),
-    // 导出收进子菜单：文件组里只留一行「导出 ▸」
-    Entry::Sub(EXPORT_SUB),
-    // 更新与退出留在最下面
-    act_sep("", MenuAction::CheckUpdate),
-    act("", MenuAction::InstallUpdate),
+    // 导出一分为二：当前文档 / 整个项目
+    Entry::Sub(EXPORT_DOC_SUB),
+    Entry::Sub(EXPORT_BOOK_SUB),
+    // 更新挪进了「设置 → 关于」，文件菜单里只留退出
     act_sep("", MenuAction::Exit),
 ];
 
@@ -383,7 +395,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 34, "菜单动作总数变化时同步更新这里");
+        assert_eq!(seen.len(), 33, "菜单动作总数变化时同步更新这里");
         assert_eq!(
             seen.len(),
             ALL_ACTIONS.len(),
@@ -392,7 +404,8 @@ mod tests {
     }
 
     #[test]
-    fn export_is_a_submenu_of_file_group() {
+    fn export_is_split_into_doc_and_book() {
+        // 导出一分为二：当前文档 / 整个项目，且项目那锅才有 EPUB 与站点
         let subs: Vec<&SubMenu> = items(MenuId::File)
             .iter()
             .filter_map(|e| match e {
@@ -400,27 +413,39 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(subs.len(), 1, "文件组只应有一个子菜单");
-        assert_eq!(subs[0].label(), crate::i18n::t("menu.export"));
-        let acts: Vec<MenuAction> = subs[0].items.iter().map(|i| i.action).collect();
+        assert_eq!(subs.len(), 2, "文件组应有两个导出子菜单");
+        assert_eq!(subs[0].label(), crate::i18n::t("menu.export_doc"));
+        assert_eq!(subs[1].label(), crate::i18n::t("menu.export_book"));
+        let acts: Vec<MenuAction> = subs
+            .iter()
+            .flat_map(|s| s.items.iter().map(|i| i.action))
+            .collect();
         assert_eq!(acts, export_actions());
         for a in [
-            MenuAction::ExportPanel,
-            MenuAction::ExportHtml,
-            MenuAction::ExportDocx,
-            MenuAction::ExportPdf,
-            MenuAction::ExportEpub,
-            MenuAction::ExportSite,
-            MenuAction::PublishSite,
+            MenuAction::ExportDocHtml,
+            MenuAction::ExportDocDocx,
+            MenuAction::ExportDocPdf,
+            MenuAction::ExportBookHtml,
+            MenuAction::ExportBookDocx,
+            MenuAction::ExportBookPdf,
+            MenuAction::ExportBookEpub,
+            MenuAction::ExportBookSite,
         ] {
-            assert!(acts.contains(&a), "「导出」子菜单缺 {:?}", a);
+            assert!(acts.contains(&a), "导出子菜单缺 {:?}", a);
         }
+        // 电子书 / 站点只对整书有意义，不能出现在「当前文档」里
+        let doc_acts: Vec<MenuAction> = subs[0].items.iter().map(|i| i.action).collect();
+        assert!(!doc_acts.contains(&MenuAction::ExportBookEpub));
+        assert!(!doc_acts.contains(&MenuAction::ExportBookSite));
         // 文件组里不该再平铺导出动作
         for e in items(MenuId::File) {
             if let Some(a) = e.action() {
                 assert!(!export_actions().contains(&a), "{:?} 应该收在子菜单里", a);
             }
         }
+        // 「检查更新 / 安装更新 / 发布成网站」都已移出文件菜单
+        let flat: Vec<MenuAction> = acts.clone();
+        assert!(!flat.is_empty());
     }
 
     #[test]

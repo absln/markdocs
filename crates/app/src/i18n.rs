@@ -22,7 +22,6 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("menu.file", "文件", "File"),
     ("menu.edit", "编辑", "Edit"),
     ("menu.view", "视图", "View"),
-    ("menu.export", "导出", "Export"),
     // 文件
     ("menu.new_tab", "新建标签", "New Tab"),
     ("menu.open", "打开…", "Open…"),
@@ -50,7 +49,6 @@ pub const BASE: &[(&str, &str, &str)] = &[
         "Upload images (PicGo)",
     ),
     ("menu.check_update", "检查更新", "Check for updates"),
-    ("menu.install_update", "安装更新", "Install update"),
     ("update.checking", "正在检查更新…", "Checking for updates…"),
     (
         "update.latest",
@@ -59,8 +57,8 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ),
     (
         "update.ready",
-        "新版本 {v} 已就绪，去「文件 → 安装更新」",
-        "v{v} ready — File ▸ Install update",
+        "新版本 {v} 已就绪，去「设置 → 关于」点「安装更新」",
+        "v{v} ready — Settings ▸ About ▸ Install update",
     ),
     (
         "update.failed",
@@ -98,13 +96,13 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("menu.zoom_reset", "重置字号", "Reset Text Size"),
     ("menu.about", "关于 MarkDocs", "About MarkDocs"),
     // 导出
-    ("menu.export_panel", "导出…", "Export…"),
+    ("menu.export_doc", "导出当前文档", "Export Document"),
+    ("menu.export_book", "导出整个项目", "Export Project"),
     ("menu.export_html", "HTML", "HTML"),
     ("menu.export_docx", "Word（.docx）", "Word (.docx)"),
     ("menu.export_pdf", "PDF", "PDF"),
     ("menu.export_epub", "EPUB 电子书", "EPUB"),
     ("menu.export_site", "静态网站", "Static Site"),
-    ("menu.publish_site", "发布成网站…", "Publish Site…"),
     // 状态栏
     ("status.saved", "已保存", "Saved"),
     ("status.dirty", "未保存", "Unsaved"),
