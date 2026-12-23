@@ -69,54 +69,16 @@ impl SettingsTab {
     }
 }
 
-/// 快捷键表：`(分组, 键, 说明键)`。只列真正绑了的（`main.rs` 的 `cx.bind_keys` 是唯一真相，
-/// 这里抄错就会在界面上骗人——有测试盯着 `Ctrl+` 和「说明键存在」两条）。
-const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
-    (
-        "cfg.sc.file",
-        &[
-            ("Ctrl+N", "menu.new_tab"),
-            ("Ctrl+O", "menu.open"),
-            ("Ctrl+S", "menu.save"),
-            ("Ctrl+Shift+S", "menu.save_as"),
-            ("Ctrl+W", "menu.close_tab"),
-            ("Ctrl+Tab", "cfg.sc.next_tab"),
-        ],
-    ),
-    (
-        "cfg.sc.edit",
-        &[
-            ("Ctrl+Z", "menu.undo"),
-            ("Ctrl+Shift+Z", "menu.redo"),
-            ("Ctrl+F", "menu.find"),
-            ("Ctrl+H", "menu.replace"),
-            ("Ctrl+A", "menu.select_all"),
-            ("Ctrl+B", "menu.bold"),
-            ("Ctrl+P", "cfg.sc.palette"),
-        ],
-    ),
-    (
-        "cfg.sc.view",
-        &[
-            ("Ctrl+/", "menu.source"),
-            ("Ctrl+Shift+O", "menu.outline"),
-            ("Ctrl+Shift+N", "menu.nav"),
-            ("Ctrl+Shift+B", "menu.export_panel"),
-            ("Ctrl+T", "menu.theme_toggle"),
-            ("Ctrl+,", "cfg.title"),
-            ("Ctrl+=", "menu.zoom_in"),
-            ("Ctrl+-", "menu.zoom_out"),
-            ("Ctrl+0", "menu.zoom_reset"),
-        ],
-    ),
-];
-
 /// 设置窗的视图。只持有「在哪一页」和焦点句柄，设置项本身都在 `MarkDocs` 上。
 pub(crate) struct SettingsWindow {
     /// 主视图。窗口关掉时 `MarkDocs` 可能先没了，所以用弱引用。
     app: WeakEntity<MarkDocs>,
     tab: SettingsTab,
     focus: FocusHandle,
+    /// 正在录制的动作 id（快捷键页点了一下键位之后，下一按键就绑给它）
+    recording: Option<&'static str>,
+    /// 录制/改键的提示（冲突、必须带 Ctrl 之类）
+    note: Option<String>,
 }
 
 impl SettingsWindow {
@@ -125,6 +87,8 @@ impl SettingsWindow {
             app,
             tab,
             focus: cx.focus_handle(),
+            recording: None,
+            note: None,
         }
     }
 
@@ -551,7 +515,7 @@ impl Render for SettingsWindow {
         let nav = self.nav(cx);
         let body = match tab {
             SettingsTab::General => self.page_general(cx),
-            SettingsTab::Shortcuts => settings_shortcuts(),
+            SettingsTab::Shortcuts => settings_shortcuts(self.recording, self.note.as_deref(), cx),
             SettingsTab::Integration => self.page_integration(cx),
             SettingsTab::About => self.page_about(cx),
         };
@@ -566,6 +530,33 @@ impl Render for SettingsWindow {
             .bg(rgb(th.page))
             .text_color(rgb(th.text))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                // 录制态：这一下按键归「改键」用，不许再触发 Esc 关窗之类的行为
+                if let Some(id) = this.recording {
+                    cx.stop_propagation();
+                    let plain_escape = ev.keystroke.key == "escape"
+                        && ev.keystroke.modifiers == gpui::Modifiers::none();
+                    if plain_escape {
+                        this.recording = None;
+                        this.note = None;
+                    } else if let Some(keys) = keymap::from_keystroke(&ev.keystroke) {
+                        match keymap::set(id, &keys) {
+                            Ok(()) => {
+                                this.recording = None;
+                                let label = keymap::def_of(id).map(|b| b.label).unwrap_or("");
+                                this.note = Some(i18n::fill2(
+                                    i18n::t("cfg.sc.done"),
+                                    i18n::t(label),
+                                    &keymap::pretty(&keys),
+                                ));
+                                rebind(cx);
+                            }
+                            // 冲突或键不对：留在录制态，直接再按一个组合就行
+                            Err(msg) => this.note = Some(msg),
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
                 if ev.keystroke.key == "escape" {
                     this.close(window, cx);
                 }
@@ -832,16 +823,42 @@ fn settings_button_enabled(
     settings_button(id, label, app, cx, action)
 }
 
-/// 快捷键页：只读表格。分两列——三组竖着排会撑出内容区（560 高的框减去头尾只剩 424）。
-fn settings_shortcuts() -> AnyElement {
-    let group_card = |group_key: &str, rows: &[(&str, &str)]| {
+/// 快捷键页：一张可改的键位表。
+///
+/// 每行「动作名 + 当前键」——点键位进入录制态（整窗 key_down 接管），
+/// 按下的第一个带 Ctrl/Alt 的组合就绑给它；Esc 取消。冲突当场提示谁占着，
+/// 不自动抢走别人的键（问都不问就改掉另一个动作，比不给改更烦）。
+fn settings_shortcuts(
+    recording: Option<&'static str>,
+    note: Option<&str>,
+    cx: &mut Context<SettingsWindow>,
+) -> AnyElement {
+    let th = *th();
+
+    // 分组按表里第一次出现的顺序（文件 / 编辑 / 视图）
+    let mut groups: Vec<(&'static str, Vec<&'static keymap::Bind>)> = Vec::new();
+    for b in keymap::BINDS.iter().filter(|b| b.editable) {
+        match groups.iter_mut().find(|(g, _)| *g == b.group) {
+            Some((_, rows)) => rows.push(b),
+            None => groups.push((b.group, vec![b])),
+        }
+    }
+
+    let mut col_left: Vec<AnyElement> = Vec::new();
+    let mut col_right: Vec<AnyElement> = Vec::new();
+    for (gi, (group, rows)) in groups.into_iter().enumerate() {
         let mut card = div().flex().flex_col().gap_1().child(
             div()
                 .text_xs()
-                .text_color(rgb(th().muted))
-                .child(i18n::t(group_key).to_string()),
+                .text_color(rgb(th.muted))
+                .child(i18n::t(group).to_string()),
         );
-        for (keys, label_key) in rows {
+        for b in rows {
+            let id = b.id;
+            let rec_here = recording == Some(id);
+            let keys = keymap::pretty(&keymap::keys_of(id));
+            let chip_bg = if rec_here { th.accent } else { th.code_bg };
+            let chip_fg = if rec_here { th.on_accent } else { th.text };
             card = card.child(
                 div()
                     .flex()
@@ -853,69 +870,145 @@ fn settings_shortcuts() -> AnyElement {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(th().text))
-                            .child(i18n::t(label_key).to_string()),
+                            .text_color(rgb(th.text))
+                            .child(i18n::t(b.label).to_string()),
                     )
                     .child(
                         div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
                             .flex_none()
-                            .px_2()
-                            .py(px(1.0))
-                            .rounded(px(4.0))
-                            .bg(rgb(th().code_bg))
-                            .text_xs()
-                            .text_color(rgb(th().muted))
-                            .child(keys.to_string()),
+                            .when(keymap::is_custom(id), |r| {
+                                r.child(
+                                    div()
+                                        .id(format!("md-sc-reset-{id}"))
+                                        .px_1()
+                                        .rounded(px(4.0))
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(rgb(th.muted))
+                                        .hover(|s| s.text_color(rgb(th.text)))
+                                        .child("↺")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            keymap::reset(id);
+                                            this.note = None;
+                                            rebind(cx);
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(format!("md-sc-key-{id}"))
+                                    .px_2()
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .bg(rgb(chip_bg))
+                                    .text_xs()
+                                    .text_color(rgb(chip_fg))
+                                    .child(if rec_here {
+                                        i18n::t("cfg.sc.recording").to_string()
+                                    } else {
+                                        keys
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.recording = if this.recording == Some(id) {
+                                            None
+                                        } else {
+                                            Some(id)
+                                        };
+                                        this.note = None;
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             );
         }
-        card
-    };
+        if gi % 2 == 0 {
+            col_left.push(card.into_any_element());
+        } else {
+            col_right.push(card.into_any_element());
+        }
+    }
+
+    let mut left_col = div().flex().flex_col().gap_4().flex_1().min_w_0();
+    for c in col_left {
+        left_col = left_col.child(c);
+    }
+    let mut right_col = div().flex().flex_col().gap_4().flex_1().min_w_0();
+    for c in col_right {
+        right_col = right_col.child(c);
+    }
+
+    let mut head = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .text_xs()
+                .text_color(rgb(th.muted))
+                .child(i18n::t("cfg.sc.hint").to_string()),
+        )
+        .child(
+            div()
+                .id("md-sc-reset-all")
+                .px_3()
+                .py_1()
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .text_sm()
+                .text_color(rgb(th.text))
+                .bg(rgb(th.code_bg))
+                .hover(|s| s.bg(rgb(th.status_sep)))
+                .child(i18n::t("cfg.sc.reset_all").to_string())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    keymap::reset_all();
+                    this.note = None;
+                    rebind(cx);
+                    cx.notify();
+                })),
+        );
+    if let Some(n) = note {
+        head = head.child(
+            div()
+                .text_xs()
+                .text_color(rgb(th.accent))
+                .child(n.to_string()),
+        );
+    }
 
     div()
         .flex()
-        .flex_row()
-        .gap_6()
+        .flex_col()
+        .gap_3()
+        .child(head)
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap_4()
-                .flex_1()
-                .min_w_0()
-                .child(group_card(SHORTCUTS[0].0, SHORTCUTS[0].1))
-                .child(group_card(SHORTCUTS[1].0, SHORTCUTS[1].1)),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .flex_1()
-                .min_w_0()
-                .child(group_card(SHORTCUTS[2].0, SHORTCUTS[2].1)),
+                .flex_row()
+                .gap_6()
+                .child(left_col)
+                .child(right_col),
         )
         .into_any_element()
+}
+
+/// 改完键立刻重绑：`clear_key_bindings` 清空整张表，所以必须整表重来。
+fn rebind(cx: &mut Context<SettingsWindow>) {
+    cx.defer(|cx: &mut App| keymap::bind_all(cx));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 快捷键表里每一条都必须是真绑定：键名不能空，说明键必须在文案表里存在
-    #[test]
-    fn shortcut_table_is_complete() {
-        for (group, rows) in SHORTCUTS {
-            assert!(!i18n::t(group).is_empty());
-            assert!(!rows.is_empty(), "{group} 不能是空分组");
-            for (keys, label) in *rows {
-                assert!(keys.contains("Ctrl") || keys.contains("F"), "{keys}");
-                assert!(!i18n::t(label).is_empty(), "{label}");
-                assert_ne!(i18n::t(label), *label, "{label} 缺译文");
-            }
-        }
-    }
-
+    /// 每个分类都要有标题和 id（id 是点击区域的 key，空了两页会互相覆盖）
     #[test]
     fn every_tab_has_a_title() {
         for t in SettingsTab::ALL {

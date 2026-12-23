@@ -22,9 +22,9 @@ use std::sync::atomic::Ordering;
 use gpui::prelude::*;
 use gpui::{
     App, BorderStyle, Bounds, Context, CursorStyle, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight, KeyBinding, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathPromptOptions, Pixels, Point,
-    RenderImage, SharedString, StrikethroughStyle, Style as GpuiStyle, TextAlign, UTF16Selection,
+    EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, PathPromptOptions, Pixels, Point, RenderImage,
+    SharedString, StrikethroughStyle, Style as GpuiStyle, TextAlign, UTF16Selection,
     UnderlineStyle, Window, WindowBounds, WindowOptions, actions, font, point, px, rgb, rgba, size,
 };
 use gpui_platform::application;
@@ -43,6 +43,7 @@ mod draw;
 mod fonts;
 mod i18n;
 mod image;
+mod keymap;
 mod menu;
 mod nav;
 mod net;
@@ -3369,53 +3370,10 @@ fn main() {
             None => "MarkDocs — 未命名".to_string(),
         };
 
-        cx.bind_keys([
-            KeyBinding::new("backspace", Backspace, None),
-            KeyBinding::new("delete", DeleteForward, None),
-            KeyBinding::new("enter", InsertNewline, None),
-            KeyBinding::new("left", MoveLeft, None),
-            KeyBinding::new("right", MoveRight, None),
-            KeyBinding::new("up", MoveUp, None),
-            KeyBinding::new("down", MoveDown, None),
-            KeyBinding::new("shift-left", SelectLeft, None),
-            KeyBinding::new("shift-right", SelectRight, None),
-            KeyBinding::new("ctrl-a", SelectAll, None),
-            KeyBinding::new("ctrl-z", Undo, None),
-            KeyBinding::new("ctrl-shift-z", Redo, None),
-            KeyBinding::new("ctrl-b", ToggleBold, None),
-            KeyBinding::new("ctrl-s", Save, None),
-            KeyBinding::new("ctrl-shift-s", SaveAs, None),
-            KeyBinding::new("ctrl-o", OpenFile, None),
-            KeyBinding::new("ctrl-f", Find, None),
-            KeyBinding::new("shift-enter", FindPrev, None),
-            KeyBinding::new("ctrl-h", Replace, None),
-            KeyBinding::new("ctrl-shift-h", ProjectReplace, None),
-            KeyBinding::new("ctrl-enter", ReplaceAll, None),
-            KeyBinding::new("escape", Escape, None),
-            KeyBinding::new("tab", Indent, None),
-            KeyBinding::new("shift-tab", Outdent, None),
-            KeyBinding::new("home", LineStart, None),
-            KeyBinding::new("end", LineEnd, None),
-            KeyBinding::new("ctrl-shift-o", ToggleOutline, None),
-            KeyBinding::new("ctrl-shift-l", OutlineFilter, None),
-            KeyBinding::new("ctrl-t", ToggleTheme, None),
-            KeyBinding::new("ctrl-shift-r", ToggleRecent, None),
-            KeyBinding::new("ctrl-shift-e", ExportHtml, None),
-            KeyBinding::new("ctrl-=", ZoomIn, None),
-            KeyBinding::new("ctrl--", ZoomOut, None),
-            KeyBinding::new("ctrl-0", ZoomReset, None),
-            KeyBinding::new("ctrl-n", NewTab, None),
-            KeyBinding::new("ctrl-w", CloseTab, None),
-            KeyBinding::new("ctrl-tab", NextTab, None),
-            KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-            KeyBinding::new("ctrl-p", TogglePalette, None),
-            KeyBinding::new("ctrl-shift-b", ToggleExportPanel, None),
-            KeyBinding::new("ctrl-shift-n", ToggleNav, None),
-            KeyBinding::new("ctrl-shift-i", ToggleBacklinks, None),
-            KeyBinding::new("ctrl-shift-m", RenameFile, None),
-            KeyBinding::new("ctrl-/", ToggleSource, None),
-            KeyBinding::new("ctrl-,", OpenSettings, None),
-        ]);
+        // 键位来自 `keymap` 表：先读盘上用户改过的（`%APPDATA%\MarkDocs\keymap.txt`），
+        // 再整表注册一次。设置页改键后走同一个 `keymap::bind_all` 立即生效。
+        keymap::load();
+        keymap::bind_all(cx);
 
         // 初始窗口尺寸要乘显示器缩放：gpui 0.3.0 的 `Bounds::centered` 按**物理像素**开窗，
         // 而布局是逻辑像素。200% 缩放下直接传 700 会开出一个 700 物理 = 350 逻辑的窗口，
