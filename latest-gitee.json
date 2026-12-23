@@ -2,38 +2,13 @@
   "schema": 1,
   "releases": [
     {
-      "version": "0.2.23",
-      "date": "2026-12-23T15:25:26Z",
+      "version": "0.3.0",
+      "date": "2026-12-23T16:45:06Z",
       "assets": [
         {
-          "name": "MarkDocs-0.2.23-linux-arm64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.23/MarkDocs-0.2.23-linux-arm64.tar.gz",
-          "digest": "sha256:9edba00294d1be84e3e0b0e8c50aa8c01300d2514614169401599c43054f8b78"
-        },
-        {
-          "name": "MarkDocs-0.2.23-linux-x64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.23/MarkDocs-0.2.23-linux-x64.tar.gz",
-          "digest": "sha256:d673bbd69d428d93237b2c497bada577816796d656a6eff975e04bb669e55653"
-        },
-        {
-          "name": "MarkDocs-0.2.23-mac-arm64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.23/MarkDocs-0.2.23-mac-arm64.tar.gz",
-          "digest": "sha256:3a31fb312cc7cec025ff06508c74b2b17a203961b48481e90b978f6d388ee619"
-        },
-        {
-          "name": "MarkDocs-0.2.23-mac-x64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.23/MarkDocs-0.2.23-mac-x64.tar.gz",
-          "digest": "sha256:3de166b0a8ecde59e6a3770c28b848fa7a90481e15d6f64c646de3b608dd620d"
-        },
-        {
-          "name": "MarkDocs-0.2.23-win64-arm64.zip",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.23/MarkDocs-0.2.23-win64-arm64.zip",
-          "digest": "sha256:11c0501b5ec0ce01649bba5ec7ae5c125eecf706e44aaffb7c76aae89fc4a705"
-        },
-        {
-          "name": "MarkDocs-0.2.23-win64.zip",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.23/MarkDocs-0.2.23-win64.zip",
-          "digest": "sha256:b76816959527688779dd256b105cfb218a334b5151c29cd006ba469e73430d11"
+          "name": "MarkDocs-0.3.0-win64.zip",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.0/MarkDocs-0.3.0-win64.zip",
+          "digest": "sha256:c68f2cd7ac5cbeea0756983ba39dd97a612dce5fc102927e9456500a7cbe35cc"
         }
       ]
     }
