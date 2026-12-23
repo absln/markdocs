@@ -228,7 +228,7 @@ $lines = @(
     ''
 )
 foreach ($stem in $cfg.ExeMap.Keys) {
-    $item = Get-Item "target/release/$stem$ext"
+    $item = Get-Item "$binRoot/$stem$ext"
     $lines += ("{0,-22} {1,12:N0} B  SHA256 {2}" -f "$($cfg.ExeMap[$stem])$ext", $item.Length, (Get-FileHash $item -Algorithm SHA256).Hash)
 }
 $lines += ("{0,-22} {1,12:N0} B  SHA256 {2}" -f $assetItem.Name, $assetItem.Length, $assetSha)
