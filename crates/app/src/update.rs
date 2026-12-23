@@ -742,7 +742,7 @@ fn check_and_download() -> Result<Option<(String, PathBuf)>, String> {
             return Err(format!(
                 "校验不通过（期望 {want}；{}），已丢弃",
                 mismatches.join("；")
-            ))
+            ));
         }
         None => return Err(format!("安装包下载失败（{}）", dl_errors.join("；"))),
     };

@@ -325,10 +325,7 @@ impl Element for DocElement {
                 if idx == active {
                     let prefix = markdocs_core::inline::block_prefix(block.kind);
                     if !prefix.is_empty() {
-                        if let Some(i) = ghost
-                            .iter()
-                            .position(|(p, s)| *p == 0 && *s == prefix)
-                        {
+                        if let Some(i) = ghost.iter().position(|(p, s)| *p == 0 && *s == prefix) {
                             ghost.remove(i);
                             if marker_text(block.kind, block.indent).is_none() {
                                 lead = prefix;
@@ -1944,6 +1941,29 @@ fn build_display(br: &BlockRef) -> BlockDisplay {
     }
 }
 
+/// 把一行文本粗估着截到 `avail` 像素内，超出补省略号。
+///
+/// 左侧栏是自绘的，没有 gpui 的 overflow 裁剪，长标题会直接画到正文上；
+/// 这里按「中日韩字符 ≈ 1 个字号、其余 ≈ 0.55 个字号」估宽，够用且便宜。
+fn truncate_to_width(text: &str, font_px: f32, avail: f32) -> String {
+    let mut out = String::new();
+    let mut w = 0.0f32;
+    for ch in text.chars() {
+        let cw = if (ch as u32) >= 0x2E80 {
+            font_px
+        } else {
+            font_px * 0.55
+        };
+        if w + cw > avail {
+            out.push('…');
+            return out;
+        }
+        w += cw;
+        out.push(ch);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2094,27 +2114,4 @@ mod tests {
         assert_eq!(ime_run.len, 2);
         assert_eq!(ime_run.color, rgb(th().accent).into());
     }
-}
-
-/// 把一行文本粗估着截到 `avail` 像素内，超出补省略号。
-///
-/// 左侧栏是自绘的，没有 gpui 的 overflow 裁剪，长标题会直接画到正文上；
-/// 这里按「中日韩字符 ≈ 1 个字号、其余 ≈ 0.55 个字号」估宽，够用且便宜。
-fn truncate_to_width(text: &str, font_px: f32, avail: f32) -> String {
-    let mut out = String::new();
-    let mut w = 0.0f32;
-    for ch in text.chars() {
-        let cw = if (ch as u32) >= 0x2E80 {
-            font_px
-        } else {
-            font_px * 0.55
-        };
-        if w + cw > avail {
-            out.push('…');
-            return out;
-        }
-        w += cw;
-        out.push(ch);
-    }
-    out
 }

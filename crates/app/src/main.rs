@@ -1102,7 +1102,8 @@ impl MarkDocs {
     /// 视图菜单 / 状态栏开关：展开或收起项目文件树（没有项目时只给提示）
     fn toggle_nav(&mut self, _: &ToggleNav, _: &mut Window, cx: &mut Context<Self>) {
         if self.project_root.is_none() {
-            self.status = Some("当前文件不在项目里（找不到 .git 仓库，也没有 project.md）".to_string());
+            self.status =
+                Some("当前文件不在项目里（找不到 .git 仓库，也没有 project.md）".to_string());
             cx.notify();
             return;
         }
@@ -3612,8 +3613,7 @@ fn main() {
                             // 兜底叫醒一次，打完字不用点别处就变渲染态
                             img_view.update(cx, |v, cx| {
                                 let before = v.editor.revision;
-                                v.editor
-                                    .settle_idle(std::time::Duration::from_millis(400));
+                                v.editor.settle_idle(std::time::Duration::from_millis(400));
                                 if v.editor.revision != before {
                                     cx.notify();
                                 }

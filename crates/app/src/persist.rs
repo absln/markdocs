@@ -102,7 +102,10 @@ pub(crate) fn nav_w() -> f32 {
 
 pub(crate) fn set_nav_w(w: f32) {
     let w = w.clamp(NAV_W_MIN, NAV_W_MAX);
-    NAV_W.store((w * 100.0).round() as u32, std::sync::atomic::Ordering::Relaxed);
+    NAV_W.store(
+        (w * 100.0).round() as u32,
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 pub(crate) fn set_nav_open(open: bool) {

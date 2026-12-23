@@ -1551,14 +1551,6 @@ impl Editor {
     }
 }
 
-/// 源码模式下回车要续的前缀：看完当前行是什么，决定下一行该带什么。
-///
-/// 规则（和渲染模式 `enter()` 的块级继承一一对应）：
-/// - 行首缩进原样保留；
-/// - 引用 `> ` / `> > ` 逐层续上，内容空了就退一层；
-/// - 列表 `- ` `* ` `+ ` 续同一个符号，任务项 `- [ ] ` 续未勾选的新项；
-/// - 有序列表 `3. ` / `3) ` 续下一个号；
-/// - 都没有就是普通文字，不补任何东西。
 /// 解析只会**删掉**标记字符（`**`、`` ` ``、`[`…），不会插入或改写正文，
 /// 所以新串一定是旧串的子序列。按这个贪心对齐把旧光标位置换算到新串：
 /// 返回「旧位置之前有多少个字节落进了新串」。对不齐就返回 `None`（调用方放弃这次重排）。
@@ -1576,13 +1568,17 @@ fn remap_caret(old: &str, new: &str, old_pos: usize) -> Option<usize> {
         }
     }
     // 走完旧串还没把新串吃干净：说明有字符对不上，别再猜
-    if ni == new.len() {
-        Some(ni)
-    } else {
-        None
-    }
+    if ni == new.len() { Some(ni) } else { None }
 }
 
+/// 源码模式下回车要续的前缀：看完当前行是什么，决定下一行该带什么。
+///
+/// 规则（和渲染模式 `enter()` 的块级继承一一对应）：
+/// - 行首缩进原样保留；
+/// - 引用 `> ` / `> > ` 逐层续上，内容空了就退一层；
+/// - 列表 `- ` `* ` `+ ` 续同一个符号，任务项 `- [ ] ` 续未勾选的新项；
+/// - 有序列表 `3. ` / `3) ` 续下一个号；
+/// - 都没有就是普通文字，不补任何东西。
 pub fn source_continue_prefix(line: &str) -> String {
     let indent_len = line.len() - line.trim_start_matches([' ', '\t']).len();
     let indent = &line[..indent_len];
@@ -1591,10 +1587,7 @@ pub fn source_continue_prefix(line: &str) -> String {
     // 引用层：每层一个 `>` 加可选空格
     let mut quote = String::new();
     let mut quote_levels = 0usize;
-    loop {
-        let Some(after) = rest.strip_prefix('>') else {
-            break;
-        };
+    while let Some(after) = rest.strip_prefix('>') {
         quote.push_str("> ");
         quote_levels += 1;
         rest = after.strip_prefix(' ').unwrap_or(after);
@@ -1659,9 +1652,13 @@ mod tests {
         e.insert_text("**加粗**");
         assert_eq!(e.caret.byte, 6 + "**加粗**".len());
         // 把「上次按键」的时间拨回过去，模拟停手
-        e.last_edit = e
-            .last_edit
-            .map(|(i, b, _)| (i, b, std::time::Instant::now() - std::time::Duration::from_secs(1)));
+        e.last_edit = e.last_edit.map(|(i, b, _)| {
+            (
+                i,
+                b,
+                std::time::Instant::now() - std::time::Duration::from_secs(1),
+            )
+        });
         e.settle_idle(std::time::Duration::from_millis(400));
         let b = &e.doc.blocks[0];
         assert_eq!(b.text, "前缀加粗");
@@ -1722,21 +1719,11 @@ mod tests {
     fn settling_keeps_untouched_blocks_byte_identical() {
         // 没编辑过的块 `source` 还在，定稿不能改写它的原文（缩进、`*` 还是 `-`）
         let mut e = Editor::from_markdown("* 用星号\n\n   缩进两格\n");
-        let before: Vec<Option<String>> = e
-            .doc
-            .blocks
-            .iter()
-            .map(|b| b.source.clone())
-            .collect();
+        let before: Vec<Option<String>> = e.doc.blocks.iter().map(|b| b.source.clone()).collect();
         e.set_caret(0, 1);
         e.set_caret(1, 1);
         e.settle_active();
-        let after: Vec<Option<String>> = e
-            .doc
-            .blocks
-            .iter()
-            .map(|b| b.source.clone())
-            .collect();
+        let after: Vec<Option<String>> = e.doc.blocks.iter().map(|b| b.source.clone()).collect();
         assert_eq!(before, after);
     }
     #[test]

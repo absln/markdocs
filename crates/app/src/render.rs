@@ -39,7 +39,8 @@ impl Render for MarkDocs {
         self.editor.settle_active();
         // 停手 400ms 就把光标这块也重新解析一遍（打一半不算，等收尾）：
         // 这样打完 `**粗体**` 不用点别处，当场就变成加粗
-        self.editor.settle_idle(std::time::Duration::from_millis(400));
+        self.editor
+            .settle_idle(std::time::Duration::from_millis(400));
         // 别的实例递过来的文件（双击第二个 .md 时走这里）：现在开成新标签。
         // `defer_in` 把动作推到本帧之后，避免在绘制中途改文档状态。
         for p in take_incoming() {
