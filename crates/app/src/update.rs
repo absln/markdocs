@@ -705,16 +705,47 @@ fn check_and_download() -> Result<Option<(String, PathBuf)>, String> {
         ver: remote.clone(),
     });
     say(format!("正在下载 {remote}…"));
-    let bytes = fetch_first(
-        &package_urls(&remote, m.zip_url.clone()),
-        PACKAGE_TIMEOUT_MS,
-        "安装包",
-    )?;
-    netlog(&format!("包到手 {} 字节", bytes.len()));
-    let got = sha256_hex(&bytes);
-    if got != want {
-        return Err(format!("校验不通过（期望 {want}，实际 {got}），已丢弃"));
+    // 逐个源试，不「取到第一个能下的就用」：镜像侧可能出现过「清单是旧的、包被重发过」的
+    // 情况（同一条流水线重打 tag 就会这样），这时第一个源的摘要对不上，换下一个源往往就好了。
+    // 只有所有源都对不上才报错，并且把各源的实际摘要都摊出来，方便判断是镜像滞后还是真被篡改。
+    let mut bytes: Option<Vec<u8>> = None;
+    let mut mismatches: Vec<String> = Vec::new();
+    let mut dl_errors: Vec<String> = Vec::new();
+    for url in package_urls(&remote, m.zip_url.clone()) {
+        let host = url
+            .split("//")
+            .nth(1)
+            .and_then(|s| s.split('/').next())
+            .unwrap_or("?")
+            .to_string();
+        netlog(&format!("取安装包 {url}"));
+        match crate::net::get(&url, PACKAGE_TIMEOUT_MS) {
+            Ok(b) => {
+                netlog(&format!("  {host} 回了 {} 字节", b.len()));
+                let got = sha256_hex(&b);
+                if got == want {
+                    bytes = Some(b);
+                    break;
+                }
+                netlog(&format!("  {host} 摘要对不上（实际 {got}），换下一个源"));
+                mismatches.push(format!("{host}：实际 {got}"));
+            }
+            Err(e) => {
+                netlog(&format!("  {host} 失败：{e}"));
+                dl_errors.push(format!("{host}：{e}"));
+            }
+        }
     }
+    let bytes = match bytes {
+        Some(b) => b,
+        None if !mismatches.is_empty() => {
+            return Err(format!(
+                "校验不通过（期望 {want}；{}），已丢弃",
+                mismatches.join("；")
+            ))
+        }
+        None => return Err(format!("安装包下载失败（{}）", dl_errors.join("；"))),
+    };
     let dir = update_dir().ok_or_else(|| "找不到缓存目录".to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("建缓存目录失败：{e}"))?;
     let zip = dir.join(format!(
