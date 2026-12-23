@@ -4,9 +4,14 @@
 //! 「什么时候扫、扫到哪些文件、面板开着时键盘给谁」。渲染在 `main.rs`，
 //! 因为需要 MarkDocs 的点击回调。这样本文件不依赖 `MarkDocs`，可独立测。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
-use markdocs_core::index::{FileEntry, Hit, RenamePlan, WorkspaceIndex, parse_entry};
+use markdocs_core::index::{
+    FileEntry, Hit, RenamePlan, WorkspaceIndex, decode_cache, encode_cache, fnv1a, parse_entry,
+};
 
 /// 面板一屏显示几行
 pub const PALETTE_ROWS: usize = 9;
@@ -46,6 +51,10 @@ pub struct Palette {
     pub backlinks_open: bool,
     pub backlinks: Vec<(PathBuf, usize, String)>,
     pub backlink_cur: usize,
+    /// 上次扫描复用了多少条缓存（诊断用：全复用说明一次盘都没读）
+    pub reused: usize,
+    /// 缓存目录覆盖（默认 `%APPDATA%\MarkDocs\index`；测试用）
+    cache_dir: Option<PathBuf>,
 }
 
 impl Palette {
@@ -60,11 +69,24 @@ impl Palette {
         self.rebuild(&root);
     }
 
-    /// 从磁盘重建索引（同步扫描，调用点应保证目录不会太大）
+    /// 从磁盘重建索引。第一次扫全量、之后按 mtime/size 增量（复用上次的解析结果）。
+    ///
+    /// 同步扫描（调用点应保证目录不会太大），但**已解析过的文件不再重读**：
+    /// 缓存存在 `%APPDATA%\MarkDocs\index\<项目根哈希>.txt`，改过的文件才重新解析。
     pub fn rebuild(&mut self, root: &Path) {
+        let raw = self
+            .cache_path(root)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
+        // 缓存坏了/版本不符就是空表：整份重扫，不半信半疑地用
+        let prev: HashMap<PathBuf, FileEntry> = decode_cache(&raw)
+            .map(|files| files.into_iter().map(|f| (f.path.clone(), f)).collect())
+            .unwrap_or_default();
+
         let mut files: Vec<FileEntry> = Vec::new();
         let mut budget = MAX_ENTRIES;
-        walk(root, 0, &mut files, &mut budget);
+        let mut reused = 0usize;
+        walk(root, 0, &mut files, &mut budget, &prev, &mut reused);
         self.stems.clear();
         for f in &files {
             if let Some(stem) = f.path.file_stem() {
@@ -74,6 +96,14 @@ impl Palette {
                     .or_insert(0) += 1;
             }
         }
+        // 内容没变化就不写盘（节流：切来切去不制造磁盘噪音）
+        let body = encode_cache(&files);
+        if body != raw {
+            if let Some(p) = self.cache_path(root) {
+                save_cache(p, body);
+            }
+        }
+        self.reused = reused;
         self.index = Some(WorkspaceIndex::build(files));
         self.root = Some(root.to_path_buf());
         if self.open {
@@ -316,8 +346,71 @@ impl Palette {
     }
 }
 
+/// 缓存目录：`%APPDATA%\MarkDocs\index`（`MARKDOCS_INDEX_DIR` 可覆盖，测试用）
+fn cache_dir() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("MARKDOCS_INDEX_DIR") {
+        return Some(PathBuf::from(p));
+    }
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))?;
+    Some(base.join("MarkDocs").join("index"))
+}
+
+impl Palette {
+    /// 测试用：把索引缓存指到别处，免得污染真实的那份
+    #[cfg(test)]
+    fn with_cache_dir(mut self, dir: PathBuf) -> Self {
+        self.cache_dir = Some(dir);
+        self
+    }
+
+    /// 一个项目根对应一个缓存文件：路径小写后取 FNV-1a 当文件名
+    /// （项目根可能含中文、空格、反斜杠，直接拼进文件名会出事）。
+    fn cache_path(&self, root: &Path) -> Option<PathBuf> {
+        let dir = self.cache_dir.clone().or_else(cache_dir)?;
+        let key = fnv1a(root.to_string_lossy().to_lowercase().as_bytes());
+        Some(dir.join(format!("{key:016x}.txt")))
+    }
+}
+
+/// 每个缓存文件最后一次排队的扫描代次：只有最新那次真的写盘，
+/// 免得连续切项目时一串后台线程互相覆盖。
+fn write_gens() -> &'static Mutex<HashMap<PathBuf, u64>> {
+    static GENS: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
+    GENS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 落盘走后台线程 + 300ms 节流：开项目是热路径，不在这里等磁盘。
+fn save_cache(path: PathBuf, body: String) {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let my_gen = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    write_gens().lock().unwrap().insert(path.clone(), my_gen);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // 期间又扫过一次就别写了，让最新的那次去写
+        if write_gens().lock().unwrap().get(&path).copied() != Some(my_gen) {
+            return;
+        }
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&path, body);
+    });
+}
+
 /// 递归收 `.md` / `.markdown`，跳过隐藏目录、target、node_modules。
-fn walk(dir: &Path, depth: usize, out: &mut Vec<FileEntry>, budget: &mut usize) {
+///
+/// `prev` 是上次缓存里的条目：mtime 与 size 都对得上就直接复用那份解析结果，
+/// 不读盘、不重新解析——这是「重复打开项目不重建」的全部秘密。
+fn walk(
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<FileEntry>,
+    budget: &mut usize,
+    prev: &HashMap<PathBuf, FileEntry>,
+    reused: &mut usize,
+) {
     if depth > MAX_DEPTH || *budget == 0 || out.len() >= MAX_FILES {
         return;
     }
@@ -346,11 +439,27 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<FileEntry>, budget: &mut usize) 
             if name.starts_with('.') || name == "target" || name == "node_modules" {
                 continue;
             }
-            walk(&p, depth + 1, out, budget);
+            walk(&p, depth + 1, out, budget, prev, reused);
         } else {
             let lower = name.to_lowercase();
             if !(lower.ends_with(".md") || lower.ends_with(".markdown")) {
                 continue;
+            }
+            // 新鲜度：mtime + size。两者都没变就当内容也没变（mtime 同秒改两次
+            // 通常 size 已经变了；真撞上就下次增量时重解析，最差慢一帧）
+            if let Some(old) = prev.get(&p)
+                && let Ok(meta) = std::fs::metadata(&p)
+            {
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64);
+                if old.mtime == mtime && old.size == Some(meta.len()) {
+                    *reused += 1;
+                    out.push(old.clone());
+                    continue;
+                }
             }
             let Ok(src) = std::fs::read_to_string(&p) else {
                 continue;
@@ -400,6 +509,52 @@ mod tests {
         p.close();
         assert!(!p.open && p.query.is_empty() && p.hits.is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 索引缓存：第二次扫同一项目不复用读盘、改过的文件会被重新解析、
+    /// 缓存文件真落在指定目录里。
+    #[test]
+    fn rebuild_reuses_cache_and_picks_up_changes() {
+        let d = tmpdir("incremental");
+        let cache = tmpdir("incremental-cache");
+        std::fs::write(d.join("a.md"), "# 甲\n\n第一版正文\n").unwrap();
+        std::fs::write(d.join("b.md"), "# 乙\n\n另一篇\n").unwrap();
+
+        let mut p = Palette::default().with_cache_dir(cache.clone());
+        p.rebuild(&d);
+        assert_eq!(p.index.as_ref().unwrap().len(), 2);
+        assert_eq!(p.reused, 0, "第一次没有任何缓存可用");
+
+        // 等后台线程把缓存写下来（节流 300ms）
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let files: Vec<PathBuf> = std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(files.len(), 1, "一个项目根一个缓存文件：{files:?}");
+
+        // 第二次：两个文件都该复用缓存
+        p.rebuild(&d);
+        assert_eq!(p.reused, 2, "mtime/size 没变就该直接复用");
+
+        // 改一篇：只有它被重新解析，新内容立刻能搜到
+        std::fs::write(d.join("a.md"), "# 甲\n\n第二版里出现了新词\n").unwrap();
+        p.rebuild(&d);
+        assert_eq!(p.reused, 1, "只有没改的那篇复用");
+        p.toggle();
+        p.push("新词");
+        assert_eq!(p.hits.len(), 1, "改过的内容要进索引");
+        assert!(p.cur_path().unwrap().ends_with("a.md"));
+
+        // 删文件：条目跟着消失
+        p.close();
+        std::fs::remove_file(d.join("b.md")).unwrap();
+        p.rebuild(&d);
+        assert_eq!(p.index.as_ref().unwrap().len(), 1, "删掉的不该留在索引里");
+
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]

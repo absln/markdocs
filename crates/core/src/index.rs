@@ -3,7 +3,8 @@
 //! 四条硬约束（写进代码而不是文档里）：
 //!
 //! 1. **索引是派生物。** 磁盘 `.md` 是唯一权威源，索引可删可重建，没有 schema 迁移。
-//! 2. **索引只活在内存里。** 不落盘、不写用户笔记目录；下次启动重建。
+//! 2. **索引可以落盘，但只落在 `%APPDATA%`。** 缓存文件（`encode_cache` /
+//!    `decode_cache`）只是省掉重扫；损坏、版本不符就整份丢掉重扫，绝不半信半疑地用。
 //! 3. **不阻塞关键路径。** 打开、输入、保存都不等索引；没建好时降级为文件名扫描。
 //! 4. **不改写源文件。** 这里所有函数都是只读的。
 //!
@@ -21,6 +22,8 @@ pub struct FileEntry {
     pub path: PathBuf,
     /// 文件修改时间（毫秒）。新鲜度第一道闸。
     pub mtime: Option<u64>,
+    /// 文件字节数。mtime 同秒内改两次时，size 往往已经变了——第二道闸。
+    pub size: Option<u64>,
     /// 内容指纹。mtime 撞车（同一秒内改两次）时兜底。
     pub hash: u64,
     /// 第一个 H1；没有就用文件名。
@@ -225,14 +228,17 @@ pub fn parse_entry(path: &Path, src: &str) -> FileEntry {
         .map(|(_, t)| t.clone())
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| file_stem_lower(path));
-    let mtime = std::fs::metadata(path)
-        .ok()
+    let meta = std::fs::metadata(path).ok();
+    let mtime = meta
+        .as_ref()
         .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64);
+    let size = meta.as_ref().map(|m| m.len());
     FileEntry {
         path: path.to_path_buf(),
         mtime,
+        size,
         hash: fnv1a(src.as_bytes()),
         title,
         headings,
@@ -250,6 +256,165 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     h
+}
+
+// ── 索引缓存（落盘的那一份）─────────────────────────────────────────
+//
+// 为什么不是 JSON：这里没有 serde，`text` 里全是换行和引号，手写 JSON 的转义
+// 一旦错一处就废掉整份缓存。改成「一行一条、字段用 \t 分隔、字段内部转义」，
+// 解析失败最多丢一条，不会整份读不出来。
+//
+// 缓存只是**省掉重扫**：版本号不符、头行不对、某行解析不出来，调用方都应该
+// 当作「没有缓存」重新扫——所以这里的容错都往「宁可少信」的方向偏。
+
+/// 缓存格式版本。字段含义一变就 +1，老缓存自动作废。
+pub const CACHE_VERSION: u32 = 1;
+/// 头行
+const CACHE_HEAD: &str = "markdocs-index";
+/// 每条记录的字段数
+const CACHE_FIELDS: usize = 9;
+
+/// 字段内的转义：`\` `\t` `\n` `\r` 走两个字符。
+fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn unesc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// 把一批条目编成落盘文本。
+pub fn encode_cache(files: &[FileEntry]) -> String {
+    let mut out = format!("{CACHE_HEAD}\t{CACHE_VERSION}\n");
+    for f in files {
+        let headings = f
+            .headings
+            .iter()
+            .map(|(i, t)| format!("{i}\u{1e}{}", esc(t)))
+            .collect::<Vec<_>>()
+            .join("\u{1f}");
+        // `fields` 是 HashMap：排序一下，保证同样内容编出来的文本一字不差
+        // （调用方靠「新文本 == 旧文本」判断要不要写盘）
+        let mut field_pairs: Vec<(&String, &String)> = f.fields.iter().collect();
+        field_pairs.sort();
+        let fields = field_pairs
+            .iter()
+            .map(|(k, v)| format!("{}\u{1e}{}", esc(k), esc(v)))
+            .collect::<Vec<_>>()
+            .join("\u{1f}");
+        let wikis = f
+            .wikis
+            .iter()
+            .map(|(i, t)| format!("{i}\u{1e}{}", esc(t)))
+            .collect::<Vec<_>>()
+            .join("\u{1f}");
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            esc(&f.path.to_string_lossy()),
+            f.mtime.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+            f.size.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+            f.hash,
+            esc(&f.title),
+            headings,
+            esc(&f.text),
+            fields,
+            wikis,
+        ));
+    }
+    out
+}
+
+/// 读回落盘文本。版本不符或头行不对返回 `None`（调用方整份重扫）。
+pub fn decode_cache(text: &str) -> Option<Vec<FileEntry>> {
+    let mut lines = text.lines();
+    let head = lines.next()?;
+    let (kind, ver) = head.split_once('\t')?;
+    if kind != CACHE_HEAD || ver.trim().parse::<u32>().ok() != Some(CACHE_VERSION) {
+        return None;
+    }
+    let mut files = Vec::new();
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() != CACHE_FIELDS {
+            continue;
+        }
+        let num = |s: &str| -> Option<u64> {
+            if s == "-" {
+                None
+            } else {
+                s.parse::<u64>().ok()
+            }
+        };
+        let Some(hash) = parts[3].parse::<u64>().ok() else {
+            continue;
+        };
+        let pairs = |s: &str| -> Vec<(usize, String)> {
+            if s.is_empty() {
+                return Vec::new();
+            }
+            s.split('\u{1f}')
+                .filter_map(|item| {
+                    let (i, t) = item.split_once('\u{1e}')?;
+                    Some((i.parse::<usize>().ok()?, unesc(t)))
+                })
+                .collect()
+        };
+        let fields: HashMap<String, String> = if parts[7].is_empty() {
+            HashMap::new()
+        } else {
+            parts[7]
+                .split('\u{1f}')
+                .filter_map(|item| {
+                    let (k, v) = item.split_once('\u{1e}')?;
+                    Some((unesc(k), unesc(v)))
+                })
+                .collect()
+        };
+        files.push(FileEntry {
+            path: PathBuf::from(unesc(parts[0])),
+            mtime: num(parts[1]),
+            size: num(parts[2]),
+            hash,
+            title: unesc(parts[4]),
+            headings: pairs(parts[5]),
+            text: unesc(parts[6]),
+            fields,
+            wikis: pairs(parts[8]),
+        });
+    }
+    Some(files)
 }
 
 /// 扁平 frontmatter：只认顶部 `---` 之间的 `key: value`。
@@ -1079,6 +1244,56 @@ mod tests {
     fn fnv_is_stable() {
         assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
         assert_ne!(fnv1a(b"a"), fnv1a(b"b"));
+    }
+
+    #[test]
+    fn cache_roundtrips_awkward_text() {
+        // 正文里有换行、制表符、反斜杠、中文——落盘再读回来必须一字不差
+        let src = "# 标题\n\n第一行\t带制表符\n第二行 C:\\path\\to\n\n见 [[乙|别名]]\n";
+        let mut e = entry("甲.md", src);
+        e.fields
+            .insert("tag".to_string(), "值\\有反斜杠".to_string());
+        let back = decode_cache(&encode_cache(&[e.clone()])).expect("能读回");
+        assert_eq!(back.len(), 1);
+        let b = &back[0];
+        assert_eq!(b.path, e.path);
+        assert_eq!(b.title, e.title);
+        assert_eq!(b.text, e.text);
+        assert_eq!(b.headings, e.headings);
+        assert_eq!(b.fields, e.fields);
+        assert_eq!(b.wikis, e.wikis);
+        assert_eq!(b.mtime, e.mtime);
+        assert_eq!(b.size, e.size);
+        assert_eq!(b.hash, e.hash);
+    }
+
+    #[test]
+    fn cache_rejects_other_versions_and_junk_lines() {
+        assert!(decode_cache("").is_none());
+        assert!(
+            decode_cache("markdocs-index\t99\n").is_none(),
+            "版本不符要整份丢"
+        );
+        assert!(decode_cache("别的东西\t1\n").is_none());
+        // 坏行只丢那一行，不发散
+        let good = encode_cache(&[entry("a.md", "# a\n")]);
+        let mut text = good.clone();
+        text.push_str("太短的坏行\n");
+        let files = decode_cache(&text).expect("头行是好的");
+        assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn cache_keeps_index_searchable() {
+        let files = vec![
+            entry("a.md", "# 排版缓存\n\n正文\n"),
+            entry("b.md", "# 别的\n\n这里提到排版缓存\n"),
+        ];
+        let back = decode_cache(&encode_cache(&files)).unwrap();
+        let idx = WorkspaceIndex::build(back);
+        let hits = idx.search("排版缓存");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].file, 0, "标题命中仍排在前");
     }
 
     #[test]
