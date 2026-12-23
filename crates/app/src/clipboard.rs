@@ -78,6 +78,8 @@ pub(crate) fn write(cx: &App, md: &str, html: Option<&str>) {
         }
     }
     // 非 Windows，或者 Win32 那一步没成功：至少把纯文本放进去
+    // （CF_HTML 只有 Windows 能带，别的平台这个参数就用不上）
+    let _ = html;
     let _ = &cx;
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(md.to_string()));
 }
