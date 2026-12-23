@@ -2,38 +2,38 @@
   "schema": 1,
   "releases": [
     {
-      "version": "0.2.20",
-      "date": "2026-12-23T09:03:03Z",
+      "version": "0.2.21",
+      "date": "2026-12-23T10:50:52Z",
       "assets": [
         {
-          "name": "MarkDocs-0.2.20-linux-arm64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.20/MarkDocs-0.2.20-linux-arm64.tar.gz",
-          "digest": "sha256:b4838e7cbe07bfaa5e5eba3d2aafdda4a202b724be7ea80689ddd289a87b3661"
+          "name": "MarkDocs-0.2.21-linux-arm64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.21/MarkDocs-0.2.21-linux-arm64.tar.gz",
+          "digest": "sha256:9a35becf6f13ac51e8e843b72262da05d22482773d0e1d4af9723ec564719469"
         },
         {
-          "name": "MarkDocs-0.2.20-linux-x64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.20/MarkDocs-0.2.20-linux-x64.tar.gz",
-          "digest": "sha256:2b0e63a1c3a87621efc032c176a837ce192d214dd1871a2dd97d21ed90d524e0"
+          "name": "MarkDocs-0.2.21-linux-x64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.21/MarkDocs-0.2.21-linux-x64.tar.gz",
+          "digest": "sha256:67864ae076716576ce3878de35fcc94cc120f100062cd7debddbcd22d322820e"
         },
         {
-          "name": "MarkDocs-0.2.20-mac-arm64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.20/MarkDocs-0.2.20-mac-arm64.tar.gz",
-          "digest": "sha256:d176ed49c8e11108afd869678c6108ab0bf19e9704c46fb631d9ea3170fb98e8"
+          "name": "MarkDocs-0.2.21-mac-arm64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.21/MarkDocs-0.2.21-mac-arm64.tar.gz",
+          "digest": "sha256:e7b1095dd002038b4f22445de254cfead6d3194451813dc93e4061b5260262b6"
         },
         {
-          "name": "MarkDocs-0.2.20-mac-x64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.20/MarkDocs-0.2.20-mac-x64.tar.gz",
-          "digest": "sha256:450d3ab6855392a2070c0a85c50c1a61c5eb7f6bf0ad823e8c57c35f5fed72ac"
+          "name": "MarkDocs-0.2.21-mac-x64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.21/MarkDocs-0.2.21-mac-x64.tar.gz",
+          "digest": "sha256:9d591820e10ba4367033f8ec4939f92dc24a213023f48407b821e389ae5cd574"
         },
         {
-          "name": "MarkDocs-0.2.20-win64-arm64.zip",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.20/MarkDocs-0.2.20-win64-arm64.zip",
-          "digest": "sha256:2686abc2f34a1b5ff506fb6dd8b4cef9c865f267803211113dcf729a194c49a6"
+          "name": "MarkDocs-0.2.21-win64-arm64.zip",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.21/MarkDocs-0.2.21-win64-arm64.zip",
+          "digest": "sha256:03def7f764eac32c10b098f56fc99215d42bf1beb7c775a640734f80df94998d"
         },
         {
-          "name": "MarkDocs-0.2.20-win64.zip",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.20/MarkDocs-0.2.20-win64.zip",
-          "digest": "sha256:f68a78ba698f14c5ec229816785b3451853efab6d5f201fdaa388d7f3a6d1a22"
+          "name": "MarkDocs-0.2.21-win64.zip",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.2.21/MarkDocs-0.2.21-win64.zip",
+          "digest": "sha256:f5e48e636f8bdc990632f295bfda4485fe02c2f5ff75f5b9313030eb77abd8ac"
         }
       ]
     }
