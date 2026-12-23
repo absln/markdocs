@@ -101,6 +101,9 @@ struct BlockRef {
     lines: Vec<LineRef>,
     /// 光标块要显示的语法标记（源字节位置 → 标记文本），其他块为空
     ghost: Vec<(usize, String)>,
+    /// 块级前缀（`# ` 之类）单独拿出来：它不进排版，改在左边空白里画，
+    /// 这样光标进出这一段时正文一个字都不会挪（列表/引用已经有符号，这里为空）
+    lead: String,
     /// 输入法还在组合中的串（源字节位置 → 拼音/候选字）。
     /// 它不在文档里，但要占宽度、要画出来，否则拼音会压在后面的文字上。
     ime: Option<(usize, String)>,
@@ -315,6 +318,24 @@ impl Element for DocElement {
                 } else {
                     Vec::new()
                 };
+                // 块级前缀（`# `、`- `、`> `、`1. `）不参与排版：塞进正文会把整段文字右移，
+                // 光标进出那一下就像「字跳了一下」。列表/引用本来就画了 •/竖线，直接丢掉；
+                // 标题的前缀改到左边空白里画（`lead`），正文一个字都不动。
+                let mut lead = String::new();
+                if idx == active {
+                    let prefix = markdocs_core::inline::block_prefix(block.kind);
+                    if !prefix.is_empty() {
+                        if let Some(i) = ghost
+                            .iter()
+                            .position(|(p, s)| *p == 0 && *s == prefix)
+                        {
+                            ghost.remove(i);
+                            if marker_text(block.kind, block.indent).is_none() {
+                                lead = prefix;
+                            }
+                        }
+                    }
+                }
                 // 脚注定义行：永久显示一个灰色上标标签，读起来就是「¹  说明」
                 if block.kind == BlockKind::FootnoteDef {
                     if let Some(sup) = block.footnotes.first().and_then(|(_, _, label)| {
@@ -430,6 +451,7 @@ impl Element for DocElement {
                     footnotes: block.footnotes.clone(),
                     lines,
                     ghost,
+                    lead,
                     ime,
                     lh,
                     header: layout.header,
@@ -1307,6 +1329,26 @@ impl Element for DocElement {
                         };
                         markers.push((line_top, sm, shift));
                     }
+                    // 标题前缀（`# `）：画在正文左侧的空白里，不占正文宽度。
+                    // 右端贴着正文起点，所以「光标进出这一段」时正文纹丝不动。
+                    if !br.lead.is_empty() {
+                        let w = px(fs() * 0.56) * br.lead.chars().count() as f32;
+                        let run = TextRun {
+                            len: br.lead.len(),
+                            font: base_font.clone(),
+                            color: rgb(th().ghost).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let sm = window.text_system().shape_line(
+                            SharedString::from(br.lead.clone()),
+                            px(fs() * 0.92),
+                            &[run],
+                            None,
+                        );
+                        markers.push((line_top, sm, nest - w.as_f32() - 2.0));
+                    }
 
                     // 任务列表：勾选框画在列表符号那一列，方形 + 已完成时打勾
                     if let BlockKind::Task(done) = br.kind {
@@ -1952,6 +1994,7 @@ mod tests {
             footnotes: Vec::new(),
             lines: Vec::new(),
             ghost: Vec::new(),
+            lead: String::new(),
             ime: None,
             lh: 29.75,
             header: 0.0,
@@ -2016,6 +2059,7 @@ mod tests {
             footnotes: Vec::new(),
             lines: Vec::new(),
             ghost: vec![(1, "**".to_string())],
+            lead: String::new(),
             ime: Some((1, "zh".to_string())),
             lh: 29.75,
             header: 0.0,

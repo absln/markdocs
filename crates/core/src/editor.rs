@@ -548,8 +548,31 @@ impl Editor {
         self.touch(start);
     }
 
+    /// 源码模式的回车：插换行，并按当前行补上前缀（缩进 / 引用 / 列表 / 序号）。
+    ///
+    /// 空条目回车 = 退出这一层，和渲染模式下的行为一致：
+    /// `- ` 后面什么都没有，再回车就退成缩进，不再续一个新条目。
+    fn enter_in_source(&mut self) {
+        let idx = self.caret.block;
+        let Some(block) = self.doc.blocks.get(idx) else {
+            self.insert_text("\n");
+            return;
+        };
+        let at = self.caret.byte.min(block.text.len());
+        let text = block.text.clone();
+        let line_start = text[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let prefix = source_continue_prefix(&text[line_start..at]);
+        self.insert_text(&format!("\n{prefix}"));
+    }
+
     /// 回车：按光标切分块，新块继承类型（列表/引用会续上）。
     pub fn enter(&mut self) {
+        // 整篇源码模式：这里是原文，不是块。回车先看当前这一行是什么，
+        // 该续列表就续 `- `、该续引用就续 `> `，别让人每次手动敲前缀。
+        if self.source_mode {
+            self.enter_in_source();
+            return;
+        }
         self.delete_selection();
         // 表格里的回车是「换行 = 新增一行」，TSV 里就是插 `\n`，不能拆块
         if self.doc.blocks[self.caret.block].kind == BlockKind::Table {
@@ -1369,9 +1392,107 @@ impl Editor {
     }
 }
 
+/// 源码模式下回车要续的前缀：看完当前行是什么，决定下一行该带什么。
+///
+/// 规则（和渲染模式 `enter()` 的块级继承一一对应）：
+/// - 行首缩进原样保留；
+/// - 引用 `> ` / `> > ` 逐层续上，内容空了就退一层；
+/// - 列表 `- ` `* ` `+ ` 续同一个符号，任务项 `- [ ] ` 续未勾选的新项；
+/// - 有序列表 `3. ` / `3) ` 续下一个号；
+/// - 都没有就是普通文字，不补任何东西。
+pub fn source_continue_prefix(line: &str) -> String {
+    let indent_len = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let indent = &line[..indent_len];
+    let mut rest = &line[indent_len..];
+
+    // 引用层：每层一个 `>` 加可选空格
+    let mut quote = String::new();
+    let mut quote_levels = 0usize;
+    loop {
+        let Some(after) = rest.strip_prefix('>') else {
+            break;
+        };
+        quote.push_str("> ");
+        quote_levels += 1;
+        rest = after.strip_prefix(' ').unwrap_or(after);
+    }
+
+    // 列表 / 任务 / 有序：只认一层
+    let (list, content) = split_list_marker(rest);
+    // 条目本身是空的：撤掉最内层那一级（列表撤标记，引用退一层）
+    if content.trim().is_empty() {
+        if !list.is_empty() {
+            return format!("{indent}{quote}");
+        }
+        if quote_levels > 0 {
+            let mut q = "> ".repeat(quote_levels - 1);
+            if q.is_empty() {
+                return indent.to_string();
+            }
+            q.pop();
+            return format!("{indent}{q}");
+        }
+        return indent.to_string();
+    }
+
+    format!("{indent}{quote}{list}")
+}
+
+/// 切出列表标记与余下内容：返回（要续的标记, 余下内容）。
+fn split_list_marker(s: &str) -> (String, &str) {
+    for bullet in ["- ", "* ", "+ "] {
+        if let Some(rest) = s.strip_prefix(bullet) {
+            // 任务项：`- [ ] x` / `- [x] x`
+            for (boxed, out) in [("[ ] ", "- [ ] "), ("[x] ", "- [ ] "), ("[X] ", "- [ ] ")] {
+                if let Some(after) = rest.strip_prefix(boxed) {
+                    return (out.to_string(), after);
+                }
+            }
+            return (bullet.to_string(), rest);
+        }
+    }
+    // 有序列表：`12. x` / `12) x`
+    let digits = s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if digits > 0 {
+        let (num, after) = s.split_at(digits);
+        for sep in [". ", ") "] {
+            if let Some(rest) = after.strip_prefix(sep) {
+                let next = num.parse::<u64>().map(|n| n + 1).unwrap_or(1);
+                return (format!("{next}{sep}"), rest);
+            }
+        }
+    }
+    (String::new(), s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_enter_continues_list_and_quote() {
+        use super::source_continue_prefix as p;
+        assert_eq!(p("- 项目"), "- ");
+        assert_eq!(p("  - 缩进项"), "  - ");
+        assert_eq!(p("3. 第三"), "4. ");
+        assert_eq!(p("> 引用"), "> ");
+        assert_eq!(p("> > 两层"), "> > ");
+        assert_eq!(p("- [x] 做完了"), "- [ ] ");
+        assert_eq!(p("普通一行"), "");
+        // 空条目 = 退出这一层
+        assert_eq!(p("- "), "");
+        assert_eq!(p("> "), "");
+        assert_eq!(p("一"), "");
+    }
+
+    #[test]
+    fn source_enter_inserts_prefix_and_keeps_text() {
+        let mut e = Editor::from_source("- a\n- b\n");
+        // 光标放到第一行末尾
+        e.set_caret(0, 3);
+        e.enter();
+        assert_eq!(e.source_text(), "- a\n- \n- b\n");
+        assert_eq!(e.caret.byte, 6);
+    }
     use crate::model::Lang;
 
     /// 解析时行首缩进要落到块的 `indent` 上（排版和符号绘制都靠它）
