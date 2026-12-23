@@ -56,6 +56,7 @@ pub enum MenuAction {
     Redo,
     Find,
     Replace,
+    ProjectReplace,
     SelectAll,
     Bold,
     UploadImages,
@@ -97,6 +98,7 @@ pub fn label_key(action: MenuAction) -> &'static str {
         MenuAction::Redo => "menu.redo",
         MenuAction::Find => "menu.find",
         MenuAction::Replace => "menu.replace",
+        MenuAction::ProjectReplace => "menu.project_replace",
         MenuAction::SelectAll => "menu.select_all",
         MenuAction::Bold => "menu.bold",
         MenuAction::UploadImages => "menu.upload_images",
@@ -141,6 +143,7 @@ const ALL_ACTIONS: &[MenuAction] = &[
     MenuAction::Redo,
     MenuAction::Find,
     MenuAction::Replace,
+    MenuAction::ProjectReplace,
     MenuAction::SelectAll,
     MenuAction::Bold,
     MenuAction::UploadImages,
@@ -339,6 +342,8 @@ const EDIT_ENTRIES: &[Entry] = &[
     edit("Ctrl+Shift+Z", MenuAction::Redo),
     edit_sep("Ctrl+F", MenuAction::Find),
     edit("Ctrl+H", MenuAction::Replace),
+    // 跨文件批量替换：和「替换」不是一回事（一个改当前这篇，一个改整个项目）
+    edit("Ctrl+Shift+H", MenuAction::ProjectReplace),
     edit_sep("Ctrl+A", MenuAction::SelectAll),
     edit_sep("Ctrl+B", MenuAction::Bold),
     // 本地图 → 图床（PicGo）。放在编辑组尾部：它改的是文档内容
@@ -395,7 +400,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 33, "菜单动作总数变化时同步更新这里");
+        assert_eq!(seen.len(), 34, "菜单动作总数变化时同步更新这里");
         assert_eq!(
             seen.len(),
             ALL_ACTIONS.len(),

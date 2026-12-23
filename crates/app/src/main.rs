@@ -51,6 +51,7 @@ mod palette;
 mod pdf;
 mod persist;
 mod picgo;
+mod projfind;
 mod render;
 mod settings;
 mod single;
@@ -107,6 +108,7 @@ actions!(
         FindPrev,
         Replace,
         ReplaceAll,
+        ProjectReplace,
         Escape,
         Indent,
         Outdent,
@@ -256,6 +258,8 @@ struct MarkDocs {
     replace_with: String,
     /// 替换面板里焦点：0 = 查找串，1 = 替换串
     replace_focus: u8,
+    /// 项目级替换面板（跨文件）：作用范围、勾选、选中行
+    projfind: projfind::ProjFind,
     /// 任务列表勾选框的命中区域（窗口坐标 → 块序号），每帧 prepaint 时刷新
     task_boxes: Vec<(usize, Bounds<Pixels>)>,
     /// 代码块头部条（整条 = 折叠/展开）的命中区域
@@ -447,6 +451,21 @@ impl MarkDocs {
 
     /// 重算命中并跳到第一个
     fn refind(&mut self) {
+        // 项目范围：命中从磁盘扫描来，文档里的命中列表作废
+        if self.projfind.project {
+            self.search_hits.clear();
+            self.search_cur = 0;
+            let root = self.project_root.clone().or_else(|| {
+                self.path
+                    .as_ref()
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            });
+            if let Some(root) = root {
+                let q = self.search_query.clone();
+                self.projfind.recompute(&root, &q);
+            }
+            return;
+        }
         self.search_hits = if self.search_query.is_empty() {
             Vec::new()
         } else {
@@ -467,6 +486,7 @@ impl MarkDocs {
         self.search_open = true;
         self.replace_open = false;
         self.replace_focus = 0;
+        self.projfind.close();
         self.refind();
         cx.notify();
     }
@@ -476,7 +496,92 @@ impl MarkDocs {
         self.search_open = true;
         self.replace_open = true;
         self.replace_focus = 0;
+        self.projfind.leave_project();
         self.refind();
+        cx.notify();
+    }
+
+    /// Ctrl+Shift+H：整个项目的查找替换（跨文件，面板里带「文件 / 命中」结果列表）
+    fn project_replace(&mut self, _: &ProjectReplace, _: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = true;
+        self.replace_open = true;
+        self.replace_focus = 0;
+        self.projfind.enter_project();
+        self.refind();
+        cx.notify();
+    }
+
+    /// 切换替换的作用范围：当前文档 ↔ 整个项目
+    fn toggle_replace_scope(&mut self, cx: &mut Context<Self>) {
+        if self.projfind.project {
+            self.projfind.leave_project();
+            self.status = Some("替换范围：当前文档".to_string());
+        } else {
+            self.projfind.enter_project();
+            self.status = Some("替换范围：整个项目（Ctrl+Enter 执行）".to_string());
+        }
+        self.refind();
+        cx.notify();
+    }
+
+    /// 把项目替换计划真正写到磁盘：先拦未保存改动，写完重载被改过的文档
+    fn apply_project_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_query.is_empty() {
+            return;
+        }
+        // 编辑器里有没保存的改动时不能动磁盘：替换完再 Ctrl+S 会把改好的部分又盖回去
+        let dirty = self.editor.revision != self.saved_rev
+            || self.tabs.iter().flatten().any(|d| d.is_dirty());
+        if dirty {
+            self.status = Some("有未保存的改动：先 Ctrl+S 保存，再替换整个项目".to_string());
+            cx.notify();
+            return;
+        }
+        let Some(root) = self.project_root.clone().or_else(|| {
+            self.path
+                .as_ref()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        }) else {
+            self.status = Some("当前文档不在项目里，没法替换整个项目".to_string());
+            cx.notify();
+            return;
+        };
+        let with = self.replace_with.clone();
+        let query = self.search_query.clone();
+        let msg = self
+            .projfind
+            .apply(&with, &projfind::backup_dir(), &root, &query);
+        let written = self.projfind.written.clone();
+
+        // 被改过的文档重新从磁盘读一遍：不清掉的话编辑器里还是旧内容，再保存就白改了
+        if let Some(p) = self.path.clone() {
+            if written.iter().any(|w| w == &p) {
+                if let Ok(src) = std::fs::read_to_string(&p) {
+                    let base = self.base_dir.clone();
+                    self.editor = build_editor(window, &src, base.as_deref(), Some(&p));
+                    self.saved_rev = self.editor.revision;
+                    self.disk_seen = mtime_of(&p).map(|m| (p.clone(), m));
+                    self.images.clear();
+                    self.image_pending.clear();
+                    self.last_caret = None;
+                }
+            }
+        }
+        for t in self.tabs.iter_mut() {
+            let Some(d) = t else { continue };
+            let Some(p) = d.path.clone() else { continue };
+            if !written.contains(&p) {
+                continue;
+            }
+            let Ok(src) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let base = d.base_dir.clone();
+            d.editor = build_editor(window, &src, base.as_deref(), Some(&p));
+            d.saved_rev = d.editor.revision;
+        }
+        self.search_hits.clear();
+        self.status = Some(msg);
         cx.notify();
     }
 
@@ -512,9 +617,13 @@ impl MarkDocs {
         };
     }
 
-    /// Ctrl+Enter：全部替换（整篇一条撤销）
-    fn replace_all(&mut self, _: &ReplaceAll, _: &mut Window, cx: &mut Context<Self>) {
+    /// Ctrl+Enter：全部替换（整篇一条撤销；项目范围时是跨文件批量替换）
+    fn replace_all(&mut self, _: &ReplaceAll, window: &mut Window, cx: &mut Context<Self>) {
         if !self.replace_open || self.search_query.is_empty() {
+            return;
+        }
+        if self.projfind.project {
+            self.apply_project_replace(window, cx);
             return;
         }
         let n = self
@@ -567,6 +676,7 @@ impl MarkDocs {
         self.replace_open = false;
         self.replace_with.clear();
         self.replace_focus = 0;
+        self.projfind.close();
     }
 
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
@@ -1162,6 +1272,7 @@ impl MarkDocs {
             menu::MenuAction::Redo => self.redo(&Redo, window, cx),
             menu::MenuAction::Find => self.find(&Find, window, cx),
             menu::MenuAction::Replace => self.replace(&Replace, window, cx),
+            menu::MenuAction::ProjectReplace => self.project_replace(&ProjectReplace, window, cx),
             menu::MenuAction::SelectAll => self.select_all(&SelectAll, window, cx),
             menu::MenuAction::Bold => self.toggle_bold(&ToggleBold, window, cx),
             menu::MenuAction::UploadImages => self.upload_images(cx),
@@ -1434,6 +1545,12 @@ impl MarkDocs {
             }
             return;
         }
+        // 项目替换面板：回车 = 勾/取消勾选中的那一行
+        if self.projfind.project && self.projfind.plan.is_some() {
+            self.projfind.toggle_cur();
+            cx.notify();
+            return;
+        }
         // 替换面板：焦点在「替换为」时回车 = 替换这一处并跳到下一个
         if self.replace_open && self.replace_focus == 1 {
             self.replace_current();
@@ -1467,6 +1584,11 @@ impl MarkDocs {
         cx.notify();
     }
     fn up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        if self.projfind.project && self.projfind.plan.is_some() {
+            self.projfind.move_by(-1);
+            cx.notify();
+            return;
+        }
         if self.palette.open {
             self.palette.prev();
             cx.notify();
@@ -1481,6 +1603,11 @@ impl MarkDocs {
         cx.notify();
     }
     fn down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+        if self.projfind.project && self.projfind.plan.is_some() {
+            self.projfind.move_by(1);
+            cx.notify();
+            return;
+        }
         if self.palette.open {
             self.palette.next();
             cx.notify();
@@ -3262,6 +3389,7 @@ fn main() {
             KeyBinding::new("ctrl-f", Find, None),
             KeyBinding::new("shift-enter", FindPrev, None),
             KeyBinding::new("ctrl-h", Replace, None),
+            KeyBinding::new("ctrl-shift-h", ProjectReplace, None),
             KeyBinding::new("ctrl-enter", ReplaceAll, None),
             KeyBinding::new("escape", Escape, None),
             KeyBinding::new("tab", Indent, None),
@@ -3367,6 +3495,7 @@ fn main() {
                     rename_open: false,
                     rename_buf: String::new(),
                     replace_focus: 0,
+                    projfind: projfind::ProjFind::default(),
                     task_boxes: Vec::new(),
                     fold_boxes: Vec::new(),
                     lang_boxes: Vec::new(),
@@ -3659,6 +3788,21 @@ fn main() {
                             v.save_to(p);
                             cx.notify();
                         }
+                    });
+                }
+                // 调试入口：MARKDOCS_PROJREPLACE="查询|替换为" 启动即打开项目替换面板
+                // 并扫一遍（物理按键抢不到前台时，验证面板布局只能走这里）
+                if let Ok(spec) = std::env::var("MARKDOCS_PROJREPLACE") {
+                    let (q, w) = spec.split_once('|').unwrap_or((spec.as_str(), ""));
+                    let q = q.to_string();
+                    let w = w.to_string();
+                    view.update(cx, |v, cx| {
+                        v.project_replace(&ProjectReplace, window, cx);
+                        v.search_query = q;
+                        v.replace_with = w;
+                        v.replace_focus = 1;
+                        v.refind();
+                        cx.notify();
                     });
                 }
                 // 调试入口：MARKDOCS_IME="zhong" 启动即进入输入法组合态。

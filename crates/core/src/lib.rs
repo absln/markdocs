@@ -27,6 +27,7 @@ pub mod mermaid;
 pub mod model;
 pub mod offsets;
 pub mod project;
+pub mod project_replace;
 
 pub use editor::{Caret, Editor};
 pub use highlight::{CodeToken, code_tokens};

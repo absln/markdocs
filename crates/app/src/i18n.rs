@@ -41,6 +41,11 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("menu.redo", "重做", "Redo"),
     ("menu.find", "查找", "Find"),
     ("menu.replace", "查找替换", "Find & Replace"),
+    (
+        "menu.project_replace",
+        "在整个项目中替换",
+        "Replace in Project",
+    ),
     ("menu.select_all", "全选", "Select All"),
     ("menu.bold", "加粗", "Bold"),
     (

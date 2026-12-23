@@ -221,6 +221,7 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::find))
             .on_action(cx.listener(Self::find_prev_action))
             .on_action(cx.listener(Self::replace))
+            .on_action(cx.listener(Self::project_replace))
             .on_action(cx.listener(Self::replace_all))
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::indent))
@@ -1656,12 +1657,16 @@ impl Render for MarkDocs {
             // 不加遮罩——照着面板改正文是常见动作，遮住就干不了了。
             .child(if self.search_open && !self.pending_close {
                 let n = self.search_hits.len();
-                let hits = if n == 0 {
+                let hits = if self.projfind.project {
+                    self.projfind.summary()
+                } else if n == 0 {
                     "0/0".to_string()
                 } else {
                     format!("{}/{}", self.search_cur + 1, n)
                 };
-                let tab_hint = if self.replace_open {
+                let tab_hint = if self.projfind.project {
+                    "↑↓ 选行 · Enter 勾/取消 · Ctrl+Enter 替换选中的 · Esc 关闭"
+                } else if self.replace_open {
                     "Tab 切换 · Ctrl+Enter 全部替换 · Esc 关闭"
                 } else {
                     "Ctrl+H 替换 · Esc 关闭"
@@ -1670,7 +1675,7 @@ impl Render for MarkDocs {
                     .absolute()
                     .top(px(52.0))
                     .right(px(24.0))
-                    .w(px(440.0))
+                    .w(px(if self.projfind.project { 620.0 } else { 440.0 }))
                     .p_2()
                     .rounded(px(8.0))
                     .bg(rgb(th().on_accent))
@@ -1718,6 +1723,38 @@ impl Render for MarkDocs {
                                     .text_xs()
                                     .text_color(rgb(if n == 0 { th().muted } else { th().accent }))
                                     .child(hits),
+                            )
+                            // 作用范围开关：当前文档 ↔ 整个项目（换的只是命中从哪来）
+                            .child(
+                                div()
+                                    .id("md-replace-scope")
+                                    .occlude()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(rgb(if self.projfind.project {
+                                        th().accent
+                                    } else {
+                                        th().code_bg
+                                    }))
+                                    .hover(|s| s.bg(rgb(th().status_sep)))
+                                    .text_xs()
+                                    .text_color(rgb(if self.projfind.project {
+                                        th().on_accent
+                                    } else {
+                                        th().muted
+                                    }))
+                                    .child(if self.projfind.project {
+                                        "整个项目"
+                                    } else {
+                                        "当前文档"
+                                    })
+                                    .on_click(cx.listener(
+                                        |this, _: &gpui::ClickEvent, _, cx| {
+                                            this.toggle_replace_scope(cx);
+                                        },
+                                    )),
                             )
                             .child(
                                 div()
@@ -1843,7 +1880,15 @@ impl Render for MarkDocs {
                                         .hover(|s| s.bg(rgb(th().status_sep)))
                                         .text_xs()
                                         .text_color(rgb(th().text))
-                                        .child("全部")
+                                        .child(if self.projfind.project {
+                                            format!(
+                                                "替换 {} 篇 {} 处",
+                                                self.projfind.picked_files(),
+                                                self.projfind.picked()
+                                            )
+                                        } else {
+                                            "全部".to_string()
+                                        })
                                         .on_click(cx.listener(
                                             |this, _: &gpui::ClickEvent, window, cx| {
                                                 this.replace_all(&ReplaceAll, window, cx);
@@ -1853,11 +1898,150 @@ impl Render for MarkDocs {
                                 ),
                         );
                 }
+                // 项目范围的结果列表：文件行（整篇全勾/全不勾）+ 命中行（单处勾选）
+                if self.projfind.project {
+                    let mut list = div().flex().flex_col().gap_1().pt_1();
+                    let start = self.projfind.scroll();
+                    for (i, row) in self.projfind.rows().iter().enumerate() {
+                        let idx = start + i;
+                        let selected = idx == self.projfind.cur;
+                        match row {
+                            projfind::Row::File {
+                                name,
+                                dir,
+                                count,
+                                picked,
+                                ..
+                            } => {
+                                let all_on = picked == count;
+                                list = list.child(
+                                    div()
+                                        .id(("md-proj-file", idx))
+                                        .occlude()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .px_1()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(rgb(if selected {
+                                            th().code_bg
+                                        } else {
+                                            th().on_accent
+                                        }))
+                                        .on_click(cx.listener(
+                                            move |this, _: &gpui::ClickEvent, _, cx| {
+                                                this.projfind.click(idx);
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(if all_on {
+                                                    th().accent
+                                                } else {
+                                                    th().muted
+                                                }))
+                                                .child(if all_on { "☑" } else { "☐" }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(rgb(th().text))
+                                                .child(name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(rgb(th().muted))
+                                                .child(dir.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(th().muted))
+                                                .child(format!("{picked}/{count}")),
+                                        ),
+                                );
+                            }
+                            projfind::Row::Hit {
+                                line, preview, on, ..
+                            } => {
+                                list = list.child(
+                                    div()
+                                        .id(("md-proj-hit", idx))
+                                        .occlude()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .pl(px(18.0))
+                                        .pr_1()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(rgb(if selected {
+                                            th().code_bg
+                                        } else {
+                                            th().on_accent
+                                        }))
+                                        .on_click(cx.listener(
+                                            move |this, _: &gpui::ClickEvent, _, cx| {
+                                                this.projfind.click(idx);
+                                                cx.notify();
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(if *on {
+                                                    th().accent
+                                                } else {
+                                                    th().muted
+                                                }))
+                                                .child(if *on { "☑" } else { "☐" }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(th().muted))
+                                                .child(format!("{line}")),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(rgb(if *on {
+                                                    th().text
+                                                } else {
+                                                    th().muted
+                                                }))
+                                                .child(preview.clone()),
+                                        ),
+                                );
+                            }
+                        }
+                    }
+                    panel = panel.child(list);
+                }
+                let footer = if self.projfind.project {
+                    format!("↑↓ 选行 · Enter 勾选 · {tab_hint}")
+                } else {
+                    format!("Enter 下一个 · {tab_hint}")
+                };
                 panel.child(
                     div()
                         .text_xs()
                         .text_color(rgb(th().muted))
-                        .child(format!("Enter 下一个 · {tab_hint}")),
+                        .child(footer),
                 )
             } else {
                 div()
