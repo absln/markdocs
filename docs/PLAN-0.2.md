@@ -1,5 +1,7 @@
 # MarkDocs 0.2 规划：窗口形态 + Velotype 借鉴
 
+> **已归档（2026-12-23）**：0.2 系列的活已发到 0.2.20，剩余项见 `FEATURE_SCOPE.md` 第四节。
+
 > 起点：`e7ec91c`（0.1.1 + 真 PDF 导出）。本文件只排**借鉴来的活**，原有路线图（`ROADMAP.md`）不动。
 > 两个来源：`manyougz/velotype`（深读清单见对话）与 `D:\dev\DbGlass`（自绘标题栏 / 窗口控件）。
 > 约束：Windows 单平台优先；gpui 固定 `=0.3.0`；不引入自研 PDF 引擎；不做块级 widget 重写。
