@@ -1,8 +1,9 @@
 # 单平台构建（reusable）：release.yml 里每个平台调一次。
 #
-# 拆出来的原因只有一个：macOS 的两条腿要能被「仓库变量 BUILD_MAC=1」整体关掉。
-# 作业级 `if` 里不能引用 `matrix`（策略还没展开），所以关不掉的矩阵没法按平台跳过；
-# 拆成两个作业、各自矩阵、各自一个 `if`，才既保留单份步骤又不挡 Windows / Linux。
+# 四个平台各调一次；macOS 的两条腿（Intel / Apple Silicon）共用同一个 Intel runner，
+# arm64 那条靠 `target: aarch64-apple-darwin` 交叉编译出来——Apple Silicon 的 runner（macos-15）
+# 实测常排十几分钟后被判「作业取消」，靠不住。
+# 作业级 `if` 里既不能引用 `matrix`，引用 `vars` 也会让作业被静默跳过，所以这里不写任何 `if`。
 #
 # 步骤内容与原先 release.yml 的 build 完全一致，契约见 docs/RELEASE.md。
 name: build-one
@@ -19,6 +20,12 @@ on:
       archive:
         required: true
         type: string
+      # 交叉编译目标，留空就是本机架构。macOS 的 arm64 包就靠它出：
+      # 在 macos-15-intel（x86_64）上加 aarch64-apple-darwin 目标编一份。
+      target:
+        required: false
+        type: string
+        default: ''
 
 jobs:
   build:
@@ -51,13 +58,18 @@ jobs:
         shell: pwsh
         run: ./scripts/ci/locate-fxc.ps1
 
+      - name: Add the extra rustc target
+        if: inputs.target != ''
+        shell: pwsh
+        run: rustup target add ${{ inputs.target }}
+
       # 编译 + 打包 + 出清单，和本机 `scripts/release.ps1` 完全同一条路。
       # 失败时把日志尾巴打成注解：完整日志要登录才能下，注解匿名可读，排障不用猜。
       - name: Build and package
         shell: pwsh
         run: |
           try {
-            ./scripts/release.ps1 -Platform ${{ inputs.platform }} -Archive ${{ inputs.archive }} *>&1 |
+            ./scripts/release.ps1 -Platform ${{ inputs.platform }} -Archive ${{ inputs.archive }} -Target '${{ inputs.target }}' *>&1 |
               Tee-Object -FilePath build.log
             if ($LASTEXITCODE -ne 0) { throw "release.ps1 退出码 $LASTEXITCODE" }
           } catch {

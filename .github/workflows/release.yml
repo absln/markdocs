@@ -69,15 +69,15 @@ jobs:
       platform: mac-x64
       archive: tar.gz
 
-  # Apple Silicon 的 runner（macos-15）常常排十几分钟后被判「作业取消」——runner 没分配上就超时。
-  # 所以这条腿允许失败：抢不到 arm64 时照样发 Intel 包（Apple Silicon 上走 Rosetta 也能用）。
+  # arm64 不用 Apple Silicon 的 runner（macos-15 实测常排十几分钟后被判「作业取消」），
+  # 直接在 Intel runner 上交叉编译：加 aarch64-apple-darwin 目标，其余步骤一模一样。
   build-mac-arm64:
     name: build (mac-arm64)
-    continue-on-error: true
     uses: ./.github/workflows/build-one.yml
     with:
-      os: macos-15
+      os: macos-15-intel
       platform: mac-arm64
+      target: aarch64-apple-darwin
       archive: tar.gz
 
   publish:

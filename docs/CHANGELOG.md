@@ -2,6 +2,17 @@
 
 版本号跟着 `Cargo.toml` 走，按 [SemVer](https://semver.org/lang/zh-CN/)：`0.x` 阶段认为「已能日常使用」才发 `1.0`。
 
+## 0.2.19（2026-12-23）
+
+**Apple Silicon 的原生包出来了**，而且不再依赖 Apple Silicon 的 runner。
+
+- `macos-15`（Apple Silicon）那个 runner 实测靠不住：连续几次都是排队十几分钟后被判「作业取消」，
+  从头到尾没分配上机器。改成在 **`macos-15-intel`** 上交叉编译：`rustup target add aarch64-apple-darwin`，
+  `cargo build --release --target aarch64-apple-darwin`，产物落在 `target/aarch64-apple-darwin/release`。
+- `build-one.yml` 新增可选输入 `target`，`release.ps1` 新增 `-Target`：取二进制的路径统一走 `$binRoot`，
+  打包/Info.plist/tar 逻辑一行没改。
+- 结果：一条 Intel runner 同时出 `mac-x64` 和 `mac-arm64`（原生，不需要 Rosetta）。
+
 ## 0.2.18（2026-12-22）
 
 **macOS 包终于出得来了**：这台账号能用的是 `macos-15` 与 `macos-15-intel` 两个 runner

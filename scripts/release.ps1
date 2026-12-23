@@ -19,6 +19,9 @@ param(
     [string]$Platform = "",
     [ValidateSet('zip', 'tar.gz')]
     [string]$Archive = 'zip',
+    # 交叉编译目标（如 aarch64-apple-darwin）：给了就在 Intel 的 mac runner 上出 arm64 包，
+    # 产物落在 target/<triple>/release 下，所以下面所有取二进制的路径都跟着 $binRoot 走。
+    [string]$Target = '',
     [string]$Notes = ""
 )
 
@@ -93,11 +96,13 @@ if (-not $SkipBuild) {
     # 直接 splat 进原生命令时 PowerShell 会按字符拆开，cargo 只看到一个 "-"。这里先拼成数组。
     $offlineArgs = if ($env:CI) { @() } else { @('--offline') }
     $buildArgs = @('build') + @($offlineArgs) + @('--release')
+    if ($Target) { $buildArgs += @('--target', $Target) }
     foreach ($pkg in $cfg.Packages) { $buildArgs += @('-p', $pkg) }
     cargo @buildArgs
     if ($LASTEXITCODE -ne 0) { throw "cargo build 失败（$LASTEXITCODE）" }
 }
 
+$binRoot = if ($Target) { "target/$Target/release" } else { 'target/release' }
 $built = "$(Get-Date -Format 'yyyy-MM-dd') · 分支 $branch · 提交 $commit"
 $stage = "stage/$name"
 if (Test-Path 'stage') { Remove-Item 'stage' -Recurse -Force }
@@ -117,7 +122,7 @@ New-Item -ItemType Directory -Force -Path $binDir, $resDir | Out-Null
 
 $produced = @()
 foreach ($stem in $cfg.ExeMap.Keys) {
-    $from = "target/release/$stem$ext"
+    $from = "$binRoot/$stem$ext"
     $to = "$($cfg.ExeMap[$stem])$ext"
     if (-not (Test-Path $from)) { throw "缺产物：$from" }
     Copy-Item $from "$binDir/$to"
@@ -164,7 +169,7 @@ if ($isMac) {
 New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
 if ($cfg.DistFlat) {
     foreach ($stem in $cfg.ExeMap.Keys) {
-        Copy-Item "target/release/$stem$ext" "dist/$($cfg.ExeMap[$stem])$ext" -Force
+        Copy-Item "$binRoot/$stem$ext" "dist/$($cfg.ExeMap[$stem])$ext" -Force
     }
     if ($cfg.Readme) { Copy-Item "$stage/$($cfg.ReadmeAs)" "dist/$($cfg.ReadmeAs)" -Force }
 }
@@ -211,7 +216,7 @@ if ($cfg.CopyManifestToRoot) {
 
 if ($Register -and $cfg.RegisterArgs) {
     $firstStem = @($cfg.ExeMap.Keys)[0]
-    $exeForRegister = "target/release/$firstStem$ext"
+    $exeForRegister = "$binRoot/$firstStem$ext"
     Write-Step "注册：$exeForRegister $($cfg.RegisterArgs)"
     & $exeForRegister $cfg.RegisterArgs
 }
