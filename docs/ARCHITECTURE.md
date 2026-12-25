@@ -84,14 +84,19 @@ crates/
 | --- | --- | --- |
 | P0 底座 | 引入 gpui-kit、`gpui_kit::init`、主窗与设置窗包 `Root` | 已完成 |
 | P1 设置窗表单 | 语言 / 主题样式 / 更新源换 kit 的 `Select`，两个是 / 否项换 `Switch` | 已完成 |
-| P2 对话框体系 | 确认类、输入类统一走 `window.open_dialog` + 每帧 reconcile | 待开发 |
+| P2 对话框体系 | 关窗确认已走 `window.open_dialog` + 每帧 reconcile；其余面板（重命名、快速打开等）待迁 | 进行中 |
 | P3 外围组件 | 侧栏树、标签条、菜单改用 kit 组件 | 待开发 |
 | P4 正文区 | 保持自绘 | 边界 |
 
 P1 的落地方式：新增 `crates/app/src/combo.rs`（一个 `ComboBox` 包住 kit 的
 `SelectState` + `Select`，首帧懒建 state、每帧回灌选项与当前值），三处下拉共用它；
 字号与行距仍是 `A−/A+`、`−/+` 步进按钮（那是数值增减，不是多选一）；
-设置窗每帧把 kit 的主题按当前明暗切一次，外置主题里的自定义颜色只影响自绘部分。
+设置窗与主窗每帧把 kit 的主题按当前明暗切一次，外置主题里的自定义颜色只影响自绘部分。
+
+P2 的落地方式：新增 `crates/app/src/dialogs.rs`，`MarkDocs` 上加 `opened_dialog`，
+`render` 开头 `sync_dialog` 把「该显示哪个对话框」对齐到 `Root` 的对话框栈；
+关窗确认（有未保存改动时的取消 / 不保存 / 保存并关闭）已迁过去，遮罩、居中、Esc、
+点遮罩关闭都由组件库负责。其余浮层仍是自绘。
 
 每个阶段的验收口径一致：`cargo check` 零警告、`clippy -D warnings` 干净、`cargo test`
 全过、带 `MARKDOCS_SETTINGS=1` 启动存活，功能行为与迁移前逐项对齐。

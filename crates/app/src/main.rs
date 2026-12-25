@@ -41,6 +41,7 @@ mod changelog;
 mod clipboard;
 mod combo;
 mod console;
+mod dialogs;
 mod drafts;
 mod draw;
 mod fonts;
@@ -273,6 +274,8 @@ struct MarkDocs {
     base_dir: Option<std::path::PathBuf>,
     /// 关窗时发现有未保存改动，挂起关闭并弹确认层
     pending_close: bool,
+    /// 当前挂在 `Root` 对话框栈上的模态对话框（`dialogs.rs` 每帧对齐用）
+    opened_dialog: Option<dialogs::DialogKind>,
     /// 走完确认流程后置位，第二次 `should_close` 直接放行
     force_close: bool,
     /// Ctrl+F 查找面板是否打开（打开时文本输入改喂查询串，不碰文档）
@@ -2306,12 +2309,7 @@ impl MarkDocs {
     }
 
     /// 确认层「保存并关闭」：先落盘，写成功才真的关。
-    fn confirm_save_and_close(
-        &mut self,
-        _: &gpui::ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn close_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 还没路径就没法直接关，转去另存为；存完再关一次就行
         let Some(path) = self.path.clone() else {
             // 别的标签还是脏的就别急着另存为，先把它们写掉
@@ -2367,19 +2365,14 @@ impl MarkDocs {
     }
 
     /// 确认层「不保存」：放弃改动直接关。
-    fn confirm_discard(
-        &mut self,
-        _: &gpui::ClickEvent,
-        window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn close_discard(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
         self.pending_close = false;
         self.force_close = true;
         window.remove_window();
     }
 
     /// 确认层「取消」：回到编辑。
-    fn confirm_cancel(&mut self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_cancel(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.pending_close = false;
         cx.notify();
     }
@@ -3861,7 +3854,8 @@ fn main() {
                     image_budget: IMAGE_DECODE_PER_FRAME,
                     image_pending: Vec::new(),
                     base_dir: base_dir.clone(),
-                    pending_close: false,
+                    pending_close: std::env::var_os("MARKDOCS_CLOSE_PROMPT").is_some(),
+                    opened_dialog: None,
                     force_close: false,
                     search_open: false,
                     palette: palette::Palette::default(),

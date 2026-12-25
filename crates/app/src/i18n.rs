@@ -149,6 +149,21 @@ pub const BASE: &[(&str, &str, &str)] = &[
         "{n} words · {m} in project",
     ),
     ("status.theme", "主题：{name}", "Theme: {name}"),
+    // 关窗确认（有未保存改动时的三选一）
+    ("close.title", "有未保存的改动", "Unsaved Changes"),
+    (
+        "close.one",
+        "{name} 还没保存，关闭会丢掉刚才的修改。",
+        "{name} has unsaved changes. Closing will discard them.",
+    ),
+    (
+        "close.many",
+        "{name} 等 {n} 个标签还没保存，关闭会丢掉刚才的修改。",
+        "{name} and {n} other tabs have unsaved changes. Closing will discard them.",
+    ),
+    ("close.cancel", "取消", "Cancel"),
+    ("close.discard", "不保存", "Don't Save"),
+    ("close.save", "保存并关闭", "Save & Close"),
     // 设置浮层
     ("set.title", "界面", "Interface"),
     ("set.font", "字号", "Text Size"),
@@ -368,6 +383,9 @@ pub fn files() -> Vec<String> {
             Some(p.file_stem()?.to_string_lossy().to_string())
         })
         .filter(|n| !BUILTIN.iter().any(|(id, _)| id == n))
+        // `示例.jsonc` 是 `seed_example` 放的模板，不是一种语言：
+        // 列进下拉就成了「哪来的示例」，照抄模板的人还得先改名才能用。
+        .filter(|n| n != "示例")
         .collect();
     out.sort();
     out
@@ -463,6 +481,7 @@ fn file_of(id: &str) -> Option<std::path::PathBuf> {
 }
 
 /// 目录为空时放一份带注释的语言模板（只有几个键，够照葫芦画瓢）。
+/// 模板本身不算一种语言：`files()` 会把它滤掉，它只是目录里的一份参考。
 pub fn seed_example() {
     let Some(dir) = langs_dir() else { return };
     // 目录不存在 = 还没放过东西，直接建；目录里有文件就别动人家

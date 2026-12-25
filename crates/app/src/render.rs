@@ -19,6 +19,22 @@ impl Render for MarkDocs {
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         );
         theme::follow_system(system_dark);
+        // 模态对话框（关窗确认之类）由 kit 的 `Root` 托管：每帧把状态对齐到它的栈上
+        self.sync_dialog(window, cx);
+        // kit 的组件（对话框、开关、下拉）按它自己的主题上色，只有明 / 暗两档：
+        // 跟着「现在实际画哪套配色」切，外置主题里的自定义颜色只影响自绘部分
+        let kit_dark = theme::is_dark();
+        if gpui_kit::component::Theme::global(cx).is_dark() != kit_dark {
+            gpui_kit::component::Theme::change(
+                if kit_dark {
+                    gpui_kit::component::ThemeMode::Dark
+                } else {
+                    gpui_kit::component::ThemeMode::Light
+                },
+                Some(window),
+                cx,
+            );
+        }
         // 空间不够时先让品牌名（纯装饰）让位，把宽度留给标签：
         // ☰ 图标 40 + 品牌 96 + 按钮 138 之后，标签区不足 300 就把品牌收起来。
         let menus_w = window_chrome::ICON_BTN_W;
@@ -1478,98 +1494,6 @@ impl Render for MarkDocs {
                         }),
                     )
                     .child(panel)
-            } else {
-                div()
-            })
-            // 关窗确认层：盖在正文之上，三选一
-            .child(if self.pending_close {
-                let file_name = self
-                    .path
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "未命名文档".to_string());
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgba(th().mask))
-                    .child(
-                        div()
-                            .w(px(380.0))
-                            .p_5()
-                            .rounded(px(10.0))
-                            .bg(rgb(th().on_accent))
-                            .shadow_lg()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(rgb(th().text))
-                                    .child("有未保存的改动"),
-                            )
-                            .child(div().text_sm().text_color(rgb(th().muted)).child({
-                                let n = self.dirty_tab_count();
-                                if n > 1 {
-                                    format!(
-                                        "{file_name} 等 {n} 个标签还没保存，关闭会丢掉刚才的修改。"
-                                    )
-                                } else {
-                                    format!("{file_name} 还没保存，关闭会丢掉刚才的修改。")
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id("md-cancel")
-                                            .px_3()
-                                            .py_1()
-                                            .rounded(px(6.0))
-                                            .cursor_pointer()
-                                            .text_sm()
-                                            .text_color(rgb(th().text))
-                                            .hover(|s| s.bg(rgb(th().code_bg)))
-                                            .child("取消")
-                                            .on_click(cx.listener(Self::confirm_cancel)),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("md-discard")
-                                            .px_3()
-                                            .py_1()
-                                            .rounded(px(6.0))
-                                            .cursor_pointer()
-                                            .text_sm()
-                                            .text_color(rgb(th().danger))
-                                            .hover(|s| s.bg(rgb(th().code_bg)))
-                                            .child("不保存")
-                                            .on_click(cx.listener(Self::confirm_discard)),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("md-save-close")
-                                            .px_3()
-                                            .py_1()
-                                            .rounded(px(6.0))
-                                            .cursor_pointer()
-                                            .text_sm()
-                                            .text_color(rgb(th().on_accent))
-                                            .bg(rgb(th().accent))
-                                            .hover(|s| s.bg(rgb(th().accent_hover)))
-                                            .child("保存并关闭")
-                                            .on_click(cx.listener(Self::confirm_save_and_close)),
-                                    ),
-                            ),
-                    )
             } else {
                 div()
             })

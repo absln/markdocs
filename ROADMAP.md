@@ -9,8 +9,8 @@
 底座与设置窗表单已经落地（`gpui_kit::init` + 窗口根 `Root`，语言 / 主题样式 / 更新源是三处
 kit 下拉、两个是 / 否项是 kit 开关），剩下的是对话框与外围组件。
 
-1. **对话框体系（P2）**：关于、确认类、输入类统一走 `window.open_dialog` + 每帧 reconcile，
-   不再各写一套浮层。落点 `render.rs`、`settings.rs`、新增 `dialogs.rs`。
+1. **对话框体系（P2，进行中）**：关窗确认已走 `window.open_dialog`；重命名、快速打开这类
+   输入面板还要迁到 kit 的 Dialog，把自绘浮层清干净。落点 `render.rs`、新增 `dialogs.rs`。
 2. **外围组件（P3）**：侧栏树、标签条、菜单换成 kit 组件。落点 `render.rs`、`menu.rs`、`nav.rs`。
 
 正文区保持自绘（见 `ARCHITECTURE.md` 第五节），不在迁移范围。

@@ -42,6 +42,9 @@ pub(crate) fn list() -> Vec<String> {
                 .and_then(|s| s.to_str())
                 .map(|s| s.to_string())
         })
+        // `示例.jsonc` 是 `seed_example` 放的主题模板，不是一套可选主题：
+        // 列进「下一个」里点过去只会得到一套跟内置一样的配色。字段写错时的提示还引用它。
+        .filter(|name| name != "示例")
         .collect();
     out.sort();
     out
