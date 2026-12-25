@@ -77,8 +77,10 @@ pub(crate) struct SettingsWindow {
     focus: FocusHandle,
     /// 正在录制的动作 id（快捷键页点了一下键位之后，下一按键就绑给它）
     recording: Option<&'static str>,
-    /// 录制/改键的提示（冲突、必须带 Ctrl 之类）
+    /// 录制/改键的提示（冲突、必须带 Ctrl 之类）；「关于」页复制完也借这里报一句
     note: Option<String>,
+    /// 「关于」页的更新源下拉展开着吗（点这一块外面就收）
+    source_open: bool,
 }
 
 impl SettingsWindow {
@@ -89,6 +91,8 @@ impl SettingsWindow {
             focus: cx.focus_handle(),
             recording: None,
             note: None,
+            // 调试：`MARKDOCS_DEBUG_SOURCE_BOX=1` 让下拉开局就是展开态（截图验收用）
+            source_open: std::env::var_os("MARKDOCS_DEBUG_SOURCE_BOX").is_some(),
         }
     }
 
@@ -380,14 +384,37 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// 关于：名称 / 版本 / 许可 / 主页 + 检查更新（更新源支持 CNB / GitHub）
+    /// 关于：身份卡（图标 + 名称 + 版本徽标 + 一句话）+ GitHub 仓库行 +「软件更新」卡 +「更新日志」卡。
+    ///
+    /// 版式对齐 DbGlass 的选项窗：一张卡一件东西，分组标题用小号淡色字，进度条压在状态行下面。
+    /// 更新源做成**下拉**而不是横排三段按钮——三项里永远只能选一个，横排按钮看起来像
+    /// 「三个动作」，下拉才读得出「现在选的是哪一项」。
     fn page_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let th = *th();
         let pref = update::source_pref();
         let phase = update::phase();
         let app = self.app.clone();
+        let version = update::current_version().to_string();
 
-        // 三段式源选择：自动（CNB 优先）/ CNB / GitHub
-        let mut seg = div().flex().flex_row().gap_1();
+        // —— 更新源下拉 ——
+        // 浮层挂在整张卡的**最后一个子节点**（`top` = 卡片内边距 + 触发按钮那一行），
+        // 这样它画在状态行 / 按钮之上；塞进触发按钮里会被后面的兄弟节点盖住。
+        // 卡片也不裁子元素（`about_card` 默认不裁），否则下拉展开会被卡片边界切掉。
+        let open = self.source_open;
+        let mut panel = div()
+            .absolute()
+            .top(px(44.0))
+            .right(px(12.0))
+            .w(px(168.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .p(px(4.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(rgb(th.status_sep))
+            .bg(rgb(th.page))
+            .shadow_lg();
         for (value, label) in [
             ("auto", i18n::t("cfg.source_auto")),
             ("cnb", "CNB"),
@@ -396,21 +423,32 @@ impl SettingsWindow {
             let picked = pref == value;
             let v = value.to_string();
             let weak = app.clone();
-            seg = seg.child(
+            panel = panel.child(
                 div()
-                    .id(format!("md-cfg-src-{value}"))
-                    .px_3()
+                    .id(format!("md-cfg-src-item-{value}"))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
                     .py_1()
-                    .rounded(px(6.0))
-                    .cursor_pointer()
+                    .rounded(px(4.0))
                     .text_sm()
-                    .text_color(rgb(if picked { th().on_accent } else { th().text }))
-                    .bg(rgb(if picked { th().accent } else { th().code_bg }))
-                    .hover(|s| s.bg(rgb(th().status_sep)))
+                    .text_color(rgb(if picked { th.text } else { th.muted }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(th.code_bg)))
                     .child(label)
-                    .on_click(cx.listener(move |_this, _: &gpui::ClickEvent, _, cx| {
+                    .child(div().text_xs().text_color(rgb(th.accent)).child(if picked {
+                        "✓"
+                    } else {
+                        ""
+                    }))
+                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                        let changed = update::source_pref() != v;
                         update::set_source_pref(&v);
                         crate::persist::ui_save();
+                        this.source_open = false;
                         let name = match v.as_str() {
                             "github" => "GitHub",
                             "cnb" => "CNB",
@@ -421,89 +459,394 @@ impl SettingsWindow {
                                 app.status = Some(format!("{} {}", i18n::t("cfg.source"), name));
                                 cx.notify();
                             });
+                            // 换了源就按新源重查一次：状态行不能还挂着上一个源的结论
+                            if changed {
+                                app.update(cx, |app, cx| app.check_update(cx));
+                            }
                         }
                         cx.notify();
                     })),
             );
         }
 
-        let phase_text = match &phase {
-            update::Phase::Idle => i18n::t("cfg.idle").to_string(),
-            update::Phase::Checking => i18n::t("update.checking").to_string(),
-            update::Phase::Downloading { ver } => i18n::fill(i18n::t("cfg.downloading"), "v", ver),
-            update::Phase::Ready { ver, .. } => i18n::fill(i18n::t("update.ready"), "v", ver),
-            update::Phase::Failed { msg } => i18n::fill(i18n::t("update.failed"), "e", msg),
+        let current_label = match pref.as_str() {
+            "cnb" => "CNB".to_string(),
+            "github" => "GitHub".to_string(),
+            _ => i18n::t("cfg.source_auto").to_string(),
         };
-        let can_install = matches!(phase, update::Phase::Ready { .. });
+        let trigger = div()
+            .id("md-cfg-src-trigger")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .w(px(168.0))
+            .px_2()
+            .py_1()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(rgb(if open { th.accent } else { th.status_sep }))
+            .bg(rgb(th.page))
+            .text_sm()
+            .text_color(rgb(th.text))
+            .cursor_pointer()
+            .hover(|s| s.border_color(rgb(th.accent)))
+            .child(current_label)
+            .child(div().text_xs().text_color(rgb(th.muted)).child("▾"))
+            .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                this.source_open = !this.source_open;
+                cx.notify();
+            }));
+
+        // —— 状态行 ——
+        let (status_text, status_color) = match &phase {
+            update::Phase::Idle => (i18n::t("cfg.idle").to_string(), th.muted),
+            update::Phase::Checking => (i18n::t("update.checking").to_string(), th.muted),
+            update::Phase::UpToDate { ver } => {
+                (i18n::fill(i18n::t("update.latest"), "v", ver), th.muted)
+            }
+            update::Phase::Downloading { ver } => {
+                (i18n::fill(i18n::t("cfg.downloading"), "v", ver), th.muted)
+            }
+            update::Phase::Ready { ver, .. } => {
+                (i18n::fill(i18n::t("cfg.available"), "v", ver), th.accent)
+            }
+            update::Phase::Failed { msg } => {
+                (i18n::fill(i18n::t("update.failed"), "e", msg), th.danger)
+            }
+        };
+
+        // 进度条：只有真在下载时才画。字节数比百分比好判断卡在哪儿，
+        // 所以「已收 / 总长」是主文案，百分比只是它的括注。
+        let progress = matches!(phase, update::Phase::Downloading { .. }).then(|| {
+            let (done, total) = update::progress();
+            let percent = total
+                .filter(|t| *t > 0)
+                .map(|t| ((done.min(t) * 100) / t) as u32);
+            let ratio = percent.map(|p| p as f32 / 100.0).unwrap_or(0.0);
+            let caption = match (total, percent) {
+                (Some(t), Some(p)) if t > 0 => i18n::fill_vars(
+                    i18n::t("cfg.downloaded_of"),
+                    &[
+                        ("a", &update::format_bytes(done)),
+                        ("b", &update::format_bytes(t)),
+                        ("p", &p.to_string()),
+                    ],
+                ),
+                _ => i18n::fill(i18n::t("cfg.downloaded"), "a", &update::format_bytes(done)),
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .w_full()
+                .max_w(px(360.0))
+                .child(
+                    div()
+                        .h(px(4.0))
+                        .w_full()
+                        .rounded_full()
+                        .bg(rgb(th.status_sep))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(ratio.max(0.02)))
+                                .rounded_full()
+                                .bg(rgb(th.accent)),
+                        ),
+                )
+                .child(div().text_xs().text_color(rgb(th.muted)).child(caption))
+        });
+
+        // —— 按钮 ——
+        // 「检查更新」在有包等着装 / 正在查正在下时让位：这两个状态下点它没有意义。
+        let mut actions = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(about_action(
+                "md-cfg-check",
+                i18n::t("cfg.check").to_string(),
+                false,
+                !phase.is_busy() && !phase.is_available(),
+                &app,
+                cx,
+                |app, cx| app.check_update(cx),
+            ));
+        if phase.is_available() {
+            actions = actions.child(about_action(
+                "md-cfg-install",
+                i18n::t("cfg.install").to_string(),
+                true,
+                true,
+                &app,
+                cx,
+                |app, cx| app.install_update(cx),
+            ));
+        }
+
+        // —— 更新日志 ——
+        // 手上这一版就说手上的；有新版本等着装就说那一版（装之前先看清带什么来）。
+        let log_version = match &phase {
+            update::Phase::Ready { ver, .. } => ver.clone(),
+            _ => version.clone(),
+        };
+        let notes = crate::changelog::section_for(&log_version);
+        let copy_text = notes.as_ref().map(|s| s.plain_text()).unwrap_or_default();
+        let has_notes = !copy_text.trim().is_empty();
+
+        let mut log_body = div().flex().flex_col().gap_1().w_full();
+        if let Some(sec) = &notes {
+            let heading = match &sec.date {
+                Some(d) => format!("{}  {d}", sec.version),
+                None => sec.version.clone(),
+            };
+            log_body = log_body.child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(th.text))
+                    .child(heading),
+            );
+            for line in &sec.lines {
+                log_body = log_body.child(match line {
+                    crate::changelog::Line::Group(g) => div()
+                        .mt_1()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(th.accent))
+                        .child(g.clone()),
+                    crate::changelog::Line::Bullet(b) => div()
+                        .text_sm()
+                        .text_color(rgb(th.text))
+                        .child(format!("• {b}")),
+                    crate::changelog::Line::Text(t) => {
+                        div().text_sm().text_color(rgb(th.muted)).child(t.clone())
+                    }
+                });
+            }
+        }
 
         div()
             .flex()
             .flex_col()
             .gap_3()
+            .w_full()
+            .child(about_section(i18n::t("cfg.about")))
+            // 身份卡：图标 + 名字 + 版本徽标 + 一句话，再挂一行仓库地址
             .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(rgb(th().text))
-                    .child("MarkDocs"),
+                about_card()
+                    // 只有这张卡把圆角外的子元素裁掉（仓库行贴着卡片下沿）；
+                    // 下面「软件更新」卡不裁，否则更新源下拉展开时会被卡片边界切掉。
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .p_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(44.0))
+                                    .h(px(44.0))
+                                    .rounded(px(10.0))
+                                    .bg(rgb(th.accent))
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(rgb(th.on_accent))
+                                    .child("MD"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_lg()
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(rgb(th.text))
+                                                    .child("MarkDocs"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px(px(7.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(999.0))
+                                                    .bg(rgb(th.page))
+                                                    .text_xs()
+                                                    .text_color(rgb(th.muted))
+                                                    .child(i18n::fill(
+                                                        i18n::t("cfg.changelog_version"),
+                                                        "v",
+                                                        &version,
+                                                    )),
+                                            )
+                                            // 许可也做成徽标：以前单独占一行 `许可 MIT`，
+                                            // 挪进身份卡之后不值得再开一行
+                                            .child(
+                                                div()
+                                                    .px(px(7.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(999.0))
+                                                    .bg(rgb(th.page))
+                                                    .text_xs()
+                                                    .text_color(rgb(th.muted))
+                                                    .child("MIT"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(rgb(th.muted))
+                                            .child(i18n::t("cfg.tagline")),
+                                    ),
+                            ),
+                    )
+                    .child(div().h(px(1.0)).w_full().bg(rgb(th.status_sep)))
+                    .child(
+                        div()
+                            .id("md-cfg-github")
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py(px(9.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(th.page)))
+                            .child(div().text_sm().text_color(rgb(th.muted)).child("◆"))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(th.text))
+                                    .child(i18n::t("cfg.repo_row")),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_sm()
+                                    .text_color(rgb(th.muted))
+                                    .child("github.com/absln/markdocs"),
+                            )
+                            .child(div().text_sm().text_color(rgb(th.muted)).child("›"))
+                            .on_click(|_: &gpui::ClickEvent, _, _| {
+                                open_in_browser("https://github.com/absln/markdocs");
+                            }),
+                    ),
             )
+            .child(about_section(i18n::t("cfg.updates")))
             .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(th().muted))
-                    .child(i18n::t("cfg.tagline")),
+                about_card()
+                    .relative()
+                    .child(div().px_3().pt_3().child(settings_row(
+                        i18n::t("cfg.source"),
+                        None,
+                        trigger,
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .gap_3()
+                            .p_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(rgb(status_color))
+                                            .child(status_text),
+                                    )
+                                    .children(progress),
+                            )
+                            .child(actions),
+                    )
+                    .child(
+                        div()
+                            .px_3()
+                            .pb_3()
+                            .text_xs()
+                            .text_color(rgb(th.muted))
+                            .child(i18n::t("cfg.source_tip")),
+                    )
+                    // 下拉放最后一个子节点：兄弟节点之后绘制，才不会被状态行盖住
+                    .when(open, |card| card.child(panel))
+                    // 点这张卡外面就收起下拉，别让它一直挂在那儿
+                    .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                        if this.source_open {
+                            this.source_open = false;
+                            cx.notify();
+                        }
+                    })),
             )
-            .child(settings_row(
-                i18n::fill_vars(
-                    i18n::t("cfg.current_version"),
-                    &[("v", env!("CARGO_PKG_VERSION"))],
+            .when(has_notes, |page| {
+                let to_copy = copy_text.clone();
+                page.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .w_full()
+                        .child(about_section(i18n::t("cfg.changelog")))
+                        .child(
+                            div()
+                                .id("md-cfg-changelog-copy")
+                                .px_2()
+                                .py_1()
+                                .rounded(px(4.0))
+                                .text_xs()
+                                .text_color(rgb(th.muted))
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(rgb(th.text)).bg(rgb(th.code_bg)))
+                                .child(i18n::t("cfg.copy"))
+                                .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                                    crate::clipboard::write_text(cx, &to_copy);
+                                    this.note = Some(i18n::t("cfg.copied").to_string());
+                                    cx.notify();
+                                })),
+                        ),
                 )
-                .as_str(),
-                None,
-                div(),
-            ))
-            .child(settings_row(
-                i18n::t("cfg.license"),
-                None,
-                div().text_sm().text_color(rgb(th().text)).child("MIT"),
-            ))
-            .child(settings_row(
-                i18n::t("cfg.repo"),
-                None,
-                div()
-                    .text_sm()
-                    .text_color(rgb(th().accent))
-                    .child("github.com/absln/markdocs · cnb.cool/absln/markdocs"),
-            ))
-            .child(div().h(px(1.0)).my_1().bg(rgb(th().status_sep)))
-            .child(settings_row(i18n::t("cfg.source"), None, seg))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(th().muted))
-                    .child(phase_text),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .child(settings_button(
-                        "md-cfg-check",
-                        i18n::t("cfg.check").to_string(),
-                        &app,
-                        cx,
-                        |app, cx| app.check_update(cx),
-                    ))
-                    .child(settings_button_enabled(
-                        "md-cfg-install",
-                        i18n::t("cfg.install").to_string(),
-                        can_install,
-                        &app,
-                        cx,
-                        |app, cx| app.install_update(cx),
-                    )),
-            )
+                .child(
+                    about_card().child(
+                        div()
+                            .id("md-cfg-changelog")
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .max_h(px(240.0))
+                            .p_3()
+                            .overflow_y_scroll()
+                            .child(log_body),
+                    ),
+                )
+            })
             .into_any_element()
     }
 }
@@ -623,7 +966,12 @@ impl Render for SettingsWindow {
                         div()
                             .text_xs()
                             .text_color(rgb(th.muted))
-                            .child(i18n::t("set.hint")),
+                            // 改键 / 复制更新日志这类一次性反馈借这一行：设置窗没有状态栏
+                            .child(
+                                self.note
+                                    .clone()
+                                    .unwrap_or_else(|| i18n::t("set.hint").to_string()),
+                            ),
                     )
                     .child(
                         div()
@@ -799,28 +1147,95 @@ fn settings_button(
         .into_any_element()
 }
 
-/// 可禁用的按钮（「安装更新」没有 Ready 的包时不能点）
-fn settings_button_enabled(
+/// 「关于」页的按钮：`primary` 是那个「装还是不装」的主按钮（强调色实心），
+/// 另一类是描边次要按钮。禁用态统一成淡边 + 灰字，仍然看得出是个按钮。
+///
+/// 为什么不复用 [`settings_button`]：它靠「比页面底稍亮一点的底色」立住形，
+/// 放进「关于」页那种和按钮同色的卡里就彻底看不出是个按钮了。
+fn about_action(
     id: &'static str,
     label: String,
+    primary: bool,
     enabled: bool,
     app: &WeakEntity<MarkDocs>,
     cx: &mut Context<SettingsWindow>,
     action: impl Fn(&mut MarkDocs, &mut Context<MarkDocs>) + 'static,
 ) -> AnyElement {
+    let th = *th();
+    let base = div()
+        .id(id)
+        .px_3()
+        .py_1()
+        .rounded(px(6.0))
+        .text_sm()
+        .child(label);
     if !enabled {
-        return div()
-            .id(id)
-            .px_3()
-            .py_1()
-            .rounded(px(6.0))
-            .text_sm()
-            .text_color(rgb(th().muted))
-            .bg(rgb(th().code_bg))
-            .child(label)
+        return base
+            .border_1()
+            .border_color(rgb(th.status_sep))
+            .text_color(rgb(th.muted))
+            .bg(rgb(th.page))
             .into_any_element();
     }
-    settings_button(id, label, app, cx, action)
+    let ready = if primary {
+        base.text_color(rgb(th.on_accent))
+            .bg(rgb(th.accent))
+            .hover(|s| s.bg(rgb(th.accent_hover)))
+    } else {
+        base.text_color(rgb(th.text))
+            .border_1()
+            .border_color(rgb(th.status_sep))
+            .bg(rgb(th.page))
+            .hover(|s| s.border_color(rgb(th.accent)).text_color(rgb(th.accent)))
+    };
+    let weak = app.clone();
+    ready
+        .cursor_pointer()
+        .on_click(cx.listener(move |_this, _: &gpui::ClickEvent, _, cx| {
+            if let Some(app) = weak.upgrade() {
+                app.update(cx, |app, cx| action(app, cx));
+            }
+            cx.notify();
+        }))
+        .into_any_element()
+}
+
+/// 「关于」页的一张卡：边框 + 圆角 + 卡片底色，和 DbGlass 的 `settings_card` 同一形状。
+///
+/// 默认**不裁**子元素：更新源下拉展开时要能压到卡片下沿上，裁了就只剩半截。
+/// 需要裁圆角的那张卡（身份卡，仓库行贴着下沿）自己加 `.overflow_hidden()`。
+fn about_card() -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(rgb(th().status_sep))
+        .bg(rgb(th().code_bg))
+}
+
+/// 分组小标题：小字号 + 半粗 + 淡色，读起来是标题而不是能点的链接
+fn about_section(label: &str) -> AnyElement {
+    div()
+        .text_xs()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(th().muted))
+        .child(label.to_string())
+        .into_any_element()
+}
+
+/// 用系统浏览器打开一个地址（身份卡里的仓库行点下去就走这里）。
+fn open_in_browser(url: &str) {
+    #[cfg(target_os = "windows")]
+    let spawned = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let spawned = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
+    let _ = spawned;
 }
 
 /// 快捷键页：一张可改的键位表。

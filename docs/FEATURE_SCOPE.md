@@ -81,7 +81,7 @@
 | 崩溃草稿（脏内容写 `%APPDATA%\MarkDocs\drafts`，保存成功即删） | 已有 | `drafts.rs` |
 | 外部改动冲突提示（保存前比 mtime，提示「再按一次覆盖」） | 已有 | `main.rs::save`，不做自动合并 |
 | 保存失败明确报错（只读/磁盘满/路径失效） | 已有 | `写入失败：…` 落到状态栏 |
-| 「关于」+ 版本号 + 检查更新（CNB / GitHub 双源，安装更新） | 已有 | `settings.rs`、`update.rs` |
+| 「关于」页对齐 DbGlass：身份卡（图标 / 名称 / 版本徽标 / 一句话）+ GitHub 仓库行 + 软件更新卡（更新源下拉、状态行、带字节数的下载进度条、检查更新 / 安装更新）+ 更新日志卡（可复制）；标题栏 ⚙ 上有新版本圆点 | 已有 | `settings.rs`、`update.rs`、`changelog.rs`、`net.rs::get_stream` |
 | 界面语言（中文 / English，`langs/*.jsonc` 可加第三语言） | 已有 | `i18n.rs` |
 | 主题（明/暗/跟随系统 + 主题文件） | 已有 | `theme.rs`、`theme_file.rs` |
 | 绿色版包（Windows zip / Linux tar.gz / macOS .app tar.gz，六平台） | 已有 | `scripts/release.ps1` + CI |

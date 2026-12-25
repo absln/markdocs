@@ -118,6 +118,8 @@ mod imp {
     const OPTION_REDIRECT_POLICY: u32 = 88;
     const REDIRECT_MAX: u32 = 5;
     const QUERY_STATUS_CODE: u32 = 19;
+    /// 内容长度：下载进度条的分母（64 位值，不是 DWORD）
+    const QUERY_CONTENT_LENGTH: u32 = 5;
     const QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 
     /// 句柄的 Drop 包装：任何一步失败，前面已经建好的句柄都要关掉
@@ -132,13 +134,18 @@ mod imp {
         }
     }
 
-    /// `GET` / `POST` 共用的一条路
+    /// `GET` / `POST` 共用的一条路。
+    ///
+    /// `on_progress` 每收完一块就回调一次 `(已收字节, 总字节)`——总字节取自
+    /// `Content-Length`，chunked 响应没有这个头时给 `None`（界面上就只报「已下载」）。
+    /// 一次性请求（图片、清单、PicGo）传 `None`，不多付任何代价。
     fn request(
         url: &str,
         verb: &str,
         body: Option<&[u8]>,
         content_type: Option<&str>,
         timeout_ms: i32,
+        mut on_progress: Option<&mut dyn FnMut(u64, Option<u64>)>,
     ) -> NetResult<(u16, Vec<u8>)> {
         let (secure, host, port, path) = split_url(url)?;
         let agent = wide("MarkDocs");
@@ -210,6 +217,23 @@ mod imp {
             if ok == 0 {
                 return Err("读不到 HTTP 状态码".to_string());
             }
+            // 内容长度（没有就留 None）：下载进度条靠它算百分比
+            let mut total: u64 = 0;
+            let mut total_len = std::mem::size_of::<u64>() as u32;
+            let total = if WinHttpQueryHeaders(
+                req.0,
+                QUERY_CONTENT_LENGTH | QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                &mut total as *mut u64 as *mut c_void,
+                &mut total_len,
+                std::ptr::null_mut(),
+            ) != 0
+                && total > 0
+            {
+                Some(total)
+            } else {
+                None
+            };
             let mut out: Vec<u8> = Vec::new();
             let mut buf = vec![0u8; 64 * 1024];
             loop {
@@ -230,13 +254,29 @@ mod imp {
                 if out.len() > MAX_BYTES {
                     return Err(format!("响应超过 {} MB，拒收", MAX_BYTES / 1024 / 1024));
                 }
+                if let Some(cb) = on_progress.as_deref_mut() {
+                    cb(out.len() as u64, total);
+                }
             }
             Ok((status as u16, out))
         }
     }
 
     pub fn get(url: &str, timeout_ms: i32) -> NetResult<Vec<u8>> {
-        let (status, body) = request(url, "GET", None, None, timeout_ms)?;
+        let (status, body) = request(url, "GET", None, None, timeout_ms, None)?;
+        if !(200..300).contains(&status) {
+            return Err(format!("HTTP {status}"));
+        }
+        Ok(body)
+    }
+
+    /// 带进度的 `GET`：和 [`get`] 同一条路，只是每收一块回调一次 `(已收, 总长)`。
+    pub fn get_stream(
+        url: &str,
+        timeout_ms: i32,
+        on_progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> NetResult<Vec<u8>> {
+        let (status, body) = request(url, "GET", None, None, timeout_ms, Some(on_progress))?;
         if !(200..300).contains(&status) {
             return Err(format!("HTTP {status}"));
         }
@@ -250,6 +290,7 @@ mod imp {
             Some(json.as_bytes()),
             Some("application/json"),
             timeout_ms,
+            None,
         )?;
         if !(200..300).contains(&status) {
             return Err(format!("HTTP {status}"));
@@ -259,7 +300,7 @@ mod imp {
 
     /// 探活：只要对面回话就算活着（404 也算 —— 说明服务在，只是没这个路径）
     pub fn alive(url: &str, timeout_ms: i32) -> bool {
-        request(url, "GET", None, None, timeout_ms).is_ok()
+        request(url, "GET", None, None, timeout_ms, None).is_ok()
     }
 }
 
@@ -303,6 +344,49 @@ mod imp {
         finish(response)
     }
 
+    /// 带进度的 `GET`：和 Windows 侧同一套语义——每读一块回调 `(已收, 总长)`，
+    /// 总长取自 `Content-Length`（chunked 响应给 `None`）。
+    pub fn get_stream(
+        url: &str,
+        timeout_ms: i32,
+        on_progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> NetResult<Vec<u8>> {
+        use std::io::Read;
+
+        split_url(url)?;
+        let mut response = agent(timeout_ms)
+            .get(url)
+            .call()
+            .map_err(|e| format!("请求失败：{e}"))?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(format!("HTTP {status}"));
+        }
+        let total = response
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok());
+        let mut out: Vec<u8> = Vec::new();
+        let mut reader = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_BYTES as u64)
+            .reader();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("读取响应失败：{e}"))?;
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+            on_progress(out.len() as u64, total);
+        }
+        Ok(out)
+    }
+
     pub fn post_json(url: &str, json: &str, timeout_ms: i32) -> NetResult<Vec<u8>> {
         split_url(url)?;
         let response = agent(timeout_ms)
@@ -318,7 +402,7 @@ mod imp {
     }
 }
 
-pub use imp::{alive, get, post_json};
+pub use imp::{alive, get, get_stream, post_json};
 
 /// 这个 URL 是不是网络地址
 pub fn is_remote(url: &str) -> bool {

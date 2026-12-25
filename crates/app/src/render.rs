@@ -416,6 +416,9 @@ impl Render for MarkDocs {
                             .child(
                                 div()
                                     .id("md-settings-btn")
+                                    // `relative` + 绝对定位的圆点：查到新版本时图标右上角挂一个点，
+                                    // 和 DbGlass / FastCompare 一样「有新版本就在这儿显示」
+                                    .relative()
                                     .occlude()
                                     .w(px(window_chrome::ICON_BTN_W))
                                     .h_full()
@@ -424,13 +427,35 @@ impl Render for MarkDocs {
                                     .justify_center()
                                     .cursor_pointer()
                                     .text_sm()
-                                    .text_color(rgb(if self.settings_window_open(cx) {
-                                        th().accent
-                                    } else {
-                                        th().muted
-                                    }))
+                                    .text_color(rgb(
+                                        if self.settings_window_open(cx)
+                                            || update::phase().is_available()
+                                        {
+                                            th().accent
+                                        } else {
+                                            th().muted
+                                        },
+                                    ))
                                     .hover(|s| s.bg(rgb(th().code_bg)).text_color(rgb(th().text)))
-                                    .child("⚙")
+                                    .child(
+                                        // 圆点挂在**字形**上（不是按钮的 40px 方框）：按钮比字符宽得多，
+                                        // 按按钮右上角定位会飘在齿轮右边的空处，看着像另一个东西
+                                        div().relative().child("⚙").when(
+                                            update::phase().is_available(),
+                                            |icon| {
+                                                icon.child(
+                                                    div()
+                                                        .absolute()
+                                                        .top(px(-1.0))
+                                                        .right(px(-3.0))
+                                                        .w(px(6.0))
+                                                        .h(px(6.0))
+                                                        .rounded_full()
+                                                        .bg(rgb(th().accent)),
+                                                )
+                                            },
+                                        ),
+                                    )
                                     .on_click(cx.listener(
                                         |this, _: &gpui::ClickEvent, window, cx| {
                                             this.toggle_settings(window, cx);

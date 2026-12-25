@@ -37,6 +37,7 @@ use markdocs_core::offsets;
 
 mod assoc;
 mod book_export;
+mod changelog;
 mod clipboard;
 mod console;
 mod drafts;
@@ -2868,6 +2869,11 @@ impl MarkDocs {
                 self.status = Some(i18n::fill(i18n::t("update.downloading"), "v", &ver));
                 cx.notify();
             }
+            // 查过了、线上没有更新的：报「已是最新」，别让用户以为没查过
+            update::Phase::UpToDate { ver } => {
+                self.status = Some(i18n::fill(i18n::t("update.latest"), "v", &ver));
+                cx.notify();
+            }
             _ => {
                 self.status = Some(i18n::t("update.not_ready").to_string());
                 cx.notify();
@@ -4062,8 +4068,14 @@ fn main() {
                 {
                     view.update(cx, |v, cx| v.close_tab(window, cx));
                 }
+                // 调试入口：MARKDOCS_DEBUG_UPDATE=available|downloading|uptodate 把更新阶段摆成
+                // 指定样子——「标题栏 ⚙ 圆点」「关于页进度条」这类界面要有新版本才看得见，
+                // 而真去查一次更新既慢又不一定这会儿真有新版（不联网、不真下载）。
+                // 放在 SETTINGS 之前：设置窗一开就得看到摆好的状态。
+                update::apply_debug_env();
                 // MARKDOCS_SETTINGS=1 启动就把设置窗拉起来：和点标题栏 `⚙` 同一条 `open_settings`，
                 // 开窗时会顺手把「集成到操作系统」那一页的关联现状丢到后台去查。
+                // （要直达某一页用 `MARKDOCS_SETTINGS_TAB=about`，那一项在构造视图时就读了。）
                 if std::env::var("MARKDOCS_SETTINGS")
                     .map(|v| v == "1")
                     .unwrap_or(false)
@@ -4113,6 +4125,9 @@ fn main() {
                 {
                     let img_view = view.clone();
                     cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                        // 上次看到的「更新阶段 + 下载进度」。变一次就叫醒设置窗一帧：
+                        // 设置是**独立窗口**，主窗重绘不会带上它，进度条不然就是一格不动的死图。
+                        let mut last_update = (update::phase(), update::progress());
                         loop {
                             cx.background_executor()
                                 .timer(std::time::Duration::from_millis(200))
@@ -4125,6 +4140,18 @@ fn main() {
                                     v.status = Some(msg);
                                     cx.notify();
                                 });
+                            }
+                            // 更新进度动了：设置窗「关于」页的进度条 / 状态行要跟着走
+                            {
+                                let now = (update::phase(), update::progress());
+                                if now != last_update {
+                                    last_update = now;
+                                    img_view.update(cx, |v, cx| {
+                                        if let Some(handle) = v.settings_window.as_ref() {
+                                            let _ = handle.update(cx, |_, _, cx| cx.notify());
+                                        }
+                                    });
+                                }
                             }
                             // 冷却到期：主动要一帧，让 image_for 顺手重试
                             //（没人动键盘鼠标时 GPUI 不会自己重绘，图就永远回不来）
@@ -4159,7 +4186,9 @@ fn main() {
                 }
                 // 自动通道：`MARKDOCS_UPDATE_CHECK=1` 或 `ui.txt` 里 `update=1` 时后台静静查一次，
                 // 有新版本只更新状态栏，不弹窗、不打断写作。
-                if update::auto_check_enabled() {
+                // `MARKDOCS_DEBUG_UPDATE` 摆好的状态优先：那条通道是给截图验收用的，
+                // 启动后真查一次会把摆好的「有新版本 / 正在下载」当场覆盖掉。
+                if !update::debug_override() && update::auto_check_enabled() {
                     update::begin_check_delayed();
                 }
                 // 调试入口：MARKDOCS_UPLOAD=1 启动后跑一次「本地图 → PicGo」。

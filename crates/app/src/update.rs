@@ -83,17 +83,58 @@ pub fn current_version() -> &'static str {
 pub enum Phase {
     Idle,
     Checking,
-    Downloading { ver: String },
-    Ready { ver: String, zip: PathBuf },
-    Failed { msg: String },
+    /// 查过了，线上最新的就是手上这一版（「关于」页要能说这句话，不能假装没查过）
+    UpToDate {
+        ver: String,
+    },
+    Downloading {
+        ver: String,
+    },
+    Ready {
+        ver: String,
+        zip: PathBuf,
+    },
+    Failed {
+        msg: String,
+    },
+}
+
+impl Phase {
+    /// 有新版本等着装：标题栏 `⚙` 上的小圆点只认这一种状态。
+    ///
+    /// 不含 `Downloading`：包还没校验完，「有新版本」这句话这时还说不准。
+    pub fn is_available(&self) -> bool {
+        matches!(self, Phase::Ready { .. })
+    }
+
+    /// 正在查 / 正在下：这期间「检查更新」按钮不能再点。
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Phase::Checking | Phase::Downloading { .. })
+    }
 }
 
 static PHASE: Mutex<Phase> = Mutex::new(Phase::Idle);
 /// 给状态栏的一次性消息（后台线程写，界面轮询取）
 static MSG: Mutex<Option<String>> = Mutex::new(None);
+/// 下载进度 `(已收字节, 总字节)`。总字节取自 `Content-Length`，没有就是 `None`。
+///
+/// 单独放一个全局而不是塞进 `Phase::Downloading`：进度每 64KB 变一次，
+/// 塞进 `Phase` 会让每个读 `phase()` 的地方跟着 `clone()` 字符串，白费分配。
+static PROGRESS: Mutex<(u64, Option<u64>)> = Mutex::new((0, None));
 
 pub fn phase() -> Phase {
     PHASE.lock().map(|p| p.clone()).unwrap_or(Phase::Idle)
+}
+
+/// 当前下载到哪儿了：`(已收字节, 总字节)`。没在下载时是 `(0, None)`。
+pub fn progress() -> (u64, Option<u64>) {
+    PROGRESS.lock().map(|g| *g).unwrap_or((0, None))
+}
+
+fn set_progress(done: u64, total: Option<u64>) {
+    if let Ok(mut g) = PROGRESS.lock() {
+        *g = (done, total);
+    }
 }
 
 fn set_phase(p: Phase) {
@@ -567,7 +608,7 @@ pub fn parse_sha_line(text: &str) -> Option<String> {
 
 /// 起后台线程：查清单 → 比版本 → 拉 sha → 下载 → 校验。进度写进 `Phase` 和状态栏。
 pub fn begin_check() {
-    if matches!(phase(), Phase::Checking | Phase::Downloading { .. }) {
+    if phase().is_busy() {
         return;
     }
     set_phase(Phase::Checking);
@@ -581,7 +622,9 @@ pub fn begin_check() {
             say(format!("发现新版本 {ver}，可以从「文件 → 安装更新」装上"));
         }
         Ok(None) => {
-            set_phase(Phase::Idle);
+            set_phase(Phase::UpToDate {
+                ver: current_version().to_string(),
+            });
             say(format!("已是最新版本（{}）", current_version()));
         }
         Err(e) => {
@@ -589,6 +632,63 @@ pub fn begin_check() {
             say(format!("检查更新失败：{e}"));
         }
     });
+}
+
+/// 字节数的显示：下载进度条上的「4.0 MB / 9.8 MB」。
+///
+/// 用 1024 进制（和「多少兆」的日常说法一致），KB 以下不进位到小数——
+/// 「820.0 B」比「820 B」难读。
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let n = bytes as f64;
+    if n >= KB * KB * KB {
+        format!("{:.1} GB", n / (KB * KB * KB))
+    } else if n >= KB * KB {
+        format!("{:.1} MB", n / (KB * KB))
+    } else if n >= KB {
+        format!("{:.0} KB", n / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// 调试：`MARKDOCS_DEBUG_UPDATE=available|downloading|uptodate` 把更新阶段摆成指定样子，
+/// 给「标题栏 ⚙ 上新版本圆点」「关于页下载进度条」这类截图验收用（不联网、不真下载）。
+pub fn debug_override() -> bool {
+    std::env::var_os("MARKDOCS_DEBUG_UPDATE").is_some()
+}
+
+pub fn apply_debug_env() {
+    let spec = match std::env::var("MARKDOCS_DEBUG_UPDATE") {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    match spec.as_str() {
+        "available" => {
+            // 包不存在也没关系：这个状态只影响界面，点「安装更新」才会去读它
+            let zip = update_dir()
+                .map(|d| d.join("MarkDocs-debug.zip"))
+                .unwrap_or_else(|| PathBuf::from("MarkDocs-debug.zip"));
+            set_phase(Phase::Ready {
+                ver: "0.3.2".to_string(),
+                zip,
+            });
+            say("发现新版本 0.3.2，可以从「文件 → 安装更新」装上");
+        }
+        "downloading" => {
+            set_phase(Phase::Downloading {
+                ver: "0.3.2".to_string(),
+            });
+            set_progress(4_194_304, Some(10_276_864));
+            say("正在下载 0.3.2…");
+        }
+        _ => {
+            set_phase(Phase::UpToDate {
+                ver: current_version().to_string(),
+            });
+            say(format!("已是最新版本（{}）", current_version()));
+        }
+    }
 }
 
 /// 调试：`MARKDOCS_NETLOG=1` 时把更新流程每一跳写进临时文件
@@ -704,6 +804,7 @@ fn check_and_download() -> Result<Option<(String, PathBuf)>, String> {
     set_phase(Phase::Downloading {
         ver: remote.clone(),
     });
+    set_progress(0, None);
     say(format!("正在下载 {remote}…"));
     // 逐个源试，不「取到第一个能下的就用」：镜像侧可能出现过「清单是旧的、包被重发过」的
     // 情况（同一条流水线重打 tag 就会这样），这时第一个源的摘要对不上，换下一个源往往就好了。
@@ -719,7 +820,12 @@ fn check_and_download() -> Result<Option<(String, PathBuf)>, String> {
             .unwrap_or("?")
             .to_string();
         netlog(&format!("取安装包 {url}"));
-        match crate::net::get(&url, PACKAGE_TIMEOUT_MS) {
+        // 换源重下时进度归零：条子不能接着上一个源的数字往上跳
+        set_progress(0, None);
+        // 走流式读：每收一块把「已收 / 总长」写进全局，界面每 200ms 取一次画进度条
+        match crate::net::get_stream(&url, PACKAGE_TIMEOUT_MS, &mut |done, total| {
+            set_progress(done, total);
+        }) {
             Ok(b) => {
                 netlog(&format!("  {host} 回了 {} 字节", b.len()));
                 let got = sha256_hex(&b);
@@ -997,6 +1103,17 @@ mod tests {
         assert_eq!(compare_versions("1.0.0", "1.0.0"), Equal);
         assert_eq!(compare_versions("0.2.0-beta", "0.2.0"), Less);
         assert_eq!(compare_versions("0.1", "0.1.0"), Equal);
+    }
+
+    #[test]
+    fn formats_download_bytes() {
+        // 进度条上的「4.0 MB / 9.8 MB」：1024 进制，KB 以下不带小数
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(820), "820 B");
+        assert_eq!(format_bytes(1024), "1 KB");
+        assert_eq!(format_bytes(4_194_304), "4.0 MB");
+        assert_eq!(format_bytes(10_276_864), "9.8 MB");
+        assert_eq!(format_bytes(3_221_225_472), "3.0 GB");
     }
 
     #[test]
