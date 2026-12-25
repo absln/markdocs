@@ -1,18 +1,10 @@
-// 绘制热路径里 `Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>)>` 这样的元组就是最直接的
-// 表示：拆成 struct 只会多一层字段名、少一点"就地改"的便利；参数多的几个函数同理（都在一个
-// 绘制流程里，抽 context 结构体反而要来回传可变引用）。
+// 绘制热路径刻意用元组传参：拆 struct 只会多一层字段名，抽 context 结构体要来回传可变引用。
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
-// 发布版是 Windows GUI 子系统：双击 MarkDocs.exe 不再弹控制台黑框。
-// 带命令行开关（--register 等）从终端启动时由 `console` 挂回父控制台输出结果。
+// 发布版是 GUI 子系统（双击不弹黑框）；带 `--register` 这类开关从终端启动时由 `console` 挂回父控制台。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! MarkDocs 的 GPUI 视图层。
-//!
-//! 分工：
-//! - `markdocs-core` 负责文档模型、排版决策、布局缓存（可单测、可基准）；
-//! - 这里只做三件事：把字形的真实宽度喂回核心、把核心排好的行画出来、把平台输入事件转成编辑操作。
-//!
-//! 这样拆的意义：排版正确性不依赖窗口，能在 CI 里跑；视图层换掉不影响编辑内核。
+//! GPUI 视图层：把字形宽度喂回 `markdocs-core`、把排好的行画出来、把平台输入转成编辑操作。
+//! 排版决策留在 core，所以排版能在无窗口的 CI 里测，换视图层也不牵动编辑内核。
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -263,121 +255,89 @@ struct MarkDocs {
     saved_rev: u64,
     /// 上一次设置的窗口标题，避免每帧都调 SetWindowText
     title_cache: String,
-    /// 图片缓存：URL → 解码好的位图（失败也缓存 None，避免每帧重试读盘）
     images: HashMap<String, Option<Arc<RenderImage>>>,
-    /// 本帧还剩几张图片的解码额度（每次 prepaint 开头重置）
+    /// 本帧的图片解码额度，prepaint 开头重置
     image_budget: u32,
-    /// 排到「下一帧再解」的图片。首屏同时出现多张大图时，
-    /// 一次全解码会把首帧拖到几百毫秒，逐帧各解一张既出版面又不阻塞输入
+    /// 逐帧各解一张：首屏多张大图一次解完会把首帧拖到几百毫秒
     image_pending: Vec<String>,
     /// 相对路径图片的基准目录（文档所在目录）
     base_dir: Option<std::path::PathBuf>,
-    /// 关窗时发现有未保存改动，挂起关闭并弹确认层
     pending_close: bool,
-    /// 当前挂在 `Root` 对话框栈上的模态对话框（`dialogs.rs` 每帧对齐用）
+    /// 挂在 `Root` 对话框栈上的模态框，`dialogs.rs` 每帧对齐
     opened_dialog: Option<dialogs::DialogKind>,
-    /// 走完确认流程后置位，第二次 `should_close` 直接放行
+    /// 确认流程走完置位，第二次 `should_close` 直接放行
     force_close: bool,
-    /// Ctrl+F 查找面板是否打开（打开时文本输入改喂查询串，不碰文档）
     search_open: bool,
     search_query: String,
-    /// 命中：(块, 起始字节, 结束字节)
+    /// (块, 起始字节, 结束字节)
     search_hits: Vec<(usize, usize, usize)>,
-    /// 当前停在命中列表的第几个
     search_cur: usize,
-    /// Ctrl+H 替换面板是否打开（复用查找的命中列表，多一个「替换为」输入）
     replace_open: bool,
-    /// Ctrl+Shift+M 改名浮层是否打开（改名后顺手改全库引用）
     rename_open: bool,
-    /// 改名浮层里正在输入的新名字（不含 .md）
+    /// 不含 `.md`
     rename_buf: String,
-    /// 改名对话框里的输入框状态（kit 的 `Input`，随对话框一起建）
     rename_input: Option<Entity<InputState>>,
-    /// 输入框里按了回车：等下一次 `sync_dialog`（那里有 window）去执行改名
+    /// 回车落到这里：下一次 `sync_dialog` 有 window 时才执行改名
     rename_submit: bool,
-    /// 「替换为」文本框的内容
     replace_with: String,
-    /// 替换面板里焦点：0 = 查找串，1 = 替换串
+    /// 0 = 查找串，1 = 替换串
     replace_focus: u8,
-    /// 项目级替换面板（跨文件）：作用范围、勾选、选中行
     projfind: projfind::ProjFind,
-    /// 任务列表勾选框的命中区域（窗口坐标 → 块序号），每帧 prepaint 时刷新
     task_boxes: Vec<(usize, Bounds<Pixels>)>,
-    /// 代码块头部条（整条 = 折叠/展开）的命中区域
+    /// 代码块头部条，整条 = 折叠/展开
     fold_boxes: Vec<(usize, Bounds<Pixels>)>,
-    /// 代码块头部左侧语言标签的命中区域（点它换语言）
     lang_boxes: Vec<(usize, Bounds<Pixels>)>,
-    /// 语言选择菜单对应的块序号；`None` = 菜单关着
+    /// `None` = 菜单关着
     lang_menu: Option<usize>,
-    /// 远程图失败的占位框（窗口坐标 + 源 url），点它 = 清记录重抓
+    /// 远程图失败的占位框，点它 = 清记录重抓
     image_fail_boxes: Vec<(Bounds<Pixels>, String)>,
-    /// 大纲侧栏是否打开（`Ctrl+Shift+O` 切换）
     outline: bool,
-    /// 大纲过滤词（`Ctrl+Shift+L` 进入输入态，Esc 退出；空串 = 不过滤）
+    /// `Ctrl+Shift+L` 进入输入态，Esc 退出
     outline_filter: String,
-    /// 是否正在往过滤词里打字（此时字符不进文档）
+    /// 打字期间字符不进文档
     outline_filter_on: bool,
-    /// 大纲列表滚动了几行：跟随正文时自动调整，手动也可由跟随逻辑推回
     outline_scroll_rows: f32,
-    /// 最近打开过的文件（新的在前，最多 `RECENT_MAX` 条）
     recent: Vec<std::path::PathBuf>,
-    /// 「最近打开」浮层是否显示（`Ctrl+Shift+R` 切换）
     show_recent: bool,
-    /// 设置窗（独立窗口）的句柄：`None` 表示没开。`settings.rs` 负责开窗与置前。
-    /// 句柄指向的是 gpui-kit 的 `Root`——窗口根视图换成了 Root，`SettingsWindow` 在它里面。
+    /// 句柄指向 gpui-kit 的 `Root`，`SettingsWindow` 在它里面
     settings_window: Option<gpui::WindowHandle<gpui_kit::component::Root>>,
-    /// 设置窗下次打开时落在哪一页（`settings.rs`）
     settings_tab: settings::SettingsTab,
-    /// Ctrl+P 快速打开：项目全库索引 + 过滤串
     palette: palette::Palette,
-    /// 标签栏：每格对应一个标签，**当前活动那一格是 `None`**（它的状态在下面的活动字段里）。
-    /// 用「活动态外置 + 其它格存整份 Doc」而不是 `Vec<Doc> + 索引`，是为了让所有既有
-    /// 编辑代码继续直接读 `self.editor`，一行都不用改。
+    /// 活动标签那一格是 `None`：它的状态就在 `self.editor` 等字段里，
+    /// 这样既有编辑代码不必改成「先取活动 Doc」。
     tabs: Vec<Option<Doc>>,
-    /// 当前活动标签在 `tabs` 里的下标
     active_tab: usize,
-    /// 打开/上次保存时磁盘文件的 (路径, 修改时间)。保存前比对它来判断
-    /// 「文件被外部改过」——不使用文件监听，因为改名的文件不会产生内容变化事件。
+    /// 保存前比对 mtime 判断文件被外部改过；不用文件监听，改名不会产生内容事件
     disk_seen: Option<(std::path::PathBuf, u64)>,
-    /// 冲突提示已经出现过一次：再按一次保存就照写。不做自动合并。
+    /// 已经提示过一次，再按保存就照写，不自动合并
     confirm_overwrite: bool,
-    /// 上一次写草稿时的 (revision, 时间)。用来节流：同一版本不重复写，
-    /// 两版之间至少隔 3 秒，避免每帧序列化整篇文档。
+    /// (revision, 时间)：同一版本不重写，两版之间至少 3 秒
     draft_last: Option<(u64, std::time::Instant)>,
-    /// 字数缓存：(revision, 字数)。只在 revision 变化时重算——
-    /// 100 万字文档每帧全量数一遍会把输入延迟拉起来。
+    /// (revision, 字数)：只在 revision 变化时重算
     word_cache: (u64, usize),
-    /// 标题栏左上角那个 ☰ 菜单是否展开（三组菜单收进同一个面板）
     menu_open: bool,
-    /// 标题栏主题下拉（跟随系统 / 明色 / 暗色）是否展开
     theme_menu: bool,
-    /// ☰ 面板里展开的是哪一组（0 文件 / 1 编辑 / 2 视图）；`None` = 都没展开
+    /// 0 文件 / 1 编辑 / 2 视图；`None` = 都没展开
     open_group: Option<usize>,
-    /// 菜单里展开的是哪一行的子菜单（现在是「文件 → 导出 ▸」这一行）
+    /// 只有「文件 → 导出 ▸」这一行有子菜单
     open_submenu: Option<usize>,
-    /// 导出面板（Ctrl+Shift+B）是否打开
     export_panel_open: bool,
-    /// 关于对话框是否打开
     about_open: bool,
-    /// 项目导航栏是否展开（默认展开；有项目根时才显示）
     nav_open: bool,
-    /// 左栏当前标签页：0 = 项目，1 = 篇内大纲。两者共用一栏，一次只显示一个
+    /// 0 = 项目，1 = 内容大纲
     nav_pane: u8,
-    /// 正在拖左侧面板的分隔条（拖动期间按鼠标 x 改宽度，松手落盘）
     nav_resizing: bool,
-    /// 当前文档所属项目根（最近的 `.git` 仓库根，其次 `project.md` 所在目录）
+    /// 最近的 `.git` 仓库根，其次 `project.md` 所在目录
     project_root: Option<std::path::PathBuf>,
-    /// 项目书名（`project.md` 的 title，没有就用目录名）
+    /// `project.md` 的 title，没有就用目录名
     project_title: String,
-    /// 导航树缓存：打开/保存/切标签时刷新，渲染路径不扫盘
+    /// 打开/保存/切标签时刷新，渲染路径不扫盘
     nav_nodes: Vec<nav::NavEntry>,
-    /// 项目总字数缓存 + 上次计算时间（最多每 3 秒重算一次）
     project_words: usize,
     project_words_at: Option<std::time::Instant>,
 }
 
-/// 剪贴板里的 HTML 到底有没有结构：只有纯文本包一层 `<html><body>` 的不算，
-/// 那种情况下走 HTML → Markdown 反而会多绕一圈、丢掉原文里的换行。
+/// 只有纯文本包一层 `<html><body>` 的不算有结构：那种情况走 HTML → Markdown 会丢掉原文换行。
 fn looks_like_markup(html: &str) -> bool {
     const TAGS: [&str; 14] = [
         "<p", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6", "<ul", "<ol", "<li", "<table", "<strong",
@@ -823,11 +783,8 @@ impl MarkDocs {
         cx.notify();
     }
 
-    /// 整篇源码模式（`Ctrl+/`）：渲染 ↔ 源码来回切，光标按整篇文本的字节偏移对位。
-    ///
-    /// 两边都是同一套 `Editor`，所以选区、撤销、输入法、查找全都原样能用；
-    /// 切换时会新排一次版（源码模式整篇是一个块），修订号接着原来的走，
-    /// 这样「切过去再切回来」不会被误判成有未保存改动、也不会把脏文档洗白。
+    /// `Ctrl+/`：渲染 ↔ 源码。两边同一套 `Editor`，且修订号接着走，
+    /// 所以选区/撤销/输入法照旧，来回切也不会被当成未保存改动。
     fn toggle_source(&mut self, _: &ToggleSource, _: &mut Window, cx: &mut Context<Self>) {
         if self.editor.source_mode {
             self.leave_source_mode();
@@ -1140,8 +1097,7 @@ impl MarkDocs {
         self.flip_theme(cx);
     }
 
-    /// 明暗互换（菜单项 Ctrl+T 和设置页里那一行共用这一条路径）。
-    /// 从「跟随系统」按下去等于明确选了当前明暗的反面，所以偏好会落成 `light` / `dark`。
+    /// `Ctrl+T` 与设置页共用。从「跟随系统」按下去等于明确选了当前明暗的反面。
     fn flip_theme(&mut self, cx: &mut Context<Self>) {
         let dark = !DARK_MODE.load(Ordering::Relaxed);
         self.set_theme_mode(
@@ -1261,14 +1217,13 @@ impl MarkDocs {
         cx.notify();
     }
 
-    /// 左栏标签页切换（项目 ⇄ 大纲）。点哪个就只显示哪个，并把选择记进 `ui.txt`
+    /// 项目 ⇄ 大纲，选择记进 `ui.txt`
     pub(crate) fn set_nav_pane(&mut self, pane: u8, cx: &mut Context<Self>) {
         let pane = pane.min(1);
         if self.nav_pane == pane && self.nav_open {
             return;
         }
         self.nav_pane = pane;
-        // 切到项目页时顺手刷一遍树（切页也该看到最新文件），切到大纲时把滚动顶部对回来
         if pane == 0 {
             self.nav_nodes = self
                 .project_root
@@ -1613,12 +1568,10 @@ impl MarkDocs {
     }
 
     fn newline(&mut self, _: &InsertNewline, window: &mut Window, cx: &mut Context<Self>) {
-        // 反链面板开着时，回车 = 打开选中的引用方
         if self.palette.backlinks_open {
             self.open_backlink(window, cx);
             return;
         }
-        // 快速打开面板开着时，回车 = 打开选中项
         if self.palette.open {
             if let Some(p) = self.palette.cur_path() {
                 self.palette.close();
@@ -1629,19 +1582,16 @@ impl MarkDocs {
             }
             return;
         }
-        // 项目替换面板：回车 = 勾/取消勾选中的那一行
         if self.projfind.project && self.projfind.plan.is_some() {
             self.projfind.toggle_cur();
             cx.notify();
             return;
         }
-        // 替换面板：焦点在「替换为」时回车 = 替换这一处并跳到下一个
         if self.replace_open && self.replace_focus == 1 {
             self.replace_current();
             cx.notify();
             return;
         }
-        // 查找面板开着时，回车 = 下一个命中
         if self.search_open {
             self.find_next();
             cx.notify();
@@ -1801,14 +1751,12 @@ impl MarkDocs {
         if p.is_empty() {
             return;
         }
-        // 图片优先：截图直接粘进来时只有图，没有文本
         if p.text.trim().is_empty() {
             if let Some((ext, bytes)) = p.image {
                 self.paste_image(ext, bytes, cx);
                 return;
             }
         }
-        // 富文本味道优先：从网页/Word 粘进来的 HTML 转成 Markdown，结构才留得住
         if let Some(html) = p.html {
             if !html.trim().is_empty() && looks_like_markup(&html) {
                 let stem = self
@@ -1842,7 +1790,6 @@ impl MarkDocs {
 
     /// 把一段文本按「换行分段」插进文档（和输入法上屏走同一条路）。
     fn insert_plain(&mut self, text: &str, cx: &mut Context<Self>) {
-        // 大纲过滤输入态：粘进来的内容进过滤词，不碰文档
         if self.outline_filter_on {
             let t: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
             self.outline_filter.push_str(&t);
@@ -2125,13 +2072,11 @@ impl MarkDocs {
         match std::fs::write(&path, md) {
             Ok(_) => {
                 self.saved_rev = self.editor.revision;
-                // 换了目录，相对路径图片的解析基准也要跟着换
                 self.base_dir = path.parent().map(|d| d.to_path_buf());
                 self.images.clear();
                 self.image_pending.clear();
                 self.confirm_overwrite = false;
                 self.disk_seen = mtime_of(&path).map(|m| (path.clone(), m));
-                // 已经落盘，草稿没有必要再留
                 drafts::clear(&path);
                 self.draft_last = None;
                 self.status = Some(format!("已保存 → {}", path.display()));
@@ -2284,13 +2229,12 @@ impl MarkDocs {
             self.image_pending.clear();
         }
         // 导入来的文档在硬盘上还不存在，要先当成「有未保存改动」，
-        // 否则标签不显示 ● 、关窗也不提醒，用户会以为已经落盘了
+        // 否则标签不显示 ● 、关窗也不提醒
         self.saved_rev = if kind == SourceKind::Markdown {
             self.editor.revision
         } else {
             0
         };
-        // 记下打开时的磁盘时间：之后保存前用它判断文件有没有被别人改过
         self.disk_seen = mtime_of(&picked).map(|m| (picked.clone(), m));
         self.confirm_overwrite = false;
         self.title_cache.clear();
@@ -2307,17 +2251,15 @@ impl MarkDocs {
         self.palette.close();
         // 换到别的项目根才重扫，同一目录内开新文件不动索引
         self.palette.sync_doc(&picked);
-        // 项目根 / 导航树 / 图片兜底根全部跟着当前文档走
         self.sync_project();
         self.search_open = false;
         self.search_hits.clear();
         self.search_query.clear();
-        // 换文档/换标签时替换面板一起收掉，别让「替换为」串到新文档上
         self.replace_open = false;
         self.replace_with.clear();
         self.replace_focus = 0;
         self.last_caret = None;
-        // 最近列表记录**来源文件**：点它等于再做一次导入，比记住还没生成的 .md 更有意义
+        // 最近列表记的是来源文件：点它等于再做一次导入
         recent_touch(&mut self.recent, path);
         self.save_session();
         cx.notify();
@@ -2447,7 +2389,6 @@ impl MarkDocs {
         self.search_open = false;
         self.search_hits.clear();
         self.search_query.clear();
-        // 换文档/换标签时替换面板一起收掉，别让「替换为」串到新文档上
         self.replace_open = false;
         self.replace_with.clear();
         self.replace_focus = 0;
@@ -2587,7 +2528,6 @@ impl MarkDocs {
         self.search_open = false;
         self.search_hits.clear();
         self.search_query.clear();
-        // 换文档/换标签时替换面板一起收掉，别让「替换为」串到新文档上
         self.replace_open = false;
         self.replace_with.clear();
         self.replace_focus = 0;
@@ -2635,7 +2575,6 @@ impl MarkDocs {
         self.search_open = false;
         self.search_hits.clear();
         self.search_query.clear();
-        // 换文档/换标签时替换面板一起收掉，别让「替换为」串到新文档上
         self.replace_open = false;
         self.replace_with.clear();
         self.replace_focus = 0;
