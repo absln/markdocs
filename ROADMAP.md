@@ -1,100 +1,53 @@
 # MarkDocs 路线图
 
-> **已归档（2026-12-23）**：路线图里的批次已全部收尾，现行进度看 `docs/FEATURE_SCOPE.md` 第四节。
+> 功能现状（已有 / 待开发）见 [`docs/FEATURE_SCOPE.md`](docs/FEATURE_SCOPE.md)，
+> 基础架构与 kit 迁移阶段见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+> 这里只排「还没做的」：顺序、落点、验收。
 
-目标：把 MarkDocs 从「验证可行性的原型」推到「能每天用的 Typora 替代品」。
-判断标准不是功能数量，而是：**打开一篇真实的长文档、写两小时、不别扭**。
+## 一、架构线：把外围迁到 gpui-kit
 
-## 现状（已完成）
+底座已经落地（`gpui_kit::init` + 窗口根 `Root`），剩下的是把自研控件逐个换成 kit 组件。
 
-| 能力 | 实现位置 | 验收 |
-| --- | --- | --- |
-| 文档模型 / Markdown 原地读写 | `core/model.rs`、`core/inline.rs` | 52 项单测 + `roundtrip` 逐行 diff |
-| 段落级排版缓存 + Fenwick 前缀高度 | `core/layout.rs` | 100 万字基准：输入 P50 0.0026 ms |
-| 三套偏移量（UTF-8/UTF-16/字素簇） | `core/offsets.rs` | 单测覆盖组合符、emoji、旗帜 |
-| 光标处语法显形、代码块着色、块级/行内图片、行内链接 | `app/main.rs` | 截图 + `demo*.md` |
-| 标题粗体、折行不缩进、图片按 DPI 折算、上下键按列穿行 | `core/layout.rs`、`app/main.rs` | 单测 + 截图 |
-| 文件：打开 / 保存 / 另存为 / 关窗确认 | `app/main.rs` | 截图 + `WM_CLOSE` 验证 |
-| 查找 `Ctrl+F`、列表语义、撤销合并、缩进、智能 Home/End | `core/editor.rs`、`app/main.rs` | 62 项单测 + `markdocs-find.png` |
-| 任务列表 `- [ ]` / `- [x]` | `core/model.rs`、`core/inline.rs`、`core/editor.rs`、`app/main.rs` | 单测 + `markdocs-tasks.png` |
-| 表格（可编辑） | `core/model.rs`、`core/inline.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 8 项单测 + `markdocs-table.png`、`markdocs-table-edit.png` |
-| 引用式链接 / 裸地址、大纲侧栏、脚注、缩进代码块 | `core/*`、`app/main.rs` | 88 项单测 + `markdocs-links-ref.png`、`markdocs-outline.png`、`markdocs-footnotes.png`、`markdocs-code-indent.png` |
-| 明暗主题、最近打开 + 拖拽打开 | `app/main.rs` | 4 项 app 单测 + `markdocs-dark.png`、`markdocs-recent.png` |
-| 多标签 | `app/main.rs` | `markdocs-tabs.png` + `MARKDOCS_TABS/ACTIVE/CLOSE` 钩子逐条验 |
-| 导出 HTML | `core/export.rs` | 12 项单测 + `markdocs-export.html`、`markdocs-export-browser.png` |
-| 字号可调 + 主题/字号持久化 | `core/layout.rs`、`app/main.rs` | 单测（缓存重建 + ui.txt 往返）+ `markdocs-font.png` |
-| 代码块语言标签条 + 折叠 | `core/model.rs`、`core/layout.rs`、`core/editor.rs`、`app/main.rs` | 5 项单测 + `markdocs-code-fold.png`、`markdocs-code-lang.png` |
-| 行间公式（自研盒模型） | `core/math.rs`、`core/inline.rs`、`core/layout.rs`、`core/export.rs`、`app/main.rs` | 9 项单测 + `markdocs-math.png`、`markdocs-math-dark.png` |
-| Mermaid 流程图（自研分层布局） | `core/mermaid.rs`、`core/layout.rs`、`app/main.rs` | 10 项单测 + `markdocs-mermaid.png`、`markdocs-mermaid-lr.png`、`markdocs-mermaid-dark.png` |
+1. **设置窗表单（P1）**：语言、主题、字号、更新源改用 kit 的 `Select` / `Switch` / `Dialog`，
+   行布局照 DbGlass 的分组卡片。落点 `settings.rs`。
+2. **对话框体系（P2）**：关于、确认类、输入类统一走 `window.open_dialog` + 每帧 reconcile，
+   不再各写一套浮层。落点 `render.rs`、`settings.rs`、新增 `dialogs.rs`。
+3. **外围组件（P3）**：侧栏树、标签条、菜单换成 kit 组件。落点 `render.rs`、`menu.rs`、`nav.rs`。
 
-## 优先级队列
+正文区保持自绘（见 `ARCHITECTURE.md` 第五节），不在迁移范围。
 
-按「用户每天都会用到」→「偶尔用到」排序。每项都写清落点，避免又变成纸上分析。
+## 二、编辑手感
 
-### P0 · 已落地（原估 8–10 人日）
+4. **中文 IME 收尾**：候选窗跟随光标、组合态不参与语法显形、`Esc` 取消组合。
+5. **查找增强**：反向查找、区分大小写开关。
+6. **表格单元格增强**：单元格内行内样式、跨单元格选区逐行高亮。
 
-1. ~~**查找 `Ctrl+F`**~~ ✅ 采用「复用 `EntityInputHandler`」而不是另开 `key_char` 分支：
-   `replace_text_in_range` 里先判 `search_open`，查询串就地拼接，命中由 `Editor::find_all` 给出，
-   绘制复用选区 quad 循环（淡黄 / 当前橙色），状态栏报 `命中 1/4`。踩到并修掉的坑：多字节文本里命中位置按字节 +1 会 panic。
-   未做：反向查找、替换、区分大小写开关。
-2. ~~**列表与引用的编辑语义**~~ ✅ 回车延续 `- ` / `1. `（编号 +1）/ `> `，空条目回车退出成段落；标题回车后接段落；代码块里回车只插换行。
-3. ~~**撤销粒度收敛**~~ ✅ `last_edit` + 600ms 时间窗 + 位置相接；插入按落点、退格按起点对齐。回车/切块立即断开。
-4. ~~**智能 Home / End**~~ ✅ 先折行两端，再按一次到段落两端。
-5. **中文 IME 收尾**（未做）：候选窗跟随、组合态不参与语法显形、`Esc` 取消组合。
+## 三、窗口与工程
 
-### P1 · 结构类语法（约 12–15 人日）
+7. **窗口几何持久化**：大小 / 位置 / 最大化写盘，启动时按当前显示器可见区域校验后恢复
+   （照 DbGlass 的 `window_geometry`）。
+8. **代码块折叠持久化**：折叠集按文档记盘，重开保持。
 
-6. **表格（已完成）** ✅ 解析 / 原样写回 / 二维布局 / 渲染 / 单元格内编辑：
-   `BlockKind::Table` 的 `text` 存 TSV（`\t` 分格、`\n` 分行），网格只是视图——光标、选区、撤销全部复用正文那一套；`TableLayout::cell_at` / `caret_x` / `byte_at` 负责一维字节与二维位置的双向换算，`Tab` 插 `\t`、`Enter` 插 `\n`、块首退格不合并。
-   还没做：单元格内行内样式（`**粗体**` 照原样显示）、单元格折行、单元格内 `⇥` 跳格后自动补行、跨单元格选区的逐行高亮。
+## 四、写作能力
 
-7. ~~**任务列表 `- [ ]` / `- [x]`**~~ ✅ `BlockKind::Task(bool)`，勾选框由绘图层画、坐标矩形每帧记进 `task_boxes` 供点击命中；翻转只改 kind 一位，撤销复用 `Undo::Structure`；已完成整行灰掉。未做：拖动重排、多级嵌套的任务缩进（缩进目前只是文本空格）。
+9. **Mermaid 新图种**：`sequenceDiagram` / `classDiagram` / `gantt` / `pie`，以及 `subgraph` 分组。
+10. **公式扩展**：`\begin{aligned}` 等环境、重音符号、`\left(...\right)` 括号自动长高。
+11. **导出增强**：导出 HTML 里带上 Mermaid 图与公式渲染。
 
-8. ~~**引用式链接与自动链接**~~ ✅ `InlineLink` 多了 `kind`（`Inline` / `Reference(标签)` / `Bare`），序列化按原写法吐回；`collect_defs` 先扫全篇定义（标签小写），解析时 `[文字][标签]` 才认得出来，查不到的原样留文字；裸地址在词首起算、吃到空白或中文标点为止。定义行是 `BlockKind::LinkDef`：高度 0、不绘制、原文留 `source` 一字节不差写回，写回时两侧不补空行。顺带修掉一个老 bug：`build_runs` 只在「当前位置正好是链接起点」时才切 run，普通段落整段被吞，链接永远不会染色（界面表现为黑字、不报错）。
-   未做：地址里的 `"标题"` 部分、`mailto:` / `www.` 识别、定义行本身的编辑（目前只能在源码其它编辑器里改）。
+其余待评估能力（关系图谱、标签分类、云同步、插件运行时、分屏、Canvas 等）见
+`docs/FEATURE_SCOPE.md` 第三节。
 
-9. ~~**脚注**~~ ✅ `[^1]` 在正文里换成 Unicode 上标字符（`¹`），标签存 `Block.footnotes: Vec<(起, 止, 标签)>`；`[^1]: 说明` 成 `BlockKind::FootnoteDef` 块，正文可编辑、`source` 保留原始行，界面上以「灰色上标标签 + 正文」呈现（和 Typora 文末脚注区一致）；上标用链接蓝、`Ctrl+点击` 跳到定义块（`jump_to_footnote`）。
-   未做：反向跳回、脚注区自动按引用顺序重编号、脚注区的分隔线、在文末自动生成缺失的定义。
-10. ~~**分隔线 / 缩进代码块**~~ ✅ `---` / `***` 早已支持；四空格缩进的连续行现在合成为一个 `CodeFence(None)`（正文剥 4 空格、`source` 留原样，写回一字节不变），只在「前块为空行/文档开头」且首行不像列表项时成立，避免吃掉嵌套列表。顺手修掉围栏代码块写回丢收尾反引号的老 bug。
-
-### P2 · 视图与工程（约 10 人日）
-
-11. ~~**大纲侧栏**~~ ✅ 左侧 220px 抽屉（`Ctrl+Shift+O` 开关），只列标题、按级别缩进与字号；点一行跳到那块并把块顶滚到视口顶。全在 app 层：侧栏开着时正文可用宽度减 220 并重新居中，排版缓存靠 `set_max_width` 自动失效；命中用固定行高直接算（`outline_row_index` 有单测），不存状态。
-    未做：侧栏自己滚动、折叠子树、按关键词过滤、拖拽重排章节。
-12. ~~**主题 + 字号 + 持久化**~~ ✅ 配色收进 `Theme`（26 个字段，`LIGHT` / `DARK` 两张常量表），渲染统一走 `th()` 取色，`Ctrl+T` 翻转全局 `AtomicBool` 即刻换肤。字号 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 在 12–32px 间调，走全局 `FONT_PX`（字宽按 `fs()/17` 线性缩放，不重新 shape）+ `LayoutCache::set_font_size` 清缓存重建高度表，**所有标签页一起重排**。主题与字号写进 `%APPDATA%\MarkDocs\ui.txt`，启动恢复。
-    未做：按块类型分别设字号（标题/代码各自比例是写死的 `Metrics::scale_for`）、Ctrl+滚轮缩放。
-13. ~~**最近打开 + 拖拽打开**~~ ✅ 列表存 `%APPDATA%\MarkDocs\recent.txt`（一行一个绝对路径、最多 8 条、去重挪到最前、读入时丢掉已删文件）；不带文件启动且表非空就弹浮层（`Ctrl+Shift+R` 开关，点一行打开、点空白收起）；`on_drop::<ExternalPaths>` 收资源管理器拖进来的文件。三条入口共用 `open_path`，脏文档统一先拦。写盘用纯文本行而不是 JSON：没有 serde，手写转义一旦出错整张表就废。
-    未做：列表项右键删除、置顶、按项目分组；拖进来多选只取第一个。
-14. ~~**多标签**~~ ✅ `tabs: Vec<Option<Doc>>` + 活动格存 `None`：切换标签用 `mem::replace` 把活动状态搬回旧格子、把目标格子搬出来，**零 clone**，`Editor` 与全部编辑代码一行未改。`Ctrl+N` / `Ctrl+W` / `Ctrl+Tab` / `Ctrl+Shift+Tab`；标签栏两个以上才出现，活动标签顶部压强调色；关窗确认改成 `any_dirty()`，「保存并关闭」会把所有有路径的脏标签一起写回。
-    未做：标签上的关闭按钮、拖拽重排、拆分窗口、把标签状态持久化到下次启动。
-15. ~~**导出 HTML**~~ ✅ `crates/core/src/export.rs`：`to_html` / `body_html` 直接由模型翻译成 HTML（不转回 Markdown 再二次解析），行内样式、链接、图片、脚注引用、表格对齐、任务勾选、列表合并全部覆盖，正文 `<script>` 一律转义；自带一套含 `prefers-color-scheme: dark` 的单文件样式，`Ctrl+Shift+E` 导出。表格单元格在导出时就地跑一遍行内解析，否则会留原始标记。顺手修掉 `Editor::from_markdown` 漏拷 `footnotes` 的 bug。
-    未做：PDF（走系统打印或引 pdfium）、图片内联成 base64、导出时把相对图片路径改写成绝对路径。
-
-### P3 · 高级排版（按需）
-
-16. ~~**代码块语言选择与折叠**~~ ✅ 代码块顶上多一条头部条（`ParaLayout.header`，计入块高）：左边语言名、右边折叠角标。点语言名弹 17 种语言的菜单，点头部折叠。语言名单独存 `Block.fence_info`（`Lang` 只有 5 档，`json`/`sql` 会落在 Other，靠它才写回得去）；折叠只改排版不改模型（`LayoutCache.folded` 按 `Block.id`，折叠块 `layout_block_folded` 只返回头部高度），所以折叠/展开零文本改动、不影响写回；`set_caret` 进折叠块自动展开，光标在块里时拒绝折叠。
-    未做：超过 N 行自动折叠、折叠集持久化到文件、按语言分组的自定义列表。
-17. ~~**数学公式**~~ ✅ **没走「`latex` → SVG → 图片」那条路**：引一个 LaTeX 引擎加一个 SVG 光栅化器，为了几十个符号要背上几万行 C/C++，和这个项目「零依赖、能单测」的底色相反。改成自己在 `crates/core/src/math.rs` 里写：手写解析器 → `MExpr` 语法树 → TeX 盒子模型（`MBox`）→ 一串绘制项（字形 + 规则线），视图层只把字形 `shape_line` 上去、把横线铺成矩形。所以公式是**真文字**，跟着主题变色、跟着字号缩放、能选中（进块即显源码），也不需要图片缓存。
-    支持：`\frac`、`\sqrt[n]{}`、`\sum`/`\prod`/`\int`/`\oint`/`\lim` 上下限、上下标、希腊字母、常用关系符与运算符（自动加两侧气口）、`\sin` 等函数名正体、`\text{}`、`\,` `\;` `\!` `\quad` `\qquad`、`\left`/`\right`；认不出的命令按字面画，不吞字。踩到的坑：`arg()` 若用 `atom()` 解析参数，`x_i^2` 里 `i` 会把 `^2` 抢走变成嵌套——拆出 `naked()`（不带后缀）才对；根号的 `√` 字形墨迹顶不到 em 框顶，得按比例下移才和横线接上。
-    未做：行内 `$...$`（现在会被当普通文本）、`\begin{aligned}` 等环境、`\hat{}`/`\bar{}`/`\vec{}` 重音、`\left(\frac{a}{b}\right)` 的括号自动长高、导出 HTML 里的公式渲染（只写成 `<div class="math">\[…\]</div>`，要页面自己挂 MathJax）。
-18. ~~**Mermaid 图**~~ ✅ 也没有走「外部进程渲染成图片」——`mmdc` 要拖一整个 Node + Chromium，本机还未必装得上，装上了也不该让打开文档依赖它。改成在 `crates/core/src/mermaid.rs` 里自己解析 + 自己分层：最长路径定层、层内居中、`BT`/`RL` 用层序反转（不镜像坐标）、边走正交折线且**中间层有节点挡路时绕到那一摞外侧**、标签贴「离目标最近的长段」中点。渲染成图的前提是解析得动，解析失败就照原样显示代码，所以写错语法不会丢内容。
-    视图层的坑：`paint_path` 只能在 paint 阶段调（prepaint 里调直接 panic），`Path` 得先在 prepaint 里 build 好存进 `PrepaintState.paths`。
-    未做：`sequenceDiagram` / `classDiagram` / `gantt` / `pie` 等其它图种、`subgraph` 分组、`classDef` 配色、超宽图缩放、导出 HTML 里把图带上。
-19. **增量解析（3 天）**：现在打开文档是「全量 parse + 全量首排」。长文档二次打开可以按块缓存 parse 结果（key = 源行哈希），首屏只排可见块。
-
-## 工程债 / 风险清单
+## 工程债
 
 | 项 | 影响 | 处理 |
 | --- | --- | --- |
-| `vendor/gpui` 是本地补丁 | 上游发版后要重新对 | 升级时先删 `[patch.crates-io]` 试编译，报错处再补 |
-| `overflow_hidden` 对自绘 `Element` 不生效 | 正文超出可视区靠状态栏遮挡 | 已在 `paint` 前用 `bounds` 手动跳过不可见块，别再依赖父级裁剪 |
-| `shape_line` 不能含 `\n` | 一行一段的切分逻辑必须严谨 | 保留现有 debug_assert 兜底 |
-| 图片同步解码 | 大图会卡首帧 | P1 之后挪到后台线程，接口不变（`image_for` 返回 `Option`，改成 pending 状态 + `cx.notify`） |
-| 物理按键自动化不可靠 | `Ctrl+S` 只能靠 roundtrip 间接验证 | 关键路径都留 `MARKDOCS_*` 环境变量钩子，截图取证 |
+| `overflow_hidden` 对自绘 `Element` 不生效 | 正文超出可视区靠手动跳过不可见块 | `paint` 前用 `bounds` 过滤，别依赖父级裁剪 |
+| `shape_line` 不能含 `\n` | 一行一段的切分必须严谨 | 保留 `debug_assert` 兜底 |
+| 物理按键自动化不可靠 | `Ctrl+S` 这类只能间接验证 | 关键路径留 `MARKDOCS_*` 环境变量钩子 |
 
 ## 每项功能的固定收尾动作
 
 1. 逻辑进 `markdocs-core`（能单测的部分不许留在视图层）；
 2. `examples/roundtrip` 对 `demo*.md` 与 `README.md` 跑一遍，确认没改动的行一个字节都不变；
-3. 截图存成 `markdocs-<主题>.png`，README 对应小节补一段「为什么这么实现」；
+3. 状态回填 `docs/FEATURE_SCOPE.md`，版本变化写 `docs/CHANGELOG.md`；
 4. `git commit` 一条，信息里写清「改了什么 / 怎么验的」。

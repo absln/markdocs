@@ -6,7 +6,7 @@
 
 双击就能用，不需要装运行时、不需要账号、不需要联网。数据就是你磁盘上那些 `.md`，用别的编辑器打开、git 管理、网盘同步都照旧——MarkDocs 从不把你的文字锁进自己的格式里。
 
-> 技术验证是手段，不是卖点。README 后半段会讲它怎么用 Rust + GPUI 扛住三件最难的事：文档模型与渲染分离、段落级排版缓存、UTF-8 / UTF-16 / 字素簇三套偏移量互转。功能进度见 [ROADMAP.md](ROADMAP.md)。
+> 技术验证是手段，不是卖点。README 后半段会讲它怎么用 Rust + GPUI 扛住三件最难的事：文档模型与渲染分离、段落级排版缓存、UTF-8 / UTF-16 / 字素簇三套偏移量互转。功能现状见 [docs/FEATURE_SCOPE.md](docs/FEATURE_SCOPE.md)，基础架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 结构
 
@@ -70,7 +70,7 @@ make-demo-office.ps1  用本机 Word 生成 demo-import.docx / .pdf（中文正�
 shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知，debug 与 release 包都能抓）
 shot-browser.ps1      抓任意进程主窗口（给"导出的 HTML 在浏览器里长什么样"取证）
 package.ps1           打 Windows 发布包：release 构建 → dist\MarkDocs-<版本>-win64\ → zip
-markdocs-*.png        验证截图：一张对应一个功能点，README / ROADMAP / DEV_SYNC 里按文件名点名引用
+markdocs-*.png        验证截图：一张对应一个功能点，README 里按文件名点名引用
 ```
 
 源码仓库：`D:\dev\MarkDocs`。
@@ -406,7 +406,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 
 ## 已知缺口
 
-- 六批计划全部落地，`docs/FEATURE_SCOPE.md` 第四节已无未做项。
+- 功能现状与待开发项见 `docs/FEATURE_SCOPE.md`，基础架构与 kit 迁移阶段见 `docs/ARCHITECTURE.md`。
 - 关窗确认层的「保存并关闭」在文档还没有路径时不会直接关，而是转去另存为——存完要再关一次。做成一键「另存为 → 关窗」需要一个临时状态位，暂时按前者处理。
 - `Ctrl+O` 遇到脏文档只提示、不弹三选一确认层，需要先保存或先关窗放弃。
 - 查找有「下一个」和替换（`Ctrl+H` 当前文档 / `Ctrl+Shift+H` 整个项目，`Ctrl+Enter` 执行），但没有反向查找、没有全词匹配；项目替换按行匹配（跨行的查询串匹配不到），预览只显示命中行本身；关闭面板不会清空上次的查询串，但命中高亮只在面板打开时显示。
@@ -432,10 +432,12 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 ## 工具链与 GPUI
 
 工具链钉在 `rust-toolchain.toml` 的 Rust 1.100.1，`gpui` / `gpui-macros` / `gpui_platform` 直接用 crates.io 上的 0.3.0 原版。
-之前因 1.98 缺 `std::mem::DropGuard` 与 `trim_prefix_suffix` 而放进 `vendor/` 的两份本地补丁已删除。
+组件与窗口宿主用 `gpui-kit 1.0.0`（features：`assets` / `component` / `gpui-pre` / `x11`），和 DbGlass 同一套底座；
+窗口根是 `gpui_kit::component::Root`，Dialog / Tooltip / 通知层都挂在它上面。细节见 `docs/ARCHITECTURE.md`。
 （Fast Compare、DbGlass 也已统一到 gpui 0.3.0 + Rust 1.100.1。）
 
 ## 路线图
 
-后续功能规划、优先级与每项的落点见 [ROADMAP.md](ROADMAP.md)：P0 查找替换/列表语义/撤销粒度，P1 表格与结构语法，P2 大纲、主题、多标签，P3 公式与 Mermaid；
-已完成的 36 项在下半部分，P4（行内公式、解析缓存、图片逐帧解码）、P5（绿色版单文件 exe、首启空白文档、反馈入口）与 P6 第一批（文件关联、单实例转发、会话恢复）都已落地；另有一份「明确冻结」清单说明哪些功能不再投入，以及两项目前只能靠真人试用度量的留存指标。
+还没做的事见 [ROADMAP.md](ROADMAP.md)：先把设置窗表单、对话框体系、外围组件迁到 gpui-kit，
+再补 IME 收尾、窗口几何持久化、Mermaid 新图种与导出增强。功能现状（已有 / 待开发）以
+[docs/FEATURE_SCOPE.md](docs/FEATURE_SCOPE.md) 为准。
