@@ -43,8 +43,7 @@ impl Render for MarkDocs {
             } else {
                 2.0
             };
-        // 更新状态：标题栏右端那个更新入口按它决定显示什么、点了做什么
-        // （照 DbGlass：有新版本就是一个显式按钮，不是一个只能看的小圆点）
+        // 更新入口（照 DbGlass）：有新版本 / 正在下才出现，没有就整块不占位
         let (upd_label, upd_color, upd_w, upd_click) = match update::phase() {
             update::Phase::Ready { ver, .. } => {
                 (Some(format!("⤓ v{ver}")), th().accent, 84.0, true)
@@ -447,7 +446,6 @@ impl Render for MarkDocs {
                             // 主题切换 + 设置：Chrome 式把常用开关摆在标题栏右端
                             // `occlude()`：整行是拖拽区（`HTCAPTION`），不加它命中测试会一路
                             // 落到整行上，按钮就成了「点了没反应」。
-                            // 更新入口排在最左：查到新版本时它就出现在这儿（没有就整块不占位）
                             .when(upd_label.is_some(), |row| {
                                 row.child(
                                     div()
@@ -532,8 +530,7 @@ impl Render for MarkDocs {
                                         th().muted
                                     }))
                                     .hover(|s| s.bg(rgb(th().code_bg)).text_color(rgb(th().text)))
-                                    // 齿轮只管设置：有新版本由左边那个 ⤓ 专门说，
-                                    // 两处同时提示就是重复（DbGlass 也是分开的）。
+                                    // 有新版本由左边的 ⤓ 说，这里不重复提示
                                     .child("⚙")
                                     .on_click(cx.listener(
                                         |this, _: &gpui::ClickEvent, window, cx| {
