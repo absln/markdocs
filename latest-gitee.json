@@ -2,38 +2,38 @@
   "schema": 1,
   "releases": [
     {
-      "version": "0.3.5",
-      "date": "2026-12-25T16:46:24Z",
+      "version": "0.3.6",
+      "date": "2026-12-25T16:56:06Z",
       "assets": [
         {
-          "name": "MarkDocs-0.3.5-linux-arm64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.5/MarkDocs-0.3.5-linux-arm64.tar.gz",
-          "digest": "sha256:eadbf96c0359e049e4ff61e16903f6eb988c888a26a8d195eec29d2f2a092237"
+          "name": "MarkDocs-0.3.6-linux-arm64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.6/MarkDocs-0.3.6-linux-arm64.tar.gz",
+          "digest": "sha256:eda314e5c390524db46b7d9ce19ab411c98f81f3d89989e5abf3fccf9ae0d046"
         },
         {
-          "name": "MarkDocs-0.3.5-linux-x64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.5/MarkDocs-0.3.5-linux-x64.tar.gz",
-          "digest": "sha256:5f8cbc63b375b8e182f9d5520259eeaf68443dd682808e68d5ae7427778142d1"
+          "name": "MarkDocs-0.3.6-linux-x64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.6/MarkDocs-0.3.6-linux-x64.tar.gz",
+          "digest": "sha256:523b0fc10ff0c5ee30592e15e80e402a5db2eda1c502e210fc1ce6e91d697ca2"
         },
         {
-          "name": "MarkDocs-0.3.5-mac-arm64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.5/MarkDocs-0.3.5-mac-arm64.tar.gz",
-          "digest": "sha256:23b3d24157ee708b934c235402cc974ece293fa2128c06e0a46d39eccd251b07"
+          "name": "MarkDocs-0.3.6-mac-arm64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.6/MarkDocs-0.3.6-mac-arm64.tar.gz",
+          "digest": "sha256:507fba28be763b3872a625479fbf2833670da6d699efff4421d8245ea865f07d"
         },
         {
-          "name": "MarkDocs-0.3.5-mac-x64.tar.gz",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.5/MarkDocs-0.3.5-mac-x64.tar.gz",
-          "digest": "sha256:e465b847d4015d25d9b91fe949fc109681b11046f3076223788a6d9c251b2aae"
+          "name": "MarkDocs-0.3.6-mac-x64.tar.gz",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.6/MarkDocs-0.3.6-mac-x64.tar.gz",
+          "digest": "sha256:ae6f646fdd2342761a613bcbd3f1e8d6d94ca3531019a10c20e31470c7393f6d"
         },
         {
-          "name": "MarkDocs-0.3.5-win64-arm64.zip",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.5/MarkDocs-0.3.5-win64-arm64.zip",
-          "digest": "sha256:2c52e515651daec96d8443980f2c1064299546e55cb4d16758229d8ccbe02eb0"
+          "name": "MarkDocs-0.3.6-win64-arm64.zip",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.6/MarkDocs-0.3.6-win64-arm64.zip",
+          "digest": "sha256:b019be7437c5ad0e6d011a81e1e0e60db5bf5d543549cda28ff32a938f7689da"
         },
         {
-          "name": "MarkDocs-0.3.5-win64.zip",
-          "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.5/MarkDocs-0.3.5-win64.zip",
-          "digest": "sha256:0b4e36d6ee84585cc9b94875738a46bbf6afade44ab3fad835d68309e7ec2cac"
+          "name": "MarkDocs-0.3.6-win64.zip",
+          "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.6/MarkDocs-0.3.6-win64.zip",
+          "digest": "sha256:928ea8db6896052143c9870252cc45ef1b509af20ce580b83ad45698b5dad726"
         }
       ]
     }
