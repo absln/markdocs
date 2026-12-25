@@ -53,14 +53,13 @@ jobs:
       platform: ${{ matrix.platform }}
       archive: ${{ matrix.archive }}
 
-  # macOS 单独一个作业：只有仓库变量 BUILD_MAC=1 才跑。
-  # 这个账号目前拿不到 macOS runner（`macos-14` 报
-  # `The configuration 'macos-14-arm64-us-default' is not supported`，`macos-13` 一直排队），
-  # 留在矩阵里会把整条发布挂在 queued 上，所以拆出来用变量控制开关。
-  # 哪天 runner 可用了：Settings → Secrets and variables → Actions → Variables 建 BUILD_MAC=1，
-  # 下一次发版就自动带 mac 包。
-  # macOS 拆成两条独立作业，而不是一个 matrix：
-  # `continue-on-error` 在作业级拿不到 matrix 上下文（和 `if` 一个限制），拆开才能只给 arm64 兜底。
+  # macOS 两条腿都跑在 macos-15-intel 上，arm64 靠交叉编译（macos-latest / macos-15 这台
+  # arm64 runner 在本账户下经常排队拿不到，见 build-one.yml 的说明）。
+  # macOS 拆成两条独立作业，而不是一个 matrix：`continue-on-error` 在作业级拿不到 matrix
+  # 上下文（和 `if` 一个限制），拆开才能只给 arm64 兜底。
+  # 两条腿必须串行（2026-12 实测）：本账户同一时刻只给一台 macOS runner，两条并排排队时
+  # 后到的那条会排满 15 分钟被 GitHub 置 cancelled（v0.3.1 第一次就是这样两条一起丢）。
+  # 所以 arm64 用 `needs:` 排在 x64 后面，永远不同时抢机器。
   build-mac-x64:
     name: build (mac-x64)
     uses: ./.github/workflows/build-one.yml
@@ -73,6 +72,7 @@ jobs:
   # 直接在 Intel runner 上交叉编译：加 aarch64-apple-darwin 目标，其余步骤一模一样。
   build-mac-arm64:
     name: build (mac-arm64)
+    needs: [build-mac-x64]
     uses: ./.github/workflows/build-one.yml
     with:
       os: macos-15-intel

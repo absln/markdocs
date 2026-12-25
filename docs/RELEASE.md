@@ -209,6 +209,10 @@ CI 的 sync-cnb.yml 需要仓库 Secret CNB_TOKEN。发布机上另有一条不�
 - macOS 的两条腿**不要写作业级 `if`**：实测在作业级 `if` 里引用 `vars` 上下文会让整个作业被静默跳过
   （`steps=0`、`conclusion=skipped`），换成一个只 `echo` 变量的小工作流验证过。要停 mac 就直接删这两条腿。
 - 产物是 `MarkDocs.app` 压的 `tar.gz`（zip 在 CI 的 pwsh 里解包会丢可执行位），平台串是 `mac-arm64` / `mac-x64`。
+- 两条 mac 腿**必须串行**（2026-12 实测）：本账户同一时刻只给一台 macOS runner，
+  `build-mac-x64` 与 `build-mac-arm64` 并排排队时，后到的那条会排满 15 分钟被 GitHub 置
+  `cancelled`（v0.3.1 第一次就是这样两条一起丢，`publish` 靠 `always()` 照样发了 4 平台包）。
+  现在 `build-mac-arm64` 带 `needs: [build-mac-x64]`，先后拿机器。
 - macOS 腿排队时间可能很长（十几分钟常见）；一旦 `publish` 先结束，排在后面的腿会被判成「作业取消」，
   整条 run 标红。真遇到就先单独发一腿（临时分支只跑一条腿 + `gh release upload`），再补镜像。
 - 包没有签名和公证：首次打开要「右键 → 打开」，或到系统设置里放行。
