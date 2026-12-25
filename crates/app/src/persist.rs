@@ -245,7 +245,7 @@ pub(crate) struct UiPrefs {
     pub(crate) theme: Option<String>,
     /// 语言 id：`zh` / `en` / `langs\<id>.jsonc`；`None` = 中文
     pub(crate) lang: Option<String>,
-    /// 更新源偏好：`auto` / `cnb` / `github`；`None` = 自动（CNB 优先）
+    /// 更新源偏好：`cnb` / `github`；`None` 或老文件里的 `auto` 都按 CNB 优先处理
     pub(crate) update_source: Option<String>,
     /// 项目导航是否展开；`None` = 老文件，按展开算
     pub(crate) nav_open: Option<bool>,

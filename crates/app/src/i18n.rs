@@ -279,8 +279,8 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("cfg.updates", "软件更新", "Software update"),
     (
         "cfg.source_tip",
-        "「自动」先试 CNB，再退回 GitHub；选中某一条只是把它排到最前，连不上仍然会换下一条。",
-        "Auto tries CNB first, then GitHub. Picking one only moves it to the front — unreachable sources still fall through.",
+        "选中的源排在最前，连不上就换另一个；两条都会试，只是先后不同。",
+        "The selected source is tried first; if it is unreachable, the other one is tried.",
     ),
     (
         "cfg.available",

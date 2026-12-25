@@ -37,14 +37,13 @@ impl Render for MarkDocs {
         }
         // 空间不够时先让品牌名（纯装饰）让位，把宽度留给标签：
         // ☰ 图标 40 + 品牌 96 + 按钮 138 之后，标签区不足 300 就把品牌收起来。
-        let menus_w = window_chrome::ICON_BTN_W;
-        let right_w = window_chrome::BUTTONS_W
-            + window_chrome::ICON_BTN_W * 2.0
-            + if self.project_title.is_empty() {
-                0.0
+        let menus_w = window_chrome::ICON_BTN_W
+            * if self.project_title.is_empty() {
+                1.0
             } else {
-                150.0
+                2.0
             };
+        let right_w = window_chrome::BUTTONS_W + window_chrome::ICON_BTN_W * 2.0;
         let f32_w = f32::from(bar_w);
         let brand = f32_w - menu::TITLE_W - menus_w - right_w >= 300.0;
         let narrow = !brand;
@@ -364,6 +363,41 @@ impl Render for MarkDocs {
                                         cx.notify();
                                     })),
                             )
+                            // ▤：左栏（项目 / 内容大纲）开关。侧栏里只有「收起」，
+                            // 收起之后要有个地方能再打开，入口就留在这儿，菜单里不再单列。
+                            .when(!self.project_title.is_empty(), |g| {
+                                g.child(
+                                    div()
+                                        .id("md-nav-btn")
+                                        .occlude()
+                                        .w(px(window_chrome::ICON_BTN_W))
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .text_sm()
+                                        .bg(rgb(if self.nav_open {
+                                            th().code_bg
+                                        } else {
+                                            th().outline_bg
+                                        }))
+                                        .text_color(rgb(if self.nav_open {
+                                            th().accent
+                                        } else {
+                                            th().muted
+                                        }))
+                                        .hover(|s| {
+                                            s.bg(rgb(th().code_bg)).text_color(rgb(th().text))
+                                        })
+                                        .child("▤")
+                                        .on_click(cx.listener(
+                                            |this, _: &gpui::ClickEvent, _, cx| {
+                                                this.toggle_nav(cx);
+                                            },
+                                        )),
+                                )
+                            })
                             .when(!narrow, |g| {
                                 g.child(
                                     div()
@@ -477,28 +511,6 @@ impl Render for MarkDocs {
                                         },
                                     )),
                             )
-                            .when(!self.project_title.is_empty(), |row| {
-                                row.child(
-                                    div()
-                                        .id("md-project-chip")
-                                        .max_w(px(140.0))
-                                        .px_2()
-                                        .py_1()
-                                        .mr_2()
-                                        .rounded(px(4.0))
-                                        .overflow_hidden()
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .text_color(rgb(th().muted))
-                                        .hover(|s| s.bg(rgb(th().code_bg)))
-                                        .child(format!("项目 · {}", self.project_title))
-                                        .on_click(cx.listener(
-                                            |this, _: &gpui::ClickEvent, _window, cx| {
-                                                this.toggle_nav(cx);
-                                            },
-                                        )),
-                                )
-                            })
                             .child(window_chrome::window_buttons(*th())),
                     ),
             ))

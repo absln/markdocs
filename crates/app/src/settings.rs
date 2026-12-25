@@ -706,14 +706,15 @@ impl SettingsWindow {
                 )
                 .child(
                     about_card().child(
+                        // 高度跟着内容走，不设上限、也不再套一层内滚动：
+                        // 整个设置页本来就是可滚的（md-cfg-body），
+                        // 内层再限高只会在内容短的时候留一大片空白。
                         div()
                             .id("md-cfg-changelog")
                             .flex()
                             .flex_col()
                             .w_full()
-                            .max_h(px(240.0))
                             .p_3()
-                            .overflow_y_scroll()
                             .child(log_body),
                     ),
                 )
@@ -994,18 +995,13 @@ impl MarkDocs {
 
 /// 一行设置：左标题 +（可选）当前值，右侧控件
 fn settings_row(label: &str, hint: Option<String>, control: impl IntoElement) -> AnyElement {
-    let mut left = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .min_w_0()
-        .child(
-            div()
-                .text_sm()
-                .text_color(rgb(th().text))
-                .child(label.to_string()),
-        );
+    let mut left = div().flex().flex_col().flex_1().min_w_0().gap_0p5().child(
+        div()
+            .text_size(px(13.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(rgb(th().text))
+            .child(label.to_string()),
+    );
     if let Some(h) = hint {
         left = left.child(
             div()
@@ -1021,9 +1017,18 @@ fn settings_row(label: &str, hint: Option<String>, control: impl IntoElement) ->
         .items_center()
         .justify_between()
         .gap_4()
-        .min_h(px(34.0))
+        .px(px(14.0))
+        .py(px(11.0))
         .child(left)
-        .child(control)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_none()
+                .child(control),
+        )
         .into_any_element()
 }
 
