@@ -316,7 +316,8 @@ struct MarkDocs {
     /// 「最近打开」浮层是否显示（`Ctrl+Shift+R` 切换）
     show_recent: bool,
     /// 设置窗（独立窗口）的句柄：`None` 表示没开。`settings.rs` 负责开窗与置前。
-    settings_window: Option<gpui::WindowHandle<settings::SettingsWindow>>,
+    /// 句柄指向的是 gpui-kit 的 `Root`——窗口根视图换成了 Root，`SettingsWindow` 在它里面。
+    settings_window: Option<gpui::WindowHandle<gpui_kit::component::Root>>,
     /// 设置窗下次打开时落在哪一页（`settings.rs`）
     settings_tab: settings::SettingsTab,
     /// Ctrl+P 快速打开：项目全库索引 + 过滤串
@@ -3711,6 +3712,9 @@ fn main() {
     i18n::seed_example();
     let _ = i18n::set_lang(saved.lang.as_deref());
     application().run(|cx: &mut App| {
+        // 底座对齐 DbGlass：主题、图标、默认键位、Tooltip 计时都由 gpui-kit 提供。
+        // 顺序必须在第一帧之前，否则 Root 里的组件拿不到 Theme。
+        gpui_kit::init(cx);
         load_cjk_font(cx);
 
         let arg = std::env::args().nth(1);
@@ -4456,7 +4460,10 @@ fn main() {
                         cx.notify();
                     });
                 }
-                view
+                // 把视图挂进 gpui-kit 的 Root：Dialog / Sheet / 通知 / Tooltip 都靠它做宿主。
+                // DbGlass 走 `gpui_kit::open_window`（内部也是这一句），我们保留自绘标题栏，
+                // 所以只手动包一层，不换成 kit 的开窗函数。
+                cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
             },
         )
         .detach_and_log_err(cx);

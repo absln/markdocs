@@ -10,6 +10,14 @@ markdocs-core = { workspace = true }
 # 三项目统一：crates.io 官方 gpui 0.3.0 + gpui_platform 0.3.0（见根 rust-toolchain.toml）
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
+# 基础架构对齐 DbGlass：同一套 gpui-kit 1.0.0（它默认后端就是官方 gpui 0.3.0）。
+# 去掉 tree-sitter-sql（那是 DbGlass 的 SQL 高亮要用的），其余 features 与它一致。
+gpui-kit = { version = "=1.0.0", default-features = false, features = [
+    "assets",
+    "component",
+    "gpui-pre",
+    "x11",
+] }
 # 和 gpui 用同一个 image 版本，Frame 类型才能互通
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
 # 外置主题 / 语言包用 JSONC 解析（注释自己剥，见 theme_file.rs）；不引整条 serde 派生链，只要 JSON DOM
