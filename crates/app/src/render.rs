@@ -296,7 +296,6 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::toggle_palette))
-            .on_action(cx.listener(Self::toggle_nav))
             .on_action(cx.listener(Self::toggle_export_panel))
             .on_action(cx.listener(Self::toggle_backlinks))
             .on_action(cx.listener(Self::open_rename))
@@ -494,8 +493,8 @@ impl Render for MarkDocs {
                                         .hover(|s| s.bg(rgb(th().code_bg)))
                                         .child(format!("项目 · {}", self.project_title))
                                         .on_click(cx.listener(
-                                            |this, _: &gpui::ClickEvent, window, cx| {
-                                                this.toggle_nav(&ToggleNav, window, cx);
+                                            |this, _: &gpui::ClickEvent, _window, cx| {
+                                                this.toggle_nav(cx);
                                             },
                                         )),
                                 )
@@ -1396,7 +1395,7 @@ impl Render for MarkDocs {
             })
             // 关于：版本号 + 常用快捷键一览，点空白或「关闭」收起
             .child(if self.about_open && !self.pending_close {
-                let shortcuts: [(&str, &str); 16] = [
+                let shortcuts: [(&str, &str); 15] = [
                     ("保存", "Ctrl+S"),
                     ("另存为", "Ctrl+Shift+S"),
                     ("重命名（含改引用）", "Ctrl+Shift+M"),
@@ -1406,8 +1405,7 @@ impl Render for MarkDocs {
                     ("反向链接", "Ctrl+Shift+I"),
                     ("切换标签", "Ctrl+Tab"),
                     ("新建 / 关闭标签", "Ctrl+N / Ctrl+W"),
-                    ("项目导航", "Ctrl+Shift+N"),
-                    ("篇内大纲", "Ctrl+Shift+O"),
+                    ("内容大纲", "Ctrl+Shift+O"),
                     ("导出面板", "Ctrl+Shift+B"),
                     ("导出 HTML", "Ctrl+Shift+E"),
                     ("切换主题", "Ctrl+T"),
@@ -2063,210 +2061,6 @@ impl Render for MarkDocs {
                     format!("Enter 下一个 · {tab_hint}")
                 };
                 panel.child(div().text_xs().text_color(rgb(th().muted)).child(footer))
-            } else {
-                div()
-            })
-            // 改名浮层（Ctrl+Shift+M）：输入新名字，回车确认
-            .child(if self.rename_open && !self.pending_close {
-                let panel = div()
-                    .w(px(520.0))
-                    .p_3()
-                    .rounded(px(10.0))
-                    .bg(rgb(th().on_accent))
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(div().text_sm().text_color(rgb(th().muted)).child("重命名"))
-                            .child(
-                                div()
-                                    .text_base()
-                                    .text_color(rgb(th().text))
-                                    .child(format!("{}▏.md", self.rename_buf)),
-                            ),
-                    )
-                    .child(div().text_xs().text_color(rgb(th().muted)).child(
-                        if self.palette.ready() {
-                            "全库指向这个名字的双链与链接会一起改 · Enter 确认 · Esc 取消"
-                        } else {
-                            "还没有索引：只改文件名，引用不会被改写"
-                        },
-                    ));
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgba(th().mask))
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
-                            this.rename_open = false;
-                            cx.notify();
-                        }),
-                    )
-                    .child(panel)
-            } else {
-                div()
-            })
-            // 最近打开浮层：盖一层遮罩，点空白处关掉，点一行就打开那个文件
-            .child(if self.show_recent && !self.pending_close {
-                let mut panel = div()
-                    .w(px(540.0))
-                    .p_4()
-                    .rounded(px(10.0))
-                    .bg(rgb(th().on_accent))
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(rgb(th().text))
-                            .child("最近打开"),
-                    )
-                    .child(
-                        div()
-                            .pb_2()
-                            .text_sm()
-                            .text_color(rgb(th().muted))
-                            .child("点一行打开；Ctrl+Shift+R 或点空白处收起"),
-                    );
-                for (i, p) in self.recent.iter().take(RECENT_MAX).enumerate() {
-                    let target = p.clone();
-                    let name = p
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| p.display().to_string());
-                    let dir = p
-                        .parent()
-                        .map(|d| d.display().to_string())
-                        .unwrap_or_default();
-                    panel = panel.child(
-                        div()
-                            .id(format!("md-recent-{i}"))
-                            .flex()
-                            .flex_col()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(th().code_bg)))
-                            .child(div().text_base().text_color(rgb(th().text)).child(name))
-                            .child(div().text_xs().text_color(rgb(th().muted)).child(dir))
-                            .on_click(cx.listener(
-                                move |this, _: &gpui::ClickEvent, window, cx| {
-                                    this.open_path(&target, window, cx);
-                                },
-                            )),
-                    );
-                }
-                if self.recent.is_empty() {
-                    panel = panel.child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(th().muted))
-                            .child("还没有打开过文件"),
-                    );
-                }
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgba(th().mask))
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
-                            this.show_recent = false;
-                            cx.notify();
-                        }),
-                    )
-                    .child(panel)
-            } else {
-                div()
-            })
-            // 代码块语言菜单：点语言标签弹出，点一项就换，点空白处收起
-            .child(if let Some(idx) = self.lang_menu {
-                let mut panel = div()
-                    .w(px(300.0))
-                    .p_3()
-                    .rounded(px(10.0))
-                    .bg(rgb(th().on_accent))
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(rgb(th().text))
-                            .child("代码块语言"),
-                    );
-                let cur = self
-                    .editor
-                    .doc
-                    .blocks
-                    .get(idx)
-                    .and_then(|b| b.fence_info.clone())
-                    .unwrap_or_default();
-                // 两列排：17 个语言竖着排会把面板顶出屏幕
-                let mut grid = div().flex().flex_row().gap_1();
-                let mut col = div().flex().flex_col().gap_1().w(px(140.0));
-                for (i, (label, name)) in LANGUAGES.iter().enumerate() {
-                    let name_owned = name.to_string();
-                    let picked = cur.eq_ignore_ascii_case(name);
-                    let item = div()
-                        .id(format!("md-lang-{i}"))
-                        .px_2()
-                        .py_1()
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(if picked {
-                            rgb(th().accent)
-                        } else {
-                            rgb(th().text)
-                        })
-                        .hover(|s| s.bg(rgb(th().code_bg)))
-                        .child(*label)
-                        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                            this.set_lang(idx, Some(&name_owned), cx);
-                        }));
-                    col = col.child(item);
-                    if i == LANGUAGES.len() / 2 {
-                        grid = grid.child(col);
-                        col = div().flex().flex_col().gap_1().w(px(140.0));
-                    }
-                }
-                grid = grid.child(col);
-                panel = panel.child(grid);
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgba(th().mask))
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
-                            this.lang_menu = None;
-                            cx.notify();
-                        }),
-                    )
-                    .child(panel)
             } else {
                 div()
             })

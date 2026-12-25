@@ -27,6 +27,7 @@ use gpui::{
     SharedString, StrikethroughStyle, Style as GpuiStyle, TextAlign, UTF16Selection,
     UnderlineStyle, Window, WindowBounds, WindowOptions, actions, font, point, px, rgb, rgba, size,
 };
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_platform::application;
 
 use markdocs_core::editor::Editor;
@@ -127,7 +128,6 @@ actions!(
         NextTab,
         PrevTab,
         TogglePalette,
-        ToggleNav,
         ToggleExportPanel,
         ToggleBacklinks,
         RenameFile,
@@ -291,6 +291,10 @@ struct MarkDocs {
     rename_open: bool,
     /// 改名浮层里正在输入的新名字（不含 .md）
     rename_buf: String,
+    /// 改名对话框里的输入框状态（kit 的 `Input`，随对话框一起建）
+    rename_input: Option<Entity<InputState>>,
+    /// 输入框里按了回车：等下一次 `sync_dialog`（那里有 window）去执行改名
+    rename_submit: bool,
     /// 「替换为」文本框的内容
     replace_with: String,
     /// 替换面板里焦点：0 = 查找串，1 = 替换串
@@ -463,12 +467,6 @@ impl MarkDocs {
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
-        // 改名浮层：退格删新名字里的一个字
-        if self.rename_open {
-            self.rename_buf.pop();
-            cx.notify();
-            return;
-        }
         // 大纲过滤输入态：退格删过滤词（一个字符，不是一行）
         if self.outline_filter_on {
             self.outline_filter.pop();
@@ -758,9 +756,7 @@ impl MarkDocs {
         }
         // 改名浮层：Esc 只收浮层
         if self.rename_open {
-            self.rename_open = false;
-            self.status = Some("已取消改名".to_string());
-            cx.notify();
+            self.rename_cancel(cx);
             return;
         }
         // 反链面板：Esc 只收面板
@@ -959,7 +955,7 @@ impl MarkDocs {
     }
 
     /// Ctrl+Shift+M：改名浮层（改完顺手改全库指向它的引用）
-    fn open_rename(&mut self, _: &RenameFile, _: &mut Window, cx: &mut Context<Self>) {
+    fn open_rename(&mut self, _: &RenameFile, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.path.clone() else {
             self.status = Some("当前文档还没保存，先 Ctrl+S 再改名".to_string());
             cx.notify();
@@ -970,12 +966,54 @@ impl MarkDocs {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
         self.rename_open = true;
+        self.rename_submit = false;
+        // 输入框交给 kit：光标、选区、IME 组合、剪贴板都由它管，主窗不再自己拦键盘
+        let value = self.rename_buf.clone();
+        let state = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(value, window, cx);
+            state
+        });
+        cx.subscribe(&state, |this, state, event: &InputEvent, cx| match event {
+            InputEvent::Change => {
+                this.rename_buf = state.read(cx).value().to_string();
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                this.rename_submit = true;
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
+        self.rename_input = Some(state);
         self.status = Some("输入新文件名 · Enter 确认 · Esc 取消".to_string());
         cx.notify();
     }
 
+    /// 收掉改名对话框：什么都不改，回编辑。
+    pub(crate) fn rename_cancel(&mut self, cx: &mut Context<Self>) {
+        self.rename_open = false;
+        self.rename_submit = false;
+        self.rename_input = None;
+        self.status = Some(i18n::t("rename.cancelled").to_string());
+        cx.notify();
+    }
+
+    /// 收掉「最近打开」对话框。
+    pub(crate) fn close_recent(&mut self, cx: &mut Context<Self>) {
+        self.show_recent = false;
+        cx.notify();
+    }
+
+    /// 收掉代码块语言对话框。
+    pub(crate) fn close_lang(&mut self, cx: &mut Context<Self>) {
+        self.lang_menu = None;
+        cx.notify();
+    }
+
     /// 执行改名：先落盘当前内容，再改文件名，最后批量改引用
-    fn do_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn do_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(old) = self.path.clone() else {
             self.rename_open = false;
             return;
@@ -1065,6 +1103,7 @@ impl MarkDocs {
             return;
         }
         self.rename_open = false;
+        self.rename_input = None;
         // 索引整片重建最省心：改名会同时影响双链解析、反链和快速打开的结果
         self.palette.rebuild(&dir);
         let n = plan.total();
@@ -1258,8 +1297,10 @@ impl MarkDocs {
         cx.notify();
     }
 
-    /// 视图菜单 / 状态栏开关：展开或收起左栏（项目树和大纲共用这一栏）
-    fn toggle_nav(&mut self, _: &ToggleNav, _: &mut Window, cx: &mut Context<Self>) {
+    /// 左栏开关：标题栏里的「项目 / 内容大纲」标签点一下展开或收起这一栏。
+    ///
+    /// 只有这一个入口——视图菜单里不再单列一条（标签本身就在那儿，菜单里再来一条是重复）。
+    pub(crate) fn toggle_nav(&mut self, cx: &mut Context<Self>) {
         if self.nav_open {
             self.nav_open = false;
             persist::set_nav_open(false);
@@ -1339,7 +1380,6 @@ impl MarkDocs {
             menu::MenuAction::SelectAll => self.select_all(&SelectAll, window, cx),
             menu::MenuAction::Bold => self.toggle_bold(&ToggleBold, window, cx),
             menu::MenuAction::UploadImages => self.upload_images(cx),
-            menu::MenuAction::ToggleNav => self.toggle_nav(&ToggleNav, window, cx),
             menu::MenuAction::ToggleBacklinks => {
                 self.toggle_backlinks(&ToggleBacklinks, window, cx)
             }
@@ -1575,11 +1615,6 @@ impl MarkDocs {
     }
 
     fn newline(&mut self, _: &InsertNewline, window: &mut Window, cx: &mut Context<Self>) {
-        // 改名浮层：回车 = 执行改名
-        if self.rename_open {
-            self.do_rename(window, cx);
-            return;
-        }
         // 反链面板开着时，回车 = 打开选中的引用方
         if self.palette.backlinks_open {
             self.open_backlink(window, cx);
@@ -1809,13 +1844,7 @@ impl MarkDocs {
 
     /// 把一段文本按「换行分段」插进文档（和输入法上屏走同一条路）。
     fn insert_plain(&mut self, text: &str, cx: &mut Context<Self>) {
-        // 面板开着时，粘进来的内容进面板的输入串，不碰文档
-        if self.rename_open {
-            let t: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
-            self.rename_buf.push_str(&t);
-            cx.notify();
-            return;
-        }
+        // 大纲过滤输入态：粘进来的内容进过滤词，不碰文档
         if self.outline_filter_on {
             let t: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
             self.outline_filter.push_str(&t);
@@ -3336,18 +3365,6 @@ impl EntityInputHandler for MarkDocs {
         cx: &mut Context<Self>,
     ) {
         self.editor.composition = None;
-        // 改名浮层：字符写进新名字，不碰文档
-        if self.rename_open {
-            let t: String = new_text
-                .chars()
-                .filter(|c| *c != '\n' && *c != '\r')
-                .collect();
-            if !t.is_empty() {
-                self.rename_buf.push_str(&t);
-                cx.notify();
-            }
-            return;
-        }
         // 大纲过滤输入态：字符写进过滤词，不碰文档
         if self.outline_filter_on {
             let t: String = new_text
@@ -3866,6 +3883,8 @@ fn main() {
                     replace_with: String::new(),
                     rename_open: false,
                     rename_buf: String::new(),
+                    rename_input: None,
+                    rename_submit: false,
                     replace_focus: 0,
                     projfind: projfind::ProjFind::default(),
                     task_boxes: Vec::new(),
@@ -4372,18 +4391,13 @@ fn main() {
                         cx.notify();
                     });
                 }
-                // 调试入口：MARKDOCS_RENAME=1 启动即打开改名浮层（截图用）
+                // 调试入口：MARKDOCS_RENAME=1 启动即打开改名对话框（截图用）
                 if std::env::var("MARKDOCS_RENAME").is_ok() {
                     view.update(cx, |v, cx| {
                         if let Some(p) = v.path.clone() {
                             v.palette.sync_doc(&p);
-                            v.rename_buf = p
-                                .file_stem()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_default();
-                            v.rename_open = true;
-                            v.status = Some("输入新文件名 · Enter 确认 · Esc 取消".to_string());
                         }
+                        v.open_rename(&RenameFile, window, cx);
                         cx.notify();
                     });
                 }

@@ -398,14 +398,6 @@ pub(crate) const BINDS: &[Bind] = &[
         || Box::new(OutlineFilter) as Box<dyn Action>,
     ),
     b(
-        "nav",
-        "cfg.sc.view",
-        "menu.nav",
-        "ctrl-shift-n",
-        true,
-        || Box::new(ToggleNav) as Box<dyn Action>,
-    ),
-    b(
         "backlinks",
         "cfg.sc.view",
         "menu.backlinks",

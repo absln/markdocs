@@ -330,18 +330,24 @@ impl SettingsWindow {
         let version = update::current_version().to_string();
 
         // —— 更新源 ——
-        // 三项里永远只能选一个，做成下拉才读得出「现在选的是哪一项」。
+        // 两项里永远只能选一个，做成下拉才读得出「现在选的是哪一项」。
+        // 只有 CNB 与 GitHub 两家：老的 `auto`（CNB 优先）就是 CNB 排在前面，
+        // 两家本来就会互相兜底，单列一项只是让人多读一行字。
         let source_items = vec![
-            ComboOption::new("auto", i18n::t("cfg.source_auto")),
             ComboOption::new("cnb", "CNB"),
             ComboOption::new("github", "GitHub"),
         ];
+        let shown_pref = if pref == "github" {
+            pref.clone()
+        } else {
+            "cnb".to_string()
+        };
         let source_combo = match &self.source_combo {
             Some(combo) => combo.clone(),
             None => {
                 let weak = app.clone();
                 let combo = cx.new(|cx| {
-                    ComboBox::new(168.0, source_items.clone(), pref.clone(), cx)
+                    ComboBox::new(168.0, source_items.clone(), shown_pref.clone(), cx)
                         .searchable(false)
                         .on_select(Rc::new(move |value: &str, _window, cx| {
                             let chosen = value.to_string();
@@ -350,8 +356,7 @@ impl SettingsWindow {
                             crate::persist::ui_save();
                             let name = match chosen.as_str() {
                                 "github" => "GitHub",
-                                "cnb" => "CNB",
-                                _ => i18n::t("cfg.source_auto"),
+                                _ => "CNB",
                             };
                             if let Some(app) = weak.upgrade() {
                                 app.update(cx, |app, cx| {

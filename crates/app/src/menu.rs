@@ -67,7 +67,6 @@ pub enum MenuAction {
     Bold,
     UploadImages,
     // 视图
-    ToggleNav,
     ToggleBacklinks,
     ToggleOutline,
     ToggleSource,
@@ -118,7 +117,6 @@ pub fn label_key(action: MenuAction) -> &'static str {
         MenuAction::SelectAll => "menu.select_all",
         MenuAction::Bold => "menu.bold",
         MenuAction::UploadImages => "menu.upload_images",
-        MenuAction::ToggleNav => "menu.nav",
         MenuAction::ToggleOutline => "menu.outline",
         MenuAction::ToggleSource => "menu.source",
         MenuAction::FocusMode => "menu.focus",
@@ -169,7 +167,6 @@ pub fn bind_id(action: MenuAction) -> Option<&'static str> {
         MenuAction::ProjectReplace => "project_replace",
         MenuAction::SelectAll => "select_all",
         MenuAction::Bold => "bold",
-        MenuAction::ToggleNav => "nav",
         MenuAction::ToggleBacklinks => "backlinks",
         MenuAction::ToggleOutline => "outline",
         MenuAction::ToggleSource => "source",
@@ -212,7 +209,6 @@ const ALL_ACTIONS: &[MenuAction] = &[
     MenuAction::SelectAll,
     MenuAction::Bold,
     MenuAction::UploadImages,
-    MenuAction::ToggleNav,
     MenuAction::ToggleBacklinks,
     MenuAction::ToggleOutline,
     MenuAction::ToggleSource,
@@ -437,7 +433,8 @@ const EDIT_ENTRIES: &[Entry] = &[
 ];
 
 const VIEW_ENTRIES: &[Entry] = &[
-    edit("Ctrl+Shift+N", MenuAction::ToggleNav),
+    // 侧栏是「项目 / 内容大纲」两个标签，入口就在侧栏自己身上；
+    // 菜单里再放一条「项目导航」是重复入口，去掉。Ctrl+Shift+N 仍可用。
     edit("Ctrl+Shift+O", MenuAction::ToggleOutline),
     edit("Ctrl+Shift+I", MenuAction::ToggleBacklinks),
     edit("Ctrl+/", MenuAction::ToggleSource),
@@ -491,7 +488,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 44, "菜单动作总数变化时同步更新这里");
+        assert_eq!(seen.len(), 43, "菜单动作总数变化时同步更新这里");
         assert_eq!(
             seen.len(),
             ALL_ACTIONS.len(),

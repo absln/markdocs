@@ -157,7 +157,7 @@ pwsh -File .\scripts\release.ps1 -Push
 
 ## 客户端更新源
 
-两个清单源同权，只差先后。设置 → 关于 → 更新源三选一：**自动（CNB 优先）** / CNB / GitHub。
+两个清单源同权，只差先后。设置 → 关于 → 更新源二选一：**CNB** / GitHub。
 
 - 「自动」= CNB 清单 → GitHub API → release 静态清单 → jsDelivr → `Cargo.toml` 兜底。
   CNB 走腾讯云 CDN，国内几乎不超时，所以排第一。

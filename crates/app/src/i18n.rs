@@ -122,8 +122,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
         "Installing — the app will restart itself…",
     ),
     // 视图
-    ("menu.nav", "项目导航", "Project Files"),
-    ("menu.outline", "篇内大纲", "Outline"),
+    ("menu.outline", "内容大纲", "Outline"),
     ("menu.backlinks", "反向链接", "Backlinks"),
     ("menu.source", "源码模式", "Source Mode"),
     ("menu.theme_toggle", "主题明暗", "Toggle Theme"),
@@ -164,6 +163,22 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("close.cancel", "取消", "Cancel"),
     ("close.discard", "不保存", "Don't Save"),
     ("close.save", "保存并关闭", "Save & Close"),
+    // 改名 / 最近打开 / 代码块语言三个对话框
+    ("rename.ok", "重命名", "Rename"),
+    ("rename.cancelled", "已取消改名", "Rename cancelled"),
+    (
+        "rename.hint.indexed",
+        "全库指向这个名字的双链与链接会一起改 · Enter 确认 · Esc 取消",
+        "Backlinks and links pointing here are rewritten too · Enter to confirm · Esc to cancel",
+    ),
+    (
+        "rename.hint.plain",
+        "还没有索引：只改文件名，引用不会被改写",
+        "No index yet: only the file is renamed, links are left as they are",
+    ),
+    ("recent.empty", "还没有打开过文件", "No recent files"),
+    ("common.close", "关闭", "Close"),
+    ("lang.title", "代码块语言", "Code Block Language"),
     // 设置浮层
     ("set.title", "界面", "Interface"),
     ("set.font", "字号", "Text Size"),
@@ -243,7 +258,6 @@ pub const BASE: &[(&str, &str, &str)] = &[
         "Check for updates on startup",
     ),
     ("cfg.source", "更新源", "Update source"),
-    ("cfg.source_auto", "自动（CNB 优先）", "Auto (CNB first)"),
     ("cfg.current_version", "当前版本 {v}", "Version {v}"),
     ("cfg.check", "检查更新", "Check now"),
     ("cfg.install", "安装更新", "Install update"),
