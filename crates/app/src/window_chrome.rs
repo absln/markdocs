@@ -158,7 +158,6 @@ pub fn init_dpi() {
 #[cfg(windows)]
 mod win_resize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows::core::BOOL;
     use windows::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
@@ -175,6 +174,7 @@ mod win_resize {
             },
         },
     };
+    use windows::core::BOOL;
 
     /// 子类化标识：同一窗口重复安装时替换回调，不会串成一条链。
     const SUBCLASS_ID: usize = 1;
