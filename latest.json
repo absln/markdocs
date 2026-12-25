@@ -2,38 +2,38 @@
   "schema": 1,
   "releases": [
     {
-      "version": "0.3.1",
-      "date": "2026-12-23T18:02:11Z",
+      "version": "0.3.2",
+      "date": "2026-12-25T04:55:26Z",
       "assets": [
         {
-          "name": "MarkDocs-0.3.1-linux-arm64.tar.gz",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.3.1/MarkDocs-0.3.1-linux-arm64.tar.gz",
-          "digest": "sha256:7c498d91561e0ccbe6a45b4fd0d38b9330fda63a71950e5f24250e8b177c6bfa"
+          "name": "MarkDocs-0.3.2-linux-arm64.tar.gz",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.3.2/MarkDocs-0.3.2-linux-arm64.tar.gz",
+          "digest": "sha256:03c6e8fd74a1bdcb18f6d60797e8db6be0a720b21e2c5b0d05accdb6365d799b"
         },
         {
-          "name": "MarkDocs-0.3.1-linux-x64.tar.gz",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.3.1/MarkDocs-0.3.1-linux-x64.tar.gz",
-          "digest": "sha256:beeb35be4b88fc6d3ee34bc1429f6e1026c7f46e1e1c83186e57b42f0bbfeaa8"
+          "name": "MarkDocs-0.3.2-linux-x64.tar.gz",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.3.2/MarkDocs-0.3.2-linux-x64.tar.gz",
+          "digest": "sha256:500b65fc027984b84abbcdc766483d8a83839cccad6557541f8587477f611ff6"
         },
         {
-          "name": "MarkDocs-0.3.1-mac-arm64.tar.gz",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.3.1/MarkDocs-0.3.1-mac-arm64.tar.gz",
-          "digest": "sha256:5f6c63039f709107aa69688cfaa53bf9fcdf0adfab8aae4c99edcb35931c40a3"
+          "name": "MarkDocs-0.3.2-mac-arm64.tar.gz",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.3.2/MarkDocs-0.3.2-mac-arm64.tar.gz",
+          "digest": "sha256:539bbb03410c61d69a587052f490796ed2fb03f2fd8b1b0ae8e2e0e000e14b42"
         },
         {
-          "name": "MarkDocs-0.3.1-mac-x64.tar.gz",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.3.1/MarkDocs-0.3.1-mac-x64.tar.gz",
-          "digest": "sha256:f8ada92571bca85e518ae2975015142423682cc7dffb74e71ccfdbce054d1369"
+          "name": "MarkDocs-0.3.2-mac-x64.tar.gz",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.3.2/MarkDocs-0.3.2-mac-x64.tar.gz",
+          "digest": "sha256:1c362ba76d3db1169cd3ecb22e8606b91d3465999d442b4a5f7600a6e9eac799"
         },
         {
-          "name": "MarkDocs-0.3.1-win64-arm64.zip",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.3.1/MarkDocs-0.3.1-win64-arm64.zip",
-          "digest": "sha256:c3cfc498968fbedbca3a20a5a38fa7742ef49ce1a1636f9875d9e110a4a7b7b2"
+          "name": "MarkDocs-0.3.2-win64-arm64.zip",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.3.2/MarkDocs-0.3.2-win64-arm64.zip",
+          "digest": "sha256:cb832f32588c264532099193fb0d7438ddc517f7733efa33231a5a1fadac40b9"
         },
         {
-          "name": "MarkDocs-0.3.1-win64.zip",
-          "url": "https://github.com/absln/markdocs/releases/download/v0.3.1/MarkDocs-0.3.1-win64.zip",
-          "digest": "sha256:72439f347fabc04d4ef2432b7008ea5b75c787a1aa6db55954965979f5fdf847"
+          "name": "MarkDocs-0.3.2-win64.zip",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.3.2/MarkDocs-0.3.2-win64.zip",
+          "digest": "sha256:9bf3e9f1d122b4d70b90a021e091f7833ade37364ad628f3a2b6e687d8393047"
         }
       ]
     }
