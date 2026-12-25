@@ -1056,7 +1056,16 @@ impl Editor {
     }
 
     pub fn find_all(&self, query: &str) -> Vec<(usize, usize, usize)> {
-        let q = query.to_lowercase();
+        self.find_hits(query, false)
+    }
+
+    /// 同上，`case_sensitive` 为真时按原文大小写匹配。
+    pub fn find_hits(&self, query: &str, case_sensitive: bool) -> Vec<(usize, usize, usize)> {
+        let q = if case_sensitive {
+            query.to_string()
+        } else {
+            query.to_lowercase()
+        };
         if q.is_empty() {
             return Vec::new();
         }
@@ -1071,7 +1080,11 @@ impl Editor {
             ) {
                 continue;
             }
-            let hay = b.text.to_lowercase();
+            let hay = if case_sensitive {
+                b.text.clone()
+            } else {
+                b.text.to_lowercase()
+            };
             // 全小写化后字节长度可能变（少数语言），所以定位到的位置要回原文校验边界
             let mut from = 0usize;
             while from + q.len() <= hay.len() {
@@ -1154,7 +1167,12 @@ impl Editor {
     /// 整篇只压**一条**撤销：`Ctrl+Z` 一次退回替换前，不会让用户按 N 次。
     /// 自后向前改，同一块里多个命中不会让前面的偏移失效。
     pub fn replace_all(&mut self, query: &str, with: &str) -> usize {
-        let hits = self.find_all(query);
+        self.replace_all_with(query, with, false)
+    }
+
+    /// 与 `find_hits` 同一套匹配规则；`case_sensitive` 决定大小写。
+    pub fn replace_all_with(&mut self, query: &str, with: &str, case_sensitive: bool) -> usize {
+        let hits = self.find_hits(query, case_sensitive);
         if hits.is_empty() {
             return 0;
         }
@@ -2766,6 +2784,14 @@ mod tests {
         assert_eq!(hits[2].0, 2);
         assert!(e.find_all("").is_empty());
         assert!(e.find_all("找不到").is_empty());
+    }
+
+    #[test]
+    fn find_hits_respects_case_when_asked() {
+        let e = Editor::from_markdown("Rust 和 rust\n\n另一段：RUST\n");
+        assert_eq!(e.find_hits("rust", true).len(), 1);
+        assert_eq!(e.find_hits("RUST", true).len(), 1);
+        assert_eq!(e.find_hits("rust", false).len(), 3);
     }
 
     #[test]

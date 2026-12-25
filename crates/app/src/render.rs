@@ -1827,6 +1827,34 @@ impl Render for MarkDocs {
                                         this.toggle_replace_scope(cx);
                                     })),
                             )
+                            .when(!self.projfind.project, |d| {
+                                d.child(
+                                    div()
+                                        .id("md-find-case")
+                                        .occlude()
+                                        .px_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(rgb(if self.search_case {
+                                            th().accent
+                                        } else {
+                                            th().code_bg
+                                        }))
+                                        .hover(|s| s.bg(rgb(th().status_sep)))
+                                        .text_xs()
+                                        .text_color(rgb(if self.search_case {
+                                            th().on_accent
+                                        } else {
+                                            th().muted
+                                        }))
+                                        .child("Aa")
+                                        .on_click(cx.listener(
+                                            |this, _: &gpui::ClickEvent, _, cx| {
+                                                this.toggle_search_case(cx);
+                                            },
+                                        )),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("md-find-prev")

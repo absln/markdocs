@@ -272,6 +272,8 @@ struct MarkDocs {
     /// (块, 起始字节, 结束字节)
     search_hits: Vec<(usize, usize, usize)>,
     search_cur: usize,
+    /// 区分大小写（`Ctrl+Alt+C` 或查找面板的 `Aa`）
+    search_case: bool,
     replace_open: bool,
     rename_open: bool,
     /// 不含 `.md`
@@ -480,7 +482,7 @@ impl MarkDocs {
         self.search_hits = if self.search_query.is_empty() {
             Vec::new()
         } else {
-            self.editor.find_all(&self.search_query)
+            self.editor.find_hits(&self.search_query, self.search_case)
         };
         self.search_cur = 0;
         self.jump_to_hit();
@@ -596,6 +598,13 @@ impl MarkDocs {
         cx.notify();
     }
 
+    /// 切换区分大小写：立刻按新口径重算命中
+    fn toggle_search_case(&mut self, cx: &mut Context<Self>) {
+        self.search_case = !self.search_case;
+        self.refind();
+        cx.notify();
+    }
+
     /// 替换当前命中，然后跳到下一个（替换后长度可能变化，重算命中列表）
     fn replace_current(&mut self) {
         let Some((block, start, end)) = self.search_hits.get(self.search_cur).copied() else {
@@ -624,7 +633,7 @@ impl MarkDocs {
         self.search_hits = if self.search_query.is_empty() {
             Vec::new()
         } else {
-            self.editor.find_all(&self.search_query)
+            self.editor.find_hits(&self.search_query, self.search_case)
         };
     }
 
@@ -637,9 +646,11 @@ impl MarkDocs {
             self.apply_project_replace(window, cx);
             return;
         }
-        let n = self
-            .editor
-            .replace_all(&self.search_query, &self.replace_with.clone());
+        let n = self.editor.replace_all_with(
+            &self.search_query,
+            &self.replace_with.clone(),
+            self.search_case,
+        );
         self.status = Some(if n == 0 {
             format!("没有找到 “{}”", self.search_query)
         } else {
@@ -3818,6 +3829,7 @@ fn main() {
                     search_query: String::new(),
                     search_hits: Vec::new(),
                     search_cur: 0,
+                    search_case: false,
                     replace_open: false,
                     replace_with: String::new(),
                     rename_open: false,

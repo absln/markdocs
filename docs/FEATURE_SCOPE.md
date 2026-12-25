@@ -28,7 +28,7 @@
 | 中文行首禁则、UTF-8/UTF-16/字素簇三套偏移量、IME 组合 | 已有 | `offsets.rs`，输入不跳光标 |
 | 中文行尾禁则、标点挤压、中西文自动间距（盘古之白） | 已有 | `layout.rs`：`PUNCT_SQUEEZE = 0.25`、行尾禁字表、`cjk_space` |
 | 撤销输入合并（同块 + 落点相接 + 600ms 窗口），撤销栈上限 512 | 已有 | `editor.rs::push_text_undo_merged` |
-| 查找 / 查找替换（单篇，`Ctrl+F` / `Ctrl+H`，Tab 切换、`Ctrl+Enter` 全部替换） | 已有 | `editor.rs::find_all` / `replace_all` + `render.rs` 浮层 |
+| 查找 / 查找替换（单篇，`Ctrl+F` / `Ctrl+H`，Tab 切换、`Ctrl+Enter` 全部替换，面板 `Aa` 切大小写、↑↓ 前后跳） | 已有 | `editor.rs::find_hits` / `replace_all_with` + `render.rs` 浮层 |
 | 字数统计（本篇 / 项目总字数） | 已有 | `status.rs::word_summary`，项目口径向下扫全库 md |
 | 多标签（可拖拽重排、中键关闭、标签条贴标题栏右侧） | 已有 | `tab.rs`、`main.rs::move_tab`、`render.rs` |
 | 整篇源码模式（`Ctrl+/`，回车续列表/引用前缀） | 已有 | `Editor::from_source` + `source_continue_prefix` |
