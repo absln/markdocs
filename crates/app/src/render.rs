@@ -43,7 +43,24 @@ impl Render for MarkDocs {
             } else {
                 2.0
             };
-        let right_w = window_chrome::BUTTONS_W + window_chrome::ICON_BTN_W * 2.0;
+        // 更新状态：标题栏右端那个更新入口按它决定显示什么、点了做什么
+        // （照 DbGlass：有新版本就是一个显式按钮，不是一个只能看的小圆点）
+        let (upd_label, upd_color, upd_w, upd_click) = match update::phase() {
+            update::Phase::Ready { ver, .. } => {
+                (Some(format!("⤓ v{ver}")), th().accent, 84.0, true)
+            }
+            update::Phase::Downloading { .. } => {
+                let (got, total) = update::progress();
+                let label = match total {
+                    Some(t) if t > 0 => format!("⤓ {}%", got * 100 / t),
+                    _ => "⤓ 下载中".to_string(),
+                };
+                (Some(label), th().muted, 84.0, false)
+            }
+            update::Phase::Failed { .. } => (Some("⚠ 重试".to_string()), th().muted, 68.0, true),
+            _ => (None, th().muted, 0.0, false),
+        };
+        let right_w = window_chrome::BUTTONS_W + window_chrome::ICON_BTN_W * 2.0 + upd_w;
         let f32_w = f32::from(bar_w);
         let brand = f32_w - menu::TITLE_W - menus_w - right_w >= 300.0;
         let narrow = !brand;
@@ -430,6 +447,42 @@ impl Render for MarkDocs {
                             // 主题切换 + 设置：Chrome 式把常用开关摆在标题栏右端
                             // `occlude()`：整行是拖拽区（`HTCAPTION`），不加它命中测试会一路
                             // 落到整行上，按钮就成了「点了没反应」。
+                            // 更新入口排在最左：查到新版本时它就出现在这儿（没有就整块不占位）
+                            .when(upd_label.is_some(), |row| {
+                                row.child(
+                                    div()
+                                        .id("md-update-btn")
+                                        .occlude()
+                                        .h_full()
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .justify_center()
+                                        .px_2()
+                                        .text_xs()
+                                        .text_color(rgb(upd_color))
+                                        .when(upd_click, |d| {
+                                            d.cursor_pointer()
+                                                .hover(|s| s.bg(rgb(th().code_bg)))
+                                        })
+                                        .child(upd_label.clone().unwrap_or_default())
+                                        .when(upd_click, |d| {
+                                            d.on_click(cx.listener(
+                                                |this, _: &gpui::ClickEvent, _, cx| {
+                                                    match update::phase() {
+                                                        update::Phase::Ready { .. } => {
+                                                            this.install_update(cx)
+                                                        }
+                                                        update::Phase::Failed { .. } => {
+                                                            this.check_update(cx)
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                },
+                                            ))
+                                        }),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("md-theme-toggle")
@@ -465,9 +518,6 @@ impl Render for MarkDocs {
                             .child(
                                 div()
                                     .id("md-settings-btn")
-                                    // `relative` + 绝对定位的圆点：查到新版本时图标右上角挂一个点，
-                                    // 和 DbGlass / FastCompare 一样「有新版本就在这儿显示」
-                                    .relative()
                                     .occlude()
                                     .w(px(window_chrome::ICON_BTN_W))
                                     .h_full()
@@ -476,35 +526,15 @@ impl Render for MarkDocs {
                                     .justify_center()
                                     .cursor_pointer()
                                     .text_sm()
-                                    .text_color(rgb(
-                                        if self.settings_window_open(cx)
-                                            || update::phase().is_available()
-                                        {
-                                            th().accent
-                                        } else {
-                                            th().muted
-                                        },
-                                    ))
+                                    .text_color(rgb(if self.settings_window_open(cx) {
+                                        th().accent
+                                    } else {
+                                        th().muted
+                                    }))
                                     .hover(|s| s.bg(rgb(th().code_bg)).text_color(rgb(th().text)))
-                                    .child(
-                                        // 圆点挂在**字形**上（不是按钮的 40px 方框）：按钮比字符宽得多，
-                                        // 按按钮右上角定位会飘在齿轮右边的空处，看着像另一个东西
-                                        div().relative().child("⚙").when(
-                                            update::phase().is_available(),
-                                            |icon| {
-                                                icon.child(
-                                                    div()
-                                                        .absolute()
-                                                        .top(px(-1.0))
-                                                        .right(px(-3.0))
-                                                        .w(px(6.0))
-                                                        .h(px(6.0))
-                                                        .rounded_full()
-                                                        .bg(rgb(th().accent)),
-                                                )
-                                            },
-                                        ),
-                                    )
+                                    // 齿轮只管设置：有新版本由左边那个 ⤓ 专门说，
+                                    // 两处同时提示就是重复（DbGlass 也是分开的）。
+                                    .child("⚙")
                                     .on_click(cx.listener(
                                         |this, _: &gpui::ClickEvent, window, cx| {
                                             this.toggle_settings(window, cx);
