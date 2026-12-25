@@ -215,4 +215,7 @@ CI 的 sync-cnb.yml 需要仓库 Secret CNB_TOKEN。发布机上另有一条不�
   现在 `build-mac-arm64` 带 `needs: [build-mac-x64]`，先后拿机器。
 - macOS 腿排队时间可能很长（十几分钟常见）；一旦 `publish` 先结束，排在后面的腿会被判成「作业取消」，
   整条 run 标红。真遇到就先单独发一腿（临时分支只跑一条腿 + `gh release upload`），再补镜像。
+- `verify-assets` 作业按 `MarkDocs-<版本>-<平台串>.<zip|tar.gz>` 核六平台包是否齐全，缺一个就
+  `::error` 并退出非 0。它排在 `publish` 之后、独立成一个作业（不是塞在 `publish` 里），这样缺包
+  只是把 run 标红，`mirror-cnb` 不会因为 `needs.publish.result` 不成立而漏掉 CNB 镜像。
 - 包没有签名和公证：首次打开要「右键 → 打开」，或到系统设置里放行。

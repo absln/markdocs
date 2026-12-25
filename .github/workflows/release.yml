@@ -169,6 +169,45 @@ jobs:
           echo "推送清单失败：默认分支在持续变动" >&2
           exit 1
 
+  # 六平台包必须一个不少。publish 的 `always()` 是有意的：某一腿失败也照发，用户至少能下到
+  # 有的那些；但那样「缺一个包却全绿」会静默过关（v0.3.1 第一次两条 mac 腿被取消，release
+  # 只有 4 个包，整条 run 依然 success）。所以单独一个作业复查，缺包把 run 标红。
+  # 不塞进 publish 里：publish 一旦失败，mirror-cnb 的 `needs.publish.result == 'success'`
+  # 会让 CNB 镜像跟着跳过，已经发出去的包反而漏镜像。
+  verify-assets:
+    name: verify assets
+    needs: [publish]
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ env.ARTIFACT }}-*
+          merge-multiple: true
+          path: dist
+
+      - name: Assert every platform archive is present
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          missing=0
+          for name in \
+            "${APP}-${ver}-win64.zip" \
+            "${APP}-${ver}-win64-arm64.zip" \
+            "${APP}-${ver}-linux-x64.tar.gz" \
+            "${APP}-${ver}-linux-arm64.tar.gz" \
+            "${APP}-${ver}-mac-x64.tar.gz" \
+            "${APP}-${ver}-mac-arm64.tar.gz"
+          do
+            if [ -f "dist/$name" ]; then
+              echo "ok   $name"
+            else
+              echo "::error title=missing asset::$name 没产出（这个平台那条腿失败了）"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
   # Mirror the release (and the Git branches/tags) to CNB, which is the update source for users who
   # cannot reach GitHub reliably. A failure here leaves the CNB mirror behind but never unpublishes
   # the GitHub release — clients fall back to the GitHub manifest — and `Sync to CNB` can be
