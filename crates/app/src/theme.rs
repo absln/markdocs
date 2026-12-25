@@ -350,6 +350,11 @@ pub(crate) fn base(dark: bool) -> &'static Theme {
     if dark { &DARK } else { &LIGHT }
 }
 
+/// 现在实际画的是暗色吗。gpui-kit 的组件（下拉、对话框）要按这个跟着切明暗。
+pub(crate) fn is_dark() -> bool {
+    DARK_MODE.load(Ordering::Relaxed)
+}
+
 /// 换一套覆盖项并立即生效（`None` = 回到内置主题）。
 pub(crate) fn set_overrides(items: Vec<(String, u32)>) {
     if let Ok(mut g) = OVERRIDES.lock() {

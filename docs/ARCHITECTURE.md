@@ -83,10 +83,15 @@ crates/
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | P0 底座 | 引入 gpui-kit、`gpui_kit::init`、主窗与设置窗包 `Root` | 已完成 |
-| P1 设置窗表单 | 语言 / 主题 / 字号 / 更新源改用 kit 的 Select、Switch、Dialog | 待开发 |
-| P2 对话框体系 | 关于、确认类、输入类统一走 `window.open_dialog` + 每帧 reconcile | 待开发 |
+| P1 设置窗表单 | 语言 / 主题样式 / 更新源换 kit 的 `Select`，两个是 / 否项换 `Switch` | 已完成 |
+| P2 对话框体系 | 确认类、输入类统一走 `window.open_dialog` + 每帧 reconcile | 待开发 |
 | P3 外围组件 | 侧栏树、标签条、菜单改用 kit 组件 | 待开发 |
 | P4 正文区 | 保持自绘 | 边界 |
+
+P1 的落地方式：新增 `crates/app/src/combo.rs`（一个 `ComboBox` 包住 kit 的
+`SelectState` + `Select`，首帧懒建 state、每帧回灌选项与当前值），三处下拉共用它；
+字号与行距仍是 `A−/A+`、`−/+` 步进按钮（那是数值增减，不是多选一）；
+设置窗每帧把 kit 的主题按当前明暗切一次，外置主题里的自定义颜色只影响自绘部分。
 
 每个阶段的验收口径一致：`cargo check` 零警告、`clippy -D warnings` 干净、`cargo test`
 全过、带 `MARKDOCS_SETTINGS=1` 启动存活，功能行为与迁移前逐项对齐。

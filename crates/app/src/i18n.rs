@@ -70,6 +70,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("menu.zen", "禅模式", "Zen Mode"),
     ("menu.fullscreen", "全屏", "Full Screen"),
     ("menu.find", "查找", "Find"),
+    ("common.search", "搜索", "Search"),
     ("menu.replace", "查找替换", "Find & Replace"),
     (
         "menu.project_replace",

@@ -78,9 +78,9 @@
 | 左侧栏：项目树与大纲同一栏两个标签，可收起；开合状态落盘 | 已有 | `render.rs`、`nav.rs`、`outline.rs`、`persist.rs` |
 | 状态栏（本篇/项目字数、保存状态、查找提示） | 已有 | `status.rs` |
 | 设置窗（通用 / 快捷键 / 关于）：独立窗口，标题栏 ⚙ 与 `Ctrl+,` 打开 | 已有 | `settings.rs` |
-| 界面语言下拉（中文 / English + `langs/*.jsonc` 第三方语言） | 已有 | `i18n.rs`，设置窗通用页 |
+| 界面语言下拉（中文 / English + `langs/*.jsonc` 第三方语言） | 已有 | `combo.rs` + `i18n.rs`，设置窗通用页 |
 | 快捷键自定义（单键，无备选键；落 `%APPDATA%\MarkDocs\keymap.txt`） | 已有 | `keymap.rs` + 设置窗快捷键页 |
-| 主题（明 / 暗 / 跟随系统 + 主题文件） | 已有 | `theme.rs`、`theme_file.rs` |
+| 主题（明 / 暗 / 跟随系统 + 主题文件） | 已有 | `theme.rs`、`theme_file.rs`；样式是三选一下拉 |
 | 「关于」页：身份卡 + 仓库行 + 软件更新卡（更新源下拉、状态行、进度条）+ 更新日志卡 | 已有 | `settings.rs`、`update.rs`、`changelog.rs` |
 | 设置窗开窗不露空窗期（DWM cloak → 首帧 → 摘除并激活） | 已有 | `window_chrome.rs::set_cloaked` |
 | `.md` 关联注册（`--register` / `--unregister` / `--take-over`，无设置页） | 已有 | `assoc.rs` |
@@ -96,7 +96,6 @@
 
 | 能力 | 说明 |
 | --- | --- |
-| 设置窗表单迁 kit 组件 | 语言 / 主题 / 字号 / 更新源改用 kit 的 Select、Switch（`ARCHITECTURE.md` P1） |
 | 对话框体系统一 | 关于、确认类、输入类走 `window.open_dialog` + 每帧 reconcile（P2） |
 | 外围组件迁 kit | 侧栏树、标签条、菜单改用 kit 组件（P3） |
 | 窗口几何持久化 | 大小 / 位置 / 最大化写盘并按显示器校验后恢复 |

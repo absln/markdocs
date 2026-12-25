@@ -39,6 +39,7 @@ mod assoc;
 mod book_export;
 mod changelog;
 mod clipboard;
+mod combo;
 mod console;
 mod drafts;
 mod draw;

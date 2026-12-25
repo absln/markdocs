@@ -14,11 +14,14 @@
 //!   所以设置窗持一个 `WeakEntity<MarkDocs>`，按一下就把动作甩回主视图，
 //!   主视图 `cx.notify()` 自己的窗口、设置窗 `cx.notify()` 自己——两边同一帧刷新。
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, IntoElement, Render, WeakEntity, Window,
     WindowBounds, WindowOptions, div, px, rgb, size,
 };
 
+use crate::combo::{ComboBox, ComboOption};
 use crate::theme::{fs, line_ratio, markup_always, th};
 use crate::update;
 use crate::*;
@@ -78,10 +81,11 @@ pub(crate) struct SettingsWindow {
     recording: Option<&'static str>,
     /// 录制/改键的提示（冲突、必须带 Ctrl 之类）；「关于」页复制完也借这里报一句
     note: Option<String>,
-    /// 「关于」页的更新源下拉展开着吗（点这一块外面就收）
-    source_open: bool,
-    /// 「通用」页的语言下拉展开着吗
-    lang_open: bool,
+    /// 三个单选下拉（界面语言 / 主题样式 / 更新源）。都是 gpui-kit 的 `Select`：
+    /// 首帧懒建，之后每帧把选项与当前值回灌过去。
+    lang_combo: Option<Entity<ComboBox>>,
+    theme_combo: Option<Entity<ComboBox>>,
+    source_combo: Option<Entity<ComboBox>>,
 }
 
 impl SettingsWindow {
@@ -92,10 +96,9 @@ impl SettingsWindow {
             focus: cx.focus_handle(),
             recording: None,
             note: None,
-            // 调试：`MARKDOCS_DEBUG_SOURCE_BOX=1` 让下拉开局就是展开态（截图验收用）
-            source_open: std::env::var_os("MARKDOCS_DEBUG_SOURCE_BOX").is_some(),
-            // 调试：`MARKDOCS_DEBUG_LANG_BOX=1` 同上，验语言下拉版式用
-            lang_open: std::env::var_os("MARKDOCS_DEBUG_LANG_BOX").is_some(),
+            lang_combo: None,
+            theme_combo: None,
+            source_combo: None,
         }
     }
 
@@ -159,130 +162,74 @@ impl SettingsWindow {
             theme_file::active_name().unwrap_or_else(|| i18n::t("set.builtin").to_string());
         let app = self.app.clone();
 
-        // 主题样式三选一：跟随系统 / 明色 / 暗色（和标题栏 ☀ 下拉是同一份状态）
-        let mut theme_seg = div().flex().flex_row().gap_1();
-        for m in [
-            theme::ThemeMode::System,
-            theme::ThemeMode::Light,
-            theme::ThemeMode::Dark,
-        ] {
-            let picked = theme::mode() == m;
-            let weak = app.clone();
-            theme_seg = theme_seg.child(
-                div()
-                    .id(format!("md-cfg-mode-{}", m.as_str()))
-                    .px_3()
-                    .py_1()
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .text_sm()
-                    .text_color(rgb(if picked { th().on_accent } else { th().text }))
-                    .bg(rgb(if picked { th().accent } else { th().code_bg }))
-                    .hover(|s| s.bg(rgb(th().status_sep)))
-                    .child(match m {
-                        theme::ThemeMode::System => i18n::t("set.system"),
-                        theme::ThemeMode::Light => i18n::t("set.light"),
-                        theme::ThemeMode::Dark => i18n::t("set.dark"),
-                    })
-                    .on_click(cx.listener(move |_this, _: &gpui::ClickEvent, _, cx| {
-                        if let Some(app) = weak.upgrade() {
-                            app.update(cx, |app, cx| app.set_theme_mode(m, cx));
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
+        // —— 主题样式 ——
+        // 跟随系统 / 明色 / 暗色（和标题栏 ☀ 下拉是同一份状态）。三选一做成下拉：
+        // 横排三个按钮读起来像三个动作，下拉才看得出「现在选的是哪一项」。
+        let mode_now = theme::mode();
+        let theme_items = vec![
+            ComboOption::new("system", i18n::t("set.system")),
+            ComboOption::new("light", i18n::t("set.light")),
+            ComboOption::new("dark", i18n::t("set.dark")),
+        ];
+        let theme_combo = match &self.theme_combo {
+            Some(combo) => combo.clone(),
+            None => {
+                let weak = app.clone();
+                let combo = cx.new(|cx| {
+                    ComboBox::new(200.0, theme_items.clone(), mode_now.as_str(), cx)
+                        .searchable(false)
+                        .on_select(Rc::new(move |value: &str, _window, cx| {
+                            let mode = theme::ThemeMode::parse(value);
+                            if let Some(app) = weak.upgrade() {
+                                app.update(cx, |app, cx| app.set_theme_mode(mode, cx));
+                            }
+                        }))
+                });
+                self.theme_combo = Some(combo.clone());
+                combo
+            }
+        };
+        theme_combo.update(cx, |combo, cx| {
+            combo.set_options(theme_items, cx);
+            combo.set_selected(mode_now.as_str(), cx);
+        });
 
-        // —— 语言下拉 ——
-        // 版式照 DbGlass 选项窗的「Interface language」：右边一个带 ▾ 的下拉框，
-        // 点开列出全部语言（中/英 + langs 目录里的第三方），选中即切换。
-        // 浮层挂页面最后一个子节点，`top` = 第一行高度，这样它画在下面几行之上。
+        // —— 界面语言 ——
+        // 版式照 DbGlass 选项窗的「Interface language」：右侧一个下拉框，点开列全部语言
+        // （中/英 + langs 目录里的第三方），选中即切换。
         let cur_id = i18n::current();
-        let lang_open = self.lang_open;
-        let mut lang_panel = div()
-            .absolute()
-            .top(px(38.0))
-            .right(px(0.0))
-            .w(px(200.0))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .p(px(4.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(rgb(th().status_sep))
-            .bg(rgb(th().page))
-            .shadow_lg();
-        for (id, name) in i18n::all() {
-            let picked = id == cur_id;
-            let weak = app.clone();
-            let target = id.clone();
-            lang_panel = lang_panel.child(
-                div()
-                    .id(format!("md-cfg-lang-item-{id}"))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(4.0))
-                    .text_sm()
-                    .text_color(rgb(if picked { th().text } else { th().muted }))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(th().code_bg)))
-                    .child(name)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(th().accent))
-                            .child(if picked { "✓" } else { "" }),
-                    )
-                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                        this.lang_open = false;
-                        if let Some(app) = weak.upgrade() {
-                            app.update(cx, |app, cx| app.apply_lang(Some(target.clone()), cx));
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-        let lang_trigger = div()
-            .id("md-cfg-lang")
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .w(px(200.0))
-            .px_2()
-            .py_1()
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(rgb(if lang_open {
-                th().accent
-            } else {
-                th().status_sep
-            }))
-            .bg(rgb(th().page))
-            .text_sm()
-            .text_color(rgb(th().text))
-            .cursor_pointer()
-            .hover(|s| s.border_color(rgb(th().accent)))
-            .child(i18n::current_name())
-            .child(div().text_xs().text_color(rgb(th().muted)).child("▾"))
-            .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                this.lang_open = !this.lang_open;
-                cx.notify();
-            }));
+        let lang_items: Vec<ComboOption> = i18n::all()
+            .into_iter()
+            .map(|(id, name)| ComboOption::new(id, name))
+            .collect();
+        let lang_combo = match &self.lang_combo {
+            Some(combo) => combo.clone(),
+            None => {
+                let weak = app.clone();
+                let combo = cx.new(|cx| {
+                    ComboBox::new(200.0, lang_items.clone(), cur_id.clone(), cx).on_select(Rc::new(
+                        move |value: &str, _window, cx| {
+                            let id = value.to_string();
+                            if let Some(app) = weak.upgrade() {
+                                app.update(cx, |app, cx| app.apply_lang(Some(id), cx));
+                            }
+                        },
+                    ))
+                });
+                self.lang_combo = Some(combo.clone());
+                combo
+            }
+        };
+        lang_combo.update(cx, |combo, cx| {
+            combo.set_options(lang_items, cx);
+            combo.set_selected(cur_id.clone(), cx);
+        });
 
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .relative()
-            .child(settings_row(i18n::t("cfg.lang"), None, lang_trigger))
+            .child(settings_row(i18n::t("cfg.lang"), None, lang_combo))
             .child(settings_row(
                 i18n::t("set.font"),
                 Some(format!("{fs_now:.0}")),
@@ -331,7 +278,7 @@ impl SettingsWindow {
                         },
                     )),
             ))
-            .child(settings_row(i18n::t("set.theme"), None, theme_seg))
+            .child(settings_row(i18n::t("set.theme"), None, theme_combo))
             .child(settings_row(
                 i18n::t("set.theme_file"),
                 Some(theme_name),
@@ -355,52 +302,18 @@ impl SettingsWindow {
             ))
             .child(settings_row(
                 i18n::t("cfg.markup"),
-                Some(if markup_always() {
-                    i18n::t("set.on").to_string()
-                } else {
-                    i18n::t("set.off").to_string()
+                None,
+                switch_control("md-cfg-markup", markup_always(), &app, cx, |app, cx| {
+                    app.toggle_markup_always(cx)
                 }),
-                settings_button(
-                    "md-cfg-markup",
-                    if markup_always() {
-                        i18n::t("set.off").to_string()
-                    } else {
-                        i18n::t("set.on").to_string()
-                    },
-                    &app,
-                    cx,
-                    |app, cx| app.toggle_markup_always(cx),
-                ),
             ))
             .child(settings_row(
                 i18n::t("cfg.auto_update"),
-                Some(if auto {
-                    i18n::t("set.on").to_string()
-                } else {
-                    i18n::t("set.off").to_string()
+                None,
+                switch_control("md-cfg-autoupdate", auto, &app, cx, |app, cx| {
+                    app.toggle_auto_update(cx)
                 }),
-                settings_button(
-                    "md-cfg-autoupdate",
-                    if auto {
-                        i18n::t("set.off")
-                    } else {
-                        i18n::t("set.on")
-                    }
-                    .to_string(),
-                    &app,
-                    cx,
-                    |app, cx| app.toggle_auto_update(cx),
-                ),
             ))
-            // 语言下拉放最后一个子节点：兄弟节点之后绘制，才不会被下面几行盖住
-            .when(lang_open, |page| page.child(lang_panel))
-            // 点这一页外面就收起下拉
-            .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
-                if this.lang_open {
-                    this.lang_open = false;
-                    cx.notify();
-                }
-            }))
             .into_any_element()
     }
 
@@ -416,108 +329,51 @@ impl SettingsWindow {
         let app = self.app.clone();
         let version = update::current_version().to_string();
 
-        // —— 更新源下拉 ——
-        // 浮层挂在整张卡的**最后一个子节点**（`top` = 卡片内边距 + 触发按钮那一行），
-        // 这样它画在状态行 / 按钮之上；塞进触发按钮里会被后面的兄弟节点盖住。
-        // 卡片也不裁子元素（`about_card` 默认不裁），否则下拉展开会被卡片边界切掉。
-        let open = self.source_open;
-        let mut panel = div()
-            .absolute()
-            .top(px(44.0))
-            .right(px(12.0))
-            .w(px(168.0))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .p(px(4.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(rgb(th.status_sep))
-            .bg(rgb(th.page))
-            .shadow_lg();
-        for (value, label) in [
-            ("auto", i18n::t("cfg.source_auto")),
-            ("cnb", "CNB"),
-            ("github", "GitHub"),
-        ] {
-            let picked = pref == value;
-            let v = value.to_string();
-            let weak = app.clone();
-            panel = panel.child(
-                div()
-                    .id(format!("md-cfg-src-item-{value}"))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(4.0))
-                    .text_sm()
-                    .text_color(rgb(if picked { th.text } else { th.muted }))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(th.code_bg)))
-                    .child(label)
-                    .child(div().text_xs().text_color(rgb(th.accent)).child(if picked {
-                        "✓"
-                    } else {
-                        ""
-                    }))
-                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                        let changed = update::source_pref() != v;
-                        update::set_source_pref(&v);
-                        crate::persist::ui_save();
-                        this.source_open = false;
-                        let name = match v.as_str() {
-                            "github" => "GitHub",
-                            "cnb" => "CNB",
-                            _ => i18n::t("cfg.source_auto"),
-                        };
-                        if let Some(app) = weak.upgrade() {
-                            app.update(cx, |app, cx| {
-                                app.status = Some(format!("{} {}", i18n::t("cfg.source"), name));
-                                cx.notify();
-                            });
-                            // 换了源就按新源重查一次：状态行不能还挂着上一个源的结论
-                            if changed {
-                                app.update(cx, |app, cx| app.check_update(cx));
+        // —— 更新源 ——
+        // 三项里永远只能选一个，做成下拉才读得出「现在选的是哪一项」。
+        let source_items = vec![
+            ComboOption::new("auto", i18n::t("cfg.source_auto")),
+            ComboOption::new("cnb", "CNB"),
+            ComboOption::new("github", "GitHub"),
+        ];
+        let source_combo = match &self.source_combo {
+            Some(combo) => combo.clone(),
+            None => {
+                let weak = app.clone();
+                let combo = cx.new(|cx| {
+                    ComboBox::new(168.0, source_items.clone(), pref.clone(), cx)
+                        .searchable(false)
+                        .on_select(Rc::new(move |value: &str, _window, cx| {
+                            let chosen = value.to_string();
+                            let changed = update::source_pref() != chosen;
+                            update::set_source_pref(&chosen);
+                            crate::persist::ui_save();
+                            let name = match chosen.as_str() {
+                                "github" => "GitHub",
+                                "cnb" => "CNB",
+                                _ => i18n::t("cfg.source_auto"),
+                            };
+                            if let Some(app) = weak.upgrade() {
+                                app.update(cx, |app, cx| {
+                                    app.status =
+                                        Some(format!("{} {}", i18n::t("cfg.source"), name));
+                                    cx.notify();
+                                });
+                                // 换了源就按新源重查一次：状态行不能还挂着上一个源的结论
+                                if changed {
+                                    app.update(cx, |app, cx| app.check_update(cx));
+                                }
                             }
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-
-        let current_label = match pref.as_str() {
-            "cnb" => "CNB".to_string(),
-            "github" => "GitHub".to_string(),
-            _ => i18n::t("cfg.source_auto").to_string(),
+                        }))
+                });
+                self.source_combo = Some(combo.clone());
+                combo
+            }
         };
-        let trigger = div()
-            .id("md-cfg-src-trigger")
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .w(px(168.0))
-            .px_2()
-            .py_1()
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(rgb(if open { th.accent } else { th.status_sep }))
-            .bg(rgb(th.page))
-            .text_sm()
-            .text_color(rgb(th.text))
-            .cursor_pointer()
-            .hover(|s| s.border_color(rgb(th.accent)))
-            .child(current_label)
-            .child(div().text_xs().text_color(rgb(th.muted)).child("▾"))
-            .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                this.source_open = !this.source_open;
-                cx.notify();
-            }));
+        source_combo.update(cx, |combo, cx| {
+            combo.set_options(source_items, cx);
+            combo.set_selected(pref.clone(), cx);
+        });
 
         // —— 状态行 ——
         let (status_text, status_color) = match &phase {
@@ -777,11 +633,10 @@ impl SettingsWindow {
             .child(about_section(i18n::t("cfg.updates")))
             .child(
                 about_card()
-                    .relative()
                     .child(div().px_3().pt_3().child(settings_row(
                         i18n::t("cfg.source"),
                         None,
-                        trigger,
+                        source_combo,
                     )))
                     .child(
                         div()
@@ -814,16 +669,7 @@ impl SettingsWindow {
                             .text_xs()
                             .text_color(rgb(th.muted))
                             .child(i18n::t("cfg.source_tip")),
-                    )
-                    // 下拉放最后一个子节点：兄弟节点之后绘制，才不会被状态行盖住
-                    .when(open, |card| card.child(panel))
-                    // 点这张卡外面就收起下拉，别让它一直挂在那儿
-                    .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
-                        if this.source_open {
-                            this.source_open = false;
-                            cx.notify();
-                        }
-                    })),
+                    ),
             )
             .when(has_notes, |page| {
                 let to_copy = copy_text.clone();
@@ -872,7 +718,22 @@ impl SettingsWindow {
 }
 
 impl Render for SettingsWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // gpui-kit 的组件（下拉的弹出层、开关、以后的对话框）按它自己的主题上色。
+        // 它只有明 / 暗两档，就跟着「现在实际画哪套配色」切；外置主题里那些自定义颜色
+        // 只影响自绘部分，不进 kit。
+        let want_dark = theme::is_dark();
+        if gpui_kit::component::Theme::global(cx).is_dark() != want_dark {
+            gpui_kit::component::Theme::change(
+                if want_dark {
+                    gpui_kit::component::ThemeMode::Dark
+                } else {
+                    gpui_kit::component::ThemeMode::Light
+                },
+                Some(window),
+                cx,
+            );
+        }
         let th = *th();
         let tab = self.tab;
         let nav = self.nav(cx);
@@ -1162,6 +1023,31 @@ fn settings_row(label: &str, hint: Option<String>, control: impl IntoElement) ->
 }
 
 /// 一个普通按钮：点了就把动作甩回 `MarkDocs`，然后两边的窗口各刷一帧。
+/// 开关（是 / 否）：gpui-kit 的 `Switch`（shadcn 那个胶囊），点一下把动作甩回主视图。
+///
+/// 以前这里是「显示当前值 + 一个写着反向操作的按钮」（`开` 旁边一个 `关`），
+/// 读起来像两个按钮、也看不出这是个开关；kit 的 `Switch` 一眼就是开关。
+fn switch_control(
+    id: &'static str,
+    checked: bool,
+    app: &WeakEntity<MarkDocs>,
+    cx: &mut Context<SettingsWindow>,
+    action: impl Fn(&mut MarkDocs, &mut Context<MarkDocs>) + 'static,
+) -> AnyElement {
+    let weak = app.clone();
+    gpui_kit::component::switch::Switch::new(id)
+        .checked(checked)
+        .on_change(cx.listener(move |_this, _: &bool, _, cx| {
+            if let Some(app) = weak.upgrade() {
+                app.update(cx, |app, cx| {
+                    action(app, cx);
+                });
+            }
+            cx.notify();
+        }))
+        .into_any_element()
+}
+
 fn settings_button(
     id: &'static str,
     label: String,
