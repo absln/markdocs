@@ -162,6 +162,125 @@ pub(crate) fn set_outline_open(open: bool) {
     OUTLINE_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// 主窗几何：`ui.txt` 的 `win=x,y,w,h,max`（逻辑像素）。启动时按当前显示器校验后恢复。
+pub(crate) type WindowGeometry = (f32, f32, f32, f32, bool);
+
+fn parse_window_geometry(text: &str) -> Option<WindowGeometry> {
+    let mut it = text.split(',');
+    let mut next = || it.next()?.trim().parse::<f32>().ok();
+    let x = next()?;
+    let y = next()?;
+    let width = next()?;
+    let height = next()?;
+    let maximized = it.next()?.trim() == "1";
+    valid_geometry(x, y, width, height).then_some((x, y, width, height, maximized))
+}
+
+fn valid_geometry(x: f32, y: f32, width: f32, height: f32) -> bool {
+    x.is_finite()
+        && y.is_finite()
+        && width.is_finite()
+        && height.is_finite()
+        && width > 0.0
+        && height > 0.0
+}
+
+pub(crate) fn format_window_geometry((x, y, w, h, m): WindowGeometry) -> String {
+    format!("{x:.0},{y:.0},{w:.0},{h:.0},{}", u8::from(m))
+}
+
+/// `ui_save()` 是自由函数，拿不到 window，几何先寄存在这里等它写出。
+static WINDOW_GEOMETRY: std::sync::Mutex<Option<WindowGeometry>> = std::sync::Mutex::new(None);
+
+pub(crate) fn set_window_geometry(geometry: Option<WindowGeometry>) {
+    if let Ok(mut slot) = WINDOW_GEOMETRY.lock() {
+        if geometry.is_some() {
+            *slot = geometry;
+        }
+    }
+}
+
+pub(crate) fn window_geometry() -> Option<WindowGeometry> {
+    WINDOW_GEOMETRY.lock().ok().and_then(|slot| *slot)
+}
+
+/// 从窗口读出几何（最大化时取还原尺寸，正好是下次 `WindowBounds::Maximized` 要的形状）
+pub(crate) fn remember_window(window: &gpui::Window) {
+    let bounds = window.window_bounds();
+    let maximized = matches!(bounds, gpui::WindowBounds::Maximized(_));
+    let bounds = bounds.get_bounds();
+    let (x, y, w, h) = (
+        bounds.origin.x.as_f32(),
+        bounds.origin.y.as_f32(),
+        bounds.size.width.as_f32(),
+        bounds.size.height.as_f32(),
+    );
+    if valid_geometry(x, y, w, h) {
+        set_window_geometry(Some((x, y, w, h, maximized)));
+    }
+}
+
+/// 默认主窗几何：1100×720 居中（与 DbGlass 一致）
+pub(crate) fn default_window_bounds(cx: &gpui::App) -> gpui::Bounds<gpui::Pixels> {
+    gpui::Bounds::centered(None, gpui::size(gpui::px(1100.0), gpui::px(720.0)), cx)
+}
+
+/// 启动时的窗口位置：存过且仍在某块显示器可见区内就还原（含所在显示器 id），否则居中。
+pub(crate) fn startup_window_bounds(
+    saved: Option<WindowGeometry>,
+    cx: &gpui::App,
+) -> (gpui::WindowBounds, Option<gpui::DisplayId>) {
+    let displays: Vec<(gpui::DisplayId, gpui::Bounds<gpui::Pixels>)> = cx
+        .displays()
+        .into_iter()
+        .map(|d| (d.id(), d.visible_bounds()))
+        .collect();
+    match saved.and_then(|g| restored_window_bounds(g, &displays)) {
+        Some((bounds, display_id)) => (bounds, Some(display_id)),
+        None => (
+            gpui::WindowBounds::Windowed(default_window_bounds(cx)),
+            None,
+        ),
+    }
+}
+
+/// 至少要有这么多落在同一块屏上，窗口才抓得到（照 DbGlass 的阈值）
+const MIN_VISIBLE_WIDTH: f32 = 120.0;
+const MIN_VISIBLE_HEIGHT: f32 = 48.0;
+
+/// 校验存下来的几何：取可见重叠最大的那块屏；窗口中心必须在它上面（后端按中心摆放窗口）。
+pub(crate) fn restored_window_bounds(
+    (x, y, width, height, maximized): WindowGeometry,
+    displays: &[(gpui::DisplayId, gpui::Bounds<gpui::Pixels>)],
+) -> Option<(gpui::WindowBounds, gpui::DisplayId)> {
+    if !valid_geometry(x, y, width, height) {
+        return None;
+    }
+    let bounds = gpui::Bounds {
+        origin: gpui::point(gpui::px(x), gpui::px(y)),
+        size: gpui::size(gpui::px(width), gpui::px(height)),
+    };
+    let center = bounds.center();
+    let mut best: Option<(gpui::DisplayId, f32)> = None;
+    for (id, visible_area) in displays {
+        let visible = bounds.intersect(visible_area);
+        let (w, h) = (visible.size.width.as_f32(), visible.size.height.as_f32());
+        if w < MIN_VISIBLE_WIDTH || h < MIN_VISIBLE_HEIGHT || !visible_area.contains(&center) {
+            continue;
+        }
+        if best.is_none_or(|(_, area)| w * h > area) {
+            best = Some((*id, w * h));
+        }
+    }
+    let (display_id, _) = best?;
+    let window_bounds = if maximized {
+        gpui::WindowBounds::Maximized(bounds)
+    } else {
+        gpui::WindowBounds::Windowed(bounds)
+    };
+    Some((window_bounds, display_id))
+}
+
 /// 界面状态（主题 + 字号）的存放位置：`%APPDATA%\MarkDocs\ui.txt`。
 /// 和最近列表一样用「key=value 一行一个」，不引 serde。
 pub(crate) fn ui_file() -> Option<std::path::PathBuf> {
@@ -220,6 +339,7 @@ pub(crate) fn ui_parse(text: &str) -> UiPrefs {
             }
             "navpane" => p.nav_pane = Some(v.parse::<u8>().unwrap_or(0).min(1)),
             "outline" => p.outline = Some(v == "1"),
+            "win" => p.window = parse_window_geometry(v),
             // 启动自动检查更新
             "update" => p.auto_update = Some(v == "1"),
             // 写作模式（专注 / 打字机 / 禅）
@@ -263,6 +383,8 @@ pub(crate) struct UiPrefs {
     pub(crate) typewriter: Option<bool>,
     /// 禅模式；`None` = 关
     pub(crate) zen: Option<bool>,
+    /// 主窗几何；`None` = 首启或老文件，居中开窗
+    pub(crate) window: Option<WindowGeometry>,
 }
 
 pub(crate) fn ui_save() {
@@ -278,8 +400,11 @@ pub(crate) fn ui_save() {
 /// 一次写全：`update=` / `nav=` / `outline=` 都在这里出。这一份是整文件覆盖，
 /// 别处不要再单独改文件里的某一行——否则谁后写谁把别人的键抹掉。
 pub(crate) fn layout_line() -> String {
+    let win = window_geometry()
+        .map(format_window_geometry)
+        .unwrap_or_default();
     format!(
-        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\nnavw={:.0}\nnavpane={}\noutline={}\nfocus={}\ntypewriter={}\nzen={}\n",
+        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\nnavw={:.0}\nnavpane={}\noutline={}\nfocus={}\ntypewriter={}\nzen={}\nwin={}\n",
         u8::from(DARK_MODE.load(Ordering::Relaxed)),
         crate::theme::mode().as_str(),
         fs(),
@@ -296,6 +421,7 @@ pub(crate) fn layout_line() -> String {
         u8::from(focus_mode()),
         u8::from(typewriter()),
         u8::from(zen()),
+        win,
     )
 }
 
@@ -478,6 +604,62 @@ mod tests {
         assert!(body.contains("\noutline=1"), "{body}");
         assert!(body.contains("update="), "{body}");
         set_nav_open(true);
+    }
+
+    fn display(x: f32, y: f32, width: f32, height: f32) -> gpui::Bounds<gpui::Pixels> {
+        gpui::Bounds {
+            origin: gpui::point(gpui::px(x), gpui::px(y)),
+            size: gpui::size(gpui::px(width), gpui::px(height)),
+        }
+    }
+
+    #[test]
+    fn window_geometry_roundtrips_through_ui_line() {
+        set_window_geometry(Some((120.0, 80.0, 1000.0, 700.0, true)));
+        let body = layout_line();
+        assert!(body.contains("\nwin=120,80,1000,700,1"), "{body}");
+        assert_eq!(
+            ui_parse(&body).window,
+            Some((120.0, 80.0, 1000.0, 700.0, true))
+        );
+        set_window_geometry(None);
+    }
+
+    #[test]
+    fn restores_on_the_display_it_was_captured_on() {
+        let primary = gpui::DisplayId::new(1);
+        let secondary = gpui::DisplayId::new(2);
+        let displays = [
+            (primary, display(0.0, 0.0, 1920.0, 1080.0)),
+            (secondary, display(-2560.0, 0.0, 2560.0, 1440.0)),
+        ];
+        let (bounds, id) =
+            restored_window_bounds((120.0, 80.0, 1000.0, 700.0, false), &displays).unwrap();
+        assert_eq!(id, primary);
+        assert!(matches!(bounds, gpui::WindowBounds::Windowed(_)));
+
+        let (_, id) =
+            restored_window_bounds((-2400.0, 100.0, 1600.0, 900.0, true), &displays).unwrap();
+        assert_eq!(id, secondary);
+    }
+
+    #[test]
+    fn falls_back_when_geometry_is_off_screen_or_invalid() {
+        let displays = [(gpui::DisplayId::new(1), display(0.0, 0.0, 1920.0, 1080.0))];
+        // 记下的那块屏已经拔掉
+        assert!(restored_window_bounds((3000.0, 100.0, 1200.0, 800.0, true), &displays).is_none());
+        // 只余 100px 宽可见，抓不住
+        assert!(
+            restored_window_bounds((-1100.0, 100.0, 1200.0, 800.0, false), &displays).is_none()
+        );
+        // 尺寸不合法
+        for bad in [
+            (0.0, 0.0, 0.0, 700.0, false),
+            (0.0, 0.0, 1000.0, -10.0, false),
+            (f32::NAN, 0.0, 1000.0, 700.0, false),
+        ] {
+            assert!(restored_window_bounds(bad, &displays).is_none());
+        }
     }
 
     #[test]

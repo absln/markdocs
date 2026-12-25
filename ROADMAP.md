@@ -23,15 +23,13 @@ kit 下拉、两个是 / 否项是 kit 开关），剩下的是对话框与外�
 
 ## 三、窗口与工程
 
-6. **窗口几何持久化**：大小 / 位置 / 最大化写盘，启动时按当前显示器可见区域校验后恢复
-   （照 DbGlass 的 `window_geometry`）。
-7. **代码块折叠持久化**：折叠集按文档记盘，重开保持。
+6. **代码块折叠持久化**：折叠集按文档记盘，重开保持。
 
 ## 四、写作能力
 
-8. **Mermaid 新图种**：`sequenceDiagram` / `classDiagram` / `gantt` / `pie`，以及 `subgraph` 分组。
-9. **公式扩展**：`\begin{aligned}` 等环境、重音符号、`\left(...\right)` 括号自动长高。
-10. **导出增强**：导出 HTML 里带上 Mermaid 图与公式渲染。
+7. **Mermaid 新图种**：`sequenceDiagram` / `classDiagram` / `gantt` / `pie`，以及 `subgraph` 分组。
+8. **公式扩展**：`\begin{aligned}` 等环境、重音符号、`\left(...\right)` 括号自动长高。
+9. **导出增强**：导出 HTML 里带上 Mermaid 图与公式渲染。
 
 其余待评估能力（关系图谱、标签分类、云同步、插件运行时、分屏、Canvas 等）见
 `docs/FEATURE_SCOPE.md` 第三节。

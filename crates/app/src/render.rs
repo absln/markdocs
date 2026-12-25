@@ -457,8 +457,7 @@ impl Render for MarkDocs {
                                         .text_xs()
                                         .text_color(rgb(upd_color))
                                         .when(upd_click, |d| {
-                                            d.cursor_pointer()
-                                                .hover(|s| s.bg(rgb(th().code_bg)))
+                                            d.cursor_pointer().hover(|s| s.bg(rgb(th().code_bg)))
                                         })
                                         .child(upd_label.clone().unwrap_or_default())
                                         .when(upd_click, |d| {

@@ -17,7 +17,7 @@ use gpui::{
     EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PathBuilder, PathPromptOptions, Pixels, Point, RenderImage,
     SharedString, StrikethroughStyle, Style as GpuiStyle, TextAlign, UTF16Selection,
-    UnderlineStyle, Window, WindowBounds, WindowOptions, actions, font, point, px, rgb, rgba, size,
+    UnderlineStyle, Window, WindowOptions, actions, font, point, px, rgb, rgba, size,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_platform::application;
@@ -2266,9 +2266,10 @@ impl MarkDocs {
     }
 
     /// 由平台在关窗时回调：返回 false 表示先别关。
-    fn should_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.force_close || !self.any_dirty() {
-            // 主窗关掉后不该只剩一个设置窗在那儿：一起收了
+            persist::remember_window(window);
+            persist::ui_save();
             self.close_settings_window(cx);
             return true;
         }
@@ -2299,6 +2300,8 @@ impl MarkDocs {
             }
             self.pending_close = false;
             self.force_close = true;
+            persist::remember_window(window);
+            persist::ui_save();
             window.remove_window();
         } else {
             // 写盘失败就别关，把错误留在状态栏里
@@ -3740,15 +3743,14 @@ fn main() {
         keymap::load();
         keymap::bind_all(cx);
 
-        // 初始窗口尺寸要乘显示器缩放：gpui 0.3.0 的 `Bounds::centered` 按**物理像素**开窗，
-        // 而布局是逻辑像素。200% 缩放下直接传 700 会开出一个 700 物理 = 350 逻辑的窗口，
-        // 看着像「整个界面被放大了一倍、右边被切掉」。
-        // 初始窗口尺寸按**逻辑像素**给：gpui 在 Windows 上会把逻辑换算成物理（200% 屏上 700 → 1400）。
-        // 默认 1100×720 与 DbGlass 对齐（三仓同源，首次启动的观感要一致）。
-        let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+        // 初始尺寸按逻辑像素给（gpui 在 Windows 上自己换算物理像素）；默认 1100×720 与 DbGlass 对齐。
+        // 上次关窗的几何若仍落在某块屏的可见区内就还原，否则居中。
+        let (window_bounds, display_id) =
+            persist::startup_window_bounds(persist::ui_load().window, cx);
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(window_bounds),
+                display_id,
                 // 自绘标题栏：系统标题栏与边框整块让给我们画（菜单、标签、窗口按钮共用一行 40px）。
                 // 代价是 Windows 上要自己补四边缩放热区，见 `window_chrome::install_resize`。
                 titlebar: Some(gpui::TitlebarOptions {
