@@ -43,7 +43,6 @@ impl Render for MarkDocs {
             } else {
                 2.0
             };
-        // 更新入口（照 DbGlass）：有新版本 / 正在下才出现，没有就整块不占位
         let (upd_label, upd_color, upd_w, upd_click) = match update::phase() {
             update::Phase::Ready { ver, .. } => {
                 (Some(format!("⤓ v{ver}")), th().accent, 84.0, true)
@@ -379,8 +378,6 @@ impl Render for MarkDocs {
                                         cx.notify();
                                     })),
                             )
-                            // ▤：左栏（项目 / 内容大纲）开关。侧栏里只有「收起」，
-                            // 收起之后要有个地方能再打开，入口就留在这儿，菜单里不再单列。
                             .when(!self.project_title.is_empty(), |g| {
                                 g.child(
                                     div()
@@ -530,7 +527,6 @@ impl Render for MarkDocs {
                                         th().muted
                                     }))
                                     .hover(|s| s.bg(rgb(th().code_bg)).text_color(rgb(th().text)))
-                                    // 有新版本由左边的 ⤓ 说，这里不重复提示
                                     .child("⚙")
                                     .on_click(cx.listener(
                                         |this, _: &gpui::ClickEvent, window, cx| {

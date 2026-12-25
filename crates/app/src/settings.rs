@@ -330,9 +330,6 @@ impl SettingsWindow {
         let version = update::current_version().to_string();
 
         // —— 更新源 ——
-        // 两项里永远只能选一个，做成下拉才读得出「现在选的是哪一项」。
-        // 只有 CNB 与 GitHub 两家：老的 `auto`（CNB 优先）就是 CNB 排在前面，
-        // 两家本来就会互相兜底，单列一项只是让人多读一行字。
         let source_items = vec![
             ComboOption::new("cnb", "CNB"),
             ComboOption::new("github", "GitHub"),
@@ -706,9 +703,6 @@ impl SettingsWindow {
                 )
                 .child(
                     about_card().child(
-                        // 高度跟着内容走，不设上限、也不再套一层内滚动：
-                        // 整个设置页本来就是可滚的（md-cfg-body），
-                        // 内层再限高只会在内容短的时候留一大片空白。
                         div()
                             .id("md-cfg-changelog")
                             .flex()
