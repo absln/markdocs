@@ -32,6 +32,21 @@ pub fn install_resize(window: &Window) {
     let _ = window;
 }
 
+/// Windows：给窗口「隐身 / 现身」。
+///
+/// GPUI 在 DirectComposition 下建的窗口带 `WS_EX_NOREDIRECTIONBITMAP`，表面完全靠自己
+/// 提交的帧。而开窗流程是「先 `SetWindowPlacement` 让窗口可见，再由渲染循环出首帧」，
+/// 这中间那段空窗期窗口没有像素，会直接透出它后面的窗口——用户看到的就是「打开时别的
+/// 窗口闪了一下」。开窗前先 cloak 掉，等首帧画完再摘掉，窗口一出现就是完整的。
+///
+/// 幂等，失败静默（cloak 只是锦上添花，不能因为它导致开不了窗）。
+pub fn set_cloaked(window: &Window, cloaked: bool) {
+    #[cfg(windows)]
+    win_resize::set_cloaked(window, cloaked);
+    #[cfg(not(windows))]
+    let _ = (window, cloaked);
+}
+
 /// 三个窗口按钮的固定总宽（46 × 3，与 FastCompare 同尺寸）。标题栏排布要预留，别靠「大概」估。
 pub const BUTTONS_W: f32 = 138.0;
 
@@ -143,9 +158,13 @@ pub fn init_dpi() {
 #[cfg(windows)]
 mod win_resize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::core::BOOL;
     use windows::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::Gdi::ScreenToClient,
+        Graphics::{
+            Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute},
+            Gdi::ScreenToClient,
+        },
         UI::{
             HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
             Shell::{DefSubclassProc, SetWindowSubclass},
@@ -168,6 +187,23 @@ mod win_resize {
         };
         unsafe {
             let _ = SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0);
+        }
+    }
+
+    pub(super) fn set_cloaked(window: &gpui::Window, cloaked: bool) {
+        let Some(hwnd) = window_hwnd(window) else {
+            return;
+        };
+        let value = BOOL::from(cloaked);
+        // DWMWA_CLOAK：让 DWM 停止合成这个窗口（不显示），但窗口照常收消息、照常绘制。
+        // 失败就静默——cloak 只是消闪，不能因为它影响开窗。
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK,
+                &value as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<BOOL>() as u32,
+            );
         }
     }
 

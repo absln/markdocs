@@ -501,6 +501,8 @@ impl Render for MarkDocs {
                     .flex()
                     .flex_row()
                     .items_center()
+                    // 标签页靠右摆：左边留出空白当拖动区，和浏览器把标签贴在右上角一致
+                    .justify_end()
                     .gap_1()
                     .px_2()
                     .pt_1p5()
@@ -665,26 +667,80 @@ impl Render for MarkDocs {
                             .border_color(rgb(th().status_sep))
                             .overflow_hidden()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            // 头部：两个标签页（项目 / 大纲）+ 收起。项目树和大纲共用这一栏，
+                            // 点哪个标签就只显示哪个，一次占满整栏宽度
                             .child(
                                 div()
-                                    .px_3()
-                                    .py_2()
+                                    .px_2()
+                                    .pt_2()
                                     .flex()
                                     .flex_row()
-                                    .items_center()
-                                    .justify_between()
+                                    .items_end()
+                                    .gap_1()
                                     .border_b_1()
                                     .border_color(rgb(th().status_sep))
                                     .child(
                                         div()
+                                            .id("md-pane-project")
+                                            .occlude()
+                                            .px_2()
+                                            .py_1()
+                                            .rounded_t(px(5.0))
+                                            .cursor_pointer()
                                             .text_sm()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(th().text))
-                                            .child("项目"),
+                                            .when(self.nav_pane == 0, |d| {
+                                                d.font_weight(FontWeight::BOLD)
+                                                    .text_color(rgb(th().text))
+                                                    .border_b_2()
+                                                    .border_color(rgb(th().accent))
+                                            })
+                                            .when(self.nav_pane != 0, |d| {
+                                                d.text_color(rgb(th().muted)).hover(|s| {
+                                                    s.text_color(rgb(th().text))
+                                                        .bg(rgb(th().code_bg))
+                                                })
+                                            })
+                                            .child("项目")
+                                            .on_click(cx.listener(
+                                                |this, _: &gpui::ClickEvent, _, cx| {
+                                                    this.set_nav_pane(0, cx);
+                                                },
+                                            )),
                                     )
                                     .child(
                                         div()
+                                            .id("md-pane-outline")
+                                            .occlude()
+                                            .px_2()
+                                            .py_1()
+                                            .rounded_t(px(5.0))
+                                            .cursor_pointer()
+                                            .text_sm()
+                                            .when(self.nav_pane == 1, |d| {
+                                                d.font_weight(FontWeight::BOLD)
+                                                    .text_color(rgb(th().text))
+                                                    .border_b_2()
+                                                    .border_color(rgb(th().accent))
+                                            })
+                                            .when(self.nav_pane != 1, |d| {
+                                                d.text_color(rgb(th().muted)).hover(|s| {
+                                                    s.text_color(rgb(th().text))
+                                                        .bg(rgb(th().code_bg))
+                                                })
+                                            })
+                                            .child("大纲")
+                                            .on_click(cx.listener(
+                                                |this, _: &gpui::ClickEvent, _, cx| {
+                                                    this.set_nav_pane(1, cx);
+                                                },
+                                            )),
+                                    )
+                                    .child(div().flex_1())
+                                    .child(
+                                        div()
                                             .id("md-nav-collapse")
+                                            .occlude()
+                                            .mb_1()
                                             .px_1()
                                             .rounded(px(4.0))
                                             .cursor_pointer()
@@ -703,68 +759,149 @@ impl Render for MarkDocs {
                                             )),
                                     ),
                             );
-                        for (i, e) in self.nav_nodes.iter().enumerate() {
-                            let active = !e.is_dir && cur.as_deref() == Some(e.path.as_path());
-                            let row = div()
-                                .id(format!("md-nav-{i}"))
-                                .pl(px(12.0 + e.depth as f32 * 12.0))
-                                .pr_2()
-                                .py_1()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .text_sm()
-                                .text_color(rgb(if active {
-                                    th().accent
-                                } else if e.is_dir {
-                                    th().muted
+                        // 大纲页：标题层级列表，点一行跳到那一块
+                        if self.nav_pane == 1 {
+                            let rows = self.outline_rows();
+                            let top_block = self.editor.layout.block_at(self.editor.scroll);
+                            let active = crate::outline::outline_active(&rows, top_block);
+                            let filtering =
+                                self.outline_filter_on || !self.outline_filter.is_empty();
+                            if filtering {
+                                let word = if self.outline_filter.is_empty() {
+                                    "输入关键词…".to_string()
                                 } else {
-                                    th().outline_text
-                                }))
-                                .bg(rgb(if active {
-                                    th().code_bg
-                                } else {
-                                    th().outline_bg
-                                }))
-                                // 单行 + 省略号：名字再长也只在自己的栏里截断，
-                                // 不能像以前那样撑出去压到正文上
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(if e.is_dir {
-                                            format!("▸ {}", e.name)
-                                        } else {
-                                            e.name.clone()
-                                        }),
-                                );
-                            if e.is_dir {
-                                col = col.child(row);
-                            } else {
-                                let p = e.path.clone();
+                                    self.outline_filter.clone()
+                                };
+                                let mark = if self.outline_filter_on { "▌" } else { "" };
                                 col = col.child(
-                                    row.cursor_pointer()
-                                        .hover(|s| s.bg(rgb(th().code_bg)))
-                                        .on_click(cx.listener(
-                                            move |this, _: &gpui::ClickEvent, window, cx| {
-                                                this.open_path(&p, window, cx);
-                                            },
-                                        )),
+                                    div()
+                                        .px_3()
+                                        .py_1()
+                                        .text_xs()
+                                        .text_color(rgb(th().muted))
+                                        .child(format!("过滤 {word}{mark}")),
                                 );
                             }
-                        }
-                        if self.nav_nodes.is_empty() {
-                            col = col.child(
-                                div()
-                                    .px_3()
-                                    .py_2()
+                            if rows.is_empty() {
+                                col = col.child(
+                                    div()
+                                        .px_3()
+                                        .py_2()
+                                        .text_xs()
+                                        .text_color(rgb(th().muted))
+                                        .child(if filtering {
+                                            "没有匹配的标题"
+                                        } else {
+                                            "本篇还没有标题"
+                                        }),
+                                );
+                            }
+                            let mut list = div().flex().flex_col().flex_1().min_h_0();
+                            for (i, (idx, level, text)) in rows.iter().enumerate() {
+                                let is_active = active == Some(i);
+                                let depth = (*level).clamp(1, 3) as f32;
+                                let target = *idx;
+                                let row = div()
+                                    .id(format!("md-outline-{i}"))
+                                    .pl(px(12.0 + (depth - 1.0) * 12.0))
+                                    .pr_2()
+                                    .py_1()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
                                     .text_xs()
-                                    .text_color(rgb(th().muted))
-                                    .child("项目里还没有 Markdown 文件"),
-                            );
+                                    .text_color(rgb(if is_active {
+                                        th().accent
+                                    } else {
+                                        th().outline_text
+                                    }))
+                                    .bg(rgb(if is_active {
+                                        th().code_bg
+                                    } else {
+                                        th().outline_bg
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(text.clone()),
+                                    );
+                                list = list.child(row.cursor_pointer().on_click(cx.listener(
+                                    move |this, _: &gpui::ClickEvent, _, cx| {
+                                        this.jump_to_heading(target, cx);
+                                    },
+                                )));
+                            }
+                            col = col.child(list);
+                        }
+                        // 项目页：文件树
+                        if self.nav_pane == 0 {
+                            for (i, e) in self.nav_nodes.iter().enumerate() {
+                                let active = !e.is_dir && cur.as_deref() == Some(e.path.as_path());
+                                let row = div()
+                                    .id(format!("md-nav-{i}"))
+                                    .pl(px(12.0 + e.depth as f32 * 12.0))
+                                    .pr_2()
+                                    .py_1()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .text_sm()
+                                    .text_color(rgb(if active {
+                                        th().accent
+                                    } else if e.is_dir {
+                                        th().muted
+                                    } else {
+                                        th().outline_text
+                                    }))
+                                    .bg(rgb(if active {
+                                        th().code_bg
+                                    } else {
+                                        th().outline_bg
+                                    }))
+                                    // 单行 + 省略号：名字再长也只在自己的栏里截断，
+                                    // 不能像以前那样撑出去压到正文上
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(if e.is_dir {
+                                                format!("▸ {}", e.name)
+                                            } else {
+                                                e.name.clone()
+                                            }),
+                                    );
+                                if e.is_dir {
+                                    col = col.child(row);
+                                } else {
+                                    let p = e.path.clone();
+                                    col = col.child(
+                                        row.cursor_pointer()
+                                            .hover(|s| s.bg(rgb(th().code_bg)))
+                                            .on_click(cx.listener(
+                                                move |this, _: &gpui::ClickEvent, window, cx| {
+                                                    this.open_path(&p, window, cx);
+                                                },
+                                            )),
+                                    );
+                                }
+                            }
+                            if self.nav_nodes.is_empty() {
+                                col = col.child(
+                                    div()
+                                        .px_3()
+                                        .py_2()
+                                        .text_xs()
+                                        .text_color(rgb(th().muted))
+                                        .child("项目里还没有 Markdown 文件"),
+                                );
+                            }
                         }
                         col
                     } else {

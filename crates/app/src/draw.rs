@@ -154,8 +154,6 @@ pub(crate) struct PrepaintState {
     cells: Vec<(Pixels, Pixels, ShapedLine, f32)>,
     /// 勾选框内对勾的位置与字形
     check_marks: Vec<(Point<Pixels>, ShapedLine)>,
-    /// 大纲侧栏：(行顶, 左沿, 已 shape 的标题, 字号)
-    outline_rows: Vec<(Pixels, Pixels, ShapedLine, Pixels)>,
     /// 行内公式：(左沿, 盒子顶, 宽, 高, 源码)
     inline_maths: Vec<(Pixels, Pixels, f32, f32, String)>,
     caret_bounds: Option<Bounds<Pixels>>,
@@ -252,7 +250,6 @@ impl Element for DocElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let view = self.view.clone();
-        let outline_open = view.read(cx).outline;
         let plan = view.update(cx, |v, _| {
             v.last_bounds = Some(bounds);
             let bw = bounds.size.width.as_f32();
@@ -267,8 +264,7 @@ impl Element for DocElement {
                 v.editor.viewport_height = bh as f64;
             }
             // 窗口变窄/变宽时按实际可用宽度重排，避免文字溢出窗口
-            let avail = ((bw - if v.outline { OUTLINE_W } else { 0.0 }) - 2.0 * MARGIN)
-                .clamp(280.0, CONTENT_WIDTH);
+            let avail = (bw - 2.0 * MARGIN).clamp(280.0, CONTENT_WIDTH);
             v.editor.layout.set_max_width(avail, &v.editor.doc.blocks);
             if std::env::var_os("MARKDOCS_NETLOG").is_some() {
                 log_size_once(
@@ -491,7 +487,7 @@ impl Element for DocElement {
             }
         });
 
-        let content_x = bounds.left() + plan_content_left(bounds, outline_open);
+        let content_x = bounds.left() + plan_content_left(bounds);
         // 文里出现 `[[双链]]` 而项目索引还没建：就地建一次。双链要判断「指得到吗」
         // 才能决定紫/红，不建就只能一律按普通双链画（断链看不出来）。
         {
@@ -513,7 +509,7 @@ impl Element for DocElement {
         let mut images: Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>, String)> = Vec::new();
         let mut image_fails: Vec<(Bounds<Pixels>, ShapedLine, String)> = Vec::new();
         // 占位框的窗口坐标（prepaint 里有 bounds，paint 里没有）
-        let img_x = bounds.left() + plan_content_left(bounds, outline_open);
+        let img_x = bounds.left() + plan_content_left(bounds);
         for (dx, top, w, h, url) in plan.images {
             let data = view.update(cx, |v, _| v.image_for(&url));
             if data.is_none() && crate::net::is_remote(&url) && crate::image::remote_failed(&url) {
@@ -567,123 +563,8 @@ impl Element for DocElement {
 
         let base_font = font("Microsoft YaHei");
         let code_font = font("Consolas");
-        // 大纲侧栏：底色 + 右侧分隔线 + 每行标题。行位置按固定行高算，
-        // 点击命中（`outline_hit`）用的是同一套常量，两边不会漂。
-        let mut outline_rows: Vec<(Pixels, Pixels, ShapedLine, Pixels)> = Vec::new();
-        if outline_open {
-            bgs.push(fill(
-                Bounds::new(bounds.origin, size(px(OUTLINE_W), bounds.size.height)),
-                rgb(th().outline_bg),
-            ));
-            bgs.push(fill(
-                Bounds::new(
-                    point(bounds.left() + px(OUTLINE_W) - px(1.0), bounds.top()),
-                    size(px(1.0), bounds.size.height),
-                ),
-                rgb(th().status_sep),
-            ));
-            let headings = view.update(cx, |v, _| v.outline_rows());
-            // 视野顶部所在的块：大纲据此选「当前小节」，正文一滚高亮就跟着走
-            let top_block = view.update(cx, |v, _| v.editor.layout.block_at(v.editor.scroll));
-            let active_row = outline_active(&headings, top_block);
-            let active_block = active_row
-                .map(|r| headings[r].0)
-                .unwrap_or_else(|| plan.caret.as_ref().map(|c| c.block).unwrap_or(usize::MAX));
-            // 行数放不进侧栏时让列表自己滚：高亮行必须留在视口里
-            let visible = ((bounds.size.height.as_f32() - OUTLINE_TOP) / OUTLINE_ROW_H)
-                .floor()
-                .max(1.0);
-            let filter_active = view.update(cx, |v, _| {
-                !v.outline_filter.is_empty() || v.outline_filter_on
-            });
-            let target_scroll = view.update(cx, |v, _| {
-                outline_follow(active_row, headings.len(), visible, v.outline_scroll_rows)
-            });
-            if (target_scroll - view.update(cx, |v, _| v.outline_scroll_rows)).abs() > 0.01 {
-                view.update(cx, |v, cx| {
-                    v.outline_scroll_rows = target_scroll;
-                    cx.notify();
-                });
-            }
-            let scroll_rows = target_scroll;
-            if filter_active {
-                // 侧栏顶部一条过滤提示（`Ctrl+Shift+L` 进入输入态，Esc 退出）
-                let label = view.update(cx, |v, _| {
-                    let word = if v.outline_filter.is_empty() {
-                        "输入关键词…".to_string()
-                    } else {
-                        v.outline_filter.clone()
-                    };
-                    let mark = if v.outline_filter_on { "▌" } else { "" };
-                    format!("过滤 {word}{mark}")
-                });
-                bgs.push(fill(
-                    Bounds::new(
-                        point(bounds.left(), bounds.top()),
-                        size(px(OUTLINE_W) - px(1.0), px(OUTLINE_TOP - 6.0)),
-                    ),
-                    rgb(th().status_sep),
-                ));
-                let px_size = px(fs() - 4.0);
-                let run = TextRun {
-                    len: label.len(),
-                    font: base_font.clone(),
-                    color: rgb(th().text).into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let shaped = window.text_system().shape_line(
-                    SharedString::from(label),
-                    px_size,
-                    &[run],
-                    None,
-                );
-                outline_rows.push((
-                    bounds.top() + px(6.0),
-                    bounds.left() + px(12.0),
-                    shaped,
-                    px_size,
-                ));
-            }
-            for (row, (idx, level, text)) in headings.iter().enumerate() {
-                let top =
-                    bounds.top() + px(OUTLINE_TOP + (row as f32 - scroll_rows) * OUTLINE_ROW_H);
-                // 完全落在侧栏可视区外的行不用画（自绘不走 overflow 裁剪）
-                if top < bounds.top() + px(OUTLINE_TOP - OUTLINE_ROW_H) || top > bounds.bottom() {
-                    continue;
-                }
-                // 字号按级别递减，缩进按级别递增：三级以内够用，更深的按三级算
-                let depth = (*level).clamp(1, 3) as f32;
-                let font_px_f = fs() - 2.0 - (depth - 1.0) * 1.5;
-                let px_size = px(font_px_f);
-                // 自绘不经过 overflow 裁剪：先按可用宽度把标题截掉，否则长标题会压到正文上
-                let indent = 14.0 + (depth - 1.0) * 12.0;
-                let text = &truncate_to_width(text, font_px_f, OUTLINE_W - indent - 10.0);
-                let color = if *idx == active_block {
-                    rgb(th().accent)
-                } else {
-                    rgb(th().outline_text)
-                };
-                let run = TextRun {
-                    len: text.len(),
-                    font: base_font.clone(),
-                    color: color.into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let shaped = window.text_system().shape_line(
-                    SharedString::from(text.clone()),
-                    px_size,
-                    &[run],
-                    None,
-                );
-                outline_rows.push((top, bounds.left() + px(indent), shaped, px_size));
-            }
-        }
         let layout_metrics = view.update(cx, |v, _| v.editor.layout.metrics().clone());
-        let col_right = bounds.right() - plan_content_left(bounds, outline_open);
+        let col_right = bounds.right() - plan_content_left(bounds);
         // 提示块的范围：标记行之后的连续引用行都算它的一部分（竖条同色）
         let mut callout_cur: Option<markdocs_core::model::CalloutKind> = None;
         for br in &plan.blocks {
@@ -1427,7 +1308,6 @@ impl Element for DocElement {
             paths,
             cells,
             check_marks,
-            outline_rows,
             inline_maths: plan
                 .inline_maths
                 .into_iter()
@@ -1449,7 +1329,6 @@ impl Element for DocElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let outline_open = self.view.read(cx).outline;
         let focus_handle = self.view.read(cx).focus_handle.clone();
         window.handle_input(
             &focus_handle,
@@ -1464,10 +1343,6 @@ impl Element for DocElement {
         // 图的线和箭头压在所有底色之上、文字之下
         for (path, color) in prepaint.paths.drain(..) {
             window.paint_path(path, color);
-        }
-
-        for (top, left, line, px_size) in prepaint.outline_rows.drain(..) {
-            let _ = line.paint(point(left, top), px_size, TextAlign::Left, None, window, cx);
         }
 
         // 行内公式：和自己的行间公式共用一套「核心给位置、这里只搬上去」的画法
@@ -1545,7 +1420,7 @@ impl Element for DocElement {
             window.paint_quad(q);
         }
 
-        let content_x = bounds.left() + plan_content_left(bounds, outline_open);
+        let content_x = bounds.left() + plan_content_left(bounds);
 
         // 图片：块级图片与行内图片共用这条路径，区别只在 left/top 由排版给出
         for (dx, top, w, h, data, url) in prepaint.images.drain(..) {
@@ -1678,13 +1553,11 @@ impl Element for DocElement {
     }
 }
 
-/// 正文左沿。侧栏打开时先让出 `OUTLINE_W`，再在中线里居中——
-/// 否则正文会被宽出来的窗口带着往右挪，看起来像"侧栏一开正文就跳"。
-pub(crate) fn plan_content_left(bounds: Bounds<Pixels>, outline: bool) -> Pixels {
-    let pad = if outline { OUTLINE_W } else { 0.0 };
-    let w = bounds.size.width.as_f32() - pad;
+/// 正文左沿：窗口里横向居中，留够两侧边距。
+pub(crate) fn plan_content_left(bounds: Bounds<Pixels>) -> Pixels {
+    let w = bounds.size.width.as_f32();
     let avail = (w - 2.0 * MARGIN).clamp(280.0, CONTENT_WIDTH);
-    px(pad + ((w - avail) / 2.0).max(24.0))
+    px(((w - avail) / 2.0).max(24.0))
 }
 
 fn build_runs(
@@ -1976,29 +1849,6 @@ fn build_display(br: &BlockRef) -> BlockDisplay {
         before,
         after,
     }
-}
-
-/// 把一行文本粗估着截到 `avail` 像素内，超出补省略号。
-///
-/// 左侧栏是自绘的，没有 gpui 的 overflow 裁剪，长标题会直接画到正文上；
-/// 这里按「中日韩字符 ≈ 1 个字号、其余 ≈ 0.55 个字号」估宽，够用且便宜。
-fn truncate_to_width(text: &str, font_px: f32, avail: f32) -> String {
-    let mut out = String::new();
-    let mut w = 0.0f32;
-    for ch in text.chars() {
-        let cw = if (ch as u32) >= 0x2E80 {
-            font_px
-        } else {
-            font_px * 0.55
-        };
-        if w + cw > avail {
-            out.push('…');
-            return out;
-        }
-        w += cw;
-        out.push(ch);
-    }
-    out
 }
 
 #[cfg(test)]

@@ -82,11 +82,6 @@ const CONTENT_WIDTH: f32 = 760.0;
 const MARGIN: f32 = 48.0;
 /// 折行后续行的悬挂缩进（逻辑像素）
 const CONT_INDENT: f32 = 18.0;
-/// 大纲侧栏宽度（逻辑像素）。打开时正文整体右移，排版宽度相应变窄。
-pub(crate) const OUTLINE_W: f32 = 220.0;
-/// 大纲每一行的高度与顶部留白
-pub(crate) const OUTLINE_ROW_H: f32 = 26.0;
-pub(crate) const OUTLINE_TOP: f32 = 28.0;
 
 actions!(
     markdocs,
@@ -349,9 +344,6 @@ struct MarkDocs {
     theme_menu: bool,
     /// ☰ 面板里展开的是哪一组（0 文件 / 1 编辑 / 2 视图）；`None` = 都没展开
     open_group: Option<usize>,
-    /// 设置 →「集成到操作系统」的关联现状缓存：`(已关联, UserChoice 里是谁)`。
-    /// 每帧都跑 `reg query` 会让设置窗发顿，只在打开/切页/装机后刷新一次。
-    assoc_cache: Option<(bool, Option<String>)>,
     /// 菜单里展开的是哪一行的子菜单（现在是「文件 → 导出 ▸」这一行）
     open_submenu: Option<usize>,
     /// 导出面板（Ctrl+Shift+B）是否打开
@@ -360,6 +352,8 @@ struct MarkDocs {
     about_open: bool,
     /// 项目导航栏是否展开（默认展开；有项目根时才显示）
     nav_open: bool,
+    /// 左栏当前标签页：0 = 项目，1 = 篇内大纲。两者共用一栏，一次只显示一个
+    nav_pane: u8,
     /// 正在拖左侧面板的分隔条（拖动期间按鼠标 x 改宽度，松手落盘）
     nav_resizing: bool,
     /// 当前文档所属项目根（最近的 `.git` 仓库根，其次 `project.md` 所在目录）
@@ -811,11 +805,20 @@ impl MarkDocs {
     }
 
     fn toggle_outline(&mut self, _: &ToggleOutline, _: &mut Window, cx: &mut Context<Self>) {
-        self.outline = !self.outline;
-        // 布局要记住：下次启动照这一次的样子摆（见 `persist::ui_save`）
-        persist::set_outline_open(self.outline);
+        // 大纲和项目树共用左栏：已经停在大纲页就收起整栏，否则切到大纲页
+        let showing = self.nav_open && self.nav_pane == 1 && !crate::persist::zen();
+        if showing {
+            self.nav_open = false;
+            persist::set_nav_open(false);
+        } else {
+            self.nav_open = true;
+            self.nav_pane = 1;
+            self.outline = true;
+            persist::set_nav_open(true);
+            persist::set_nav_pane(1);
+            persist::set_outline_open(true);
+        }
         ui_save();
-        // 宽度变了没关系：下一帧 prepaint 会 set_max_width，按新宽度整体重排
         cx.notify();
     }
 
@@ -880,13 +883,17 @@ impl MarkDocs {
         self.status = Some("渲染模式 · Ctrl+/ 回到源码".to_string());
     }
 
-    /// 大纲过滤（`Ctrl+Shift+L`）：侧栏没开就先开，然后进入输入态
+    /// 大纲过滤（`Ctrl+Shift+L`）：左栏切到大纲页并进入输入态
     fn outline_filter_start(&mut self, _: &OutlineFilter, _: &mut Window, cx: &mut Context<Self>) {
         self.outline = true;
+        self.nav_open = true;
+        self.nav_pane = 1;
         self.outline_filter_on = true;
         self.outline_scroll_rows = 0.0;
         // 顺手把侧栏打开了，就按「用户现在看到的样子」记下来
         persist::set_outline_open(true);
+        persist::set_nav_open(true);
+        persist::set_nav_pane(1);
         ui_save();
         cx.notify();
     }
@@ -1162,15 +1169,6 @@ impl MarkDocs {
         cx.notify();
     }
 
-    /// 「内置中/英 + langs 目录里每个文件」之间轮换
-    fn cycle_lang(&mut self, cx: &mut Context<Self>) {
-        let all = i18n::all();
-        let cur = i18n::current();
-        let idx = all.iter().position(|(id, _)| *id == cur).unwrap_or(0);
-        let next = all[(idx + 1) % all.len()].0.clone();
-        self.apply_lang(Some(next), cx);
-    }
-
     /// 标题栏 `⚙`：设置浮层开关
     /// Ctrl+,：设置窗的键盘入口（标题栏 ⚙ 和它同一处）
     fn open_settings_action(
@@ -1185,50 +1183,6 @@ impl MarkDocs {
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 设置是独立窗口：`⚙` 只负责开 / 抬到最前，关它由它自己的 ✕ /「关闭」/ Esc 管
         self.open_settings(window, cx);
-    }
-
-    /// 设置 → 集成到操作系统：把 `.md` 关联到本程序（当前用户级，不需要管理员）
-    fn install_assoc(&mut self, cx: &mut Context<Self>) {
-        self.status = Some(match register_extension() {
-            Ok(msg) => msg,
-            Err(e) => format!("关联失败：{e}"),
-        });
-        self.refresh_assoc_cache();
-        cx.notify();
-    }
-
-    /// 设置 → 集成到操作系统：还原 `.md` 原来的关联
-    fn remove_assoc(&mut self, cx: &mut Context<Self>) {
-        self.status = Some(match unregister_extension() {
-            Ok(msg) => msg,
-            Err(e) => format!("解除关联失败：{e}"),
-        });
-        self.refresh_assoc_cache();
-        cx.notify();
-    }
-
-    /// 刷一次 `.md` 关联现状（`reg query` 会起进程，只在开窗/切页/装机后调）
-    fn refresh_assoc_cache(&mut self) {
-        self.assoc_cache = Some((assoc::is_registered(), assoc::system_md_progid()));
-    }
-
-    /// 同上，但放到后台线程跑：`reg query` 是三次进程启动（几十毫秒），
-    /// 摆在「点开设置」这条路径上会把第一帧顶住，用户看到的就是「设置弹得很慢」。
-    /// 先把缓存清成 `None`（页面显示「检查中…」），算完再回来填上并叫醒窗口。
-    fn refresh_assoc_cache_async(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.assoc_cache = None;
-        let job = cx
-            .background_executor()
-            .spawn(async move { (assoc::is_registered(), assoc::system_md_progid()) });
-        cx.spawn_in(window, async move |this, cx| {
-            let value = job.await;
-            this.update_in(cx, |this, _, cx| {
-                this.assoc_cache = Some(value);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// 改行距：所有标签重排一遍再落盘
@@ -1263,24 +1217,64 @@ impl MarkDocs {
         cx.notify();
     }
 
-    /// 视图菜单 / 状态栏开关：展开或收起项目文件树（没有项目时只给提示）
-    fn toggle_nav(&mut self, _: &ToggleNav, _: &mut Window, cx: &mut Context<Self>) {
-        if self.project_root.is_none() {
-            self.status =
-                Some("当前文件不在项目里（找不到 .git 仓库，也没有 project.md）".to_string());
-            cx.notify();
+    /// 左栏标签页切换（项目 ⇄ 大纲）。点哪个就只显示哪个，并把选择记进 `ui.txt`
+    pub(crate) fn set_nav_pane(&mut self, pane: u8, cx: &mut Context<Self>) {
+        let pane = pane.min(1);
+        if self.nav_pane == pane && self.nav_open {
             return;
         }
-        self.nav_open = !self.nav_open;
-        if self.nav_open {
+        self.nav_pane = pane;
+        // 切到项目页时顺手刷一遍树（切页也该看到最新文件），切到大纲时把滚动顶部对回来
+        if pane == 0 {
             self.nav_nodes = self
                 .project_root
                 .as_ref()
                 .map(|r| nav::scan(r))
                 .unwrap_or_default();
+            self.nav_open = true;
+        } else {
+            self.outline = true;
+            self.outline_scroll_rows = 0.0;
+            self.nav_open = true;
         }
+        persist::set_nav_pane(pane);
+        persist::set_nav_open(true);
+        persist::set_outline_open(true);
+        ui_save();
+        cx.notify();
+    }
+
+    /// 点大纲里的一行：把那一块顶滚到视口最上面
+    pub(crate) fn jump_to_heading(&mut self, idx: usize, cx: &mut Context<Self>) {
+        self.editor.set_caret(idx, 0);
+        // 大文档还在补排时，上面未排的块高度是 0，y_of 会把目标算到很前面
+        self.editor.ensure_laid_out(idx);
+        self.editor.scroll = self.editor.layout.y_of(idx);
+        cx.notify();
+    }
+
+    /// 视图菜单 / 状态栏开关：展开或收起左栏（项目树和大纲共用这一栏）
+    fn toggle_nav(&mut self, _: &ToggleNav, _: &mut Window, cx: &mut Context<Self>) {
+        if self.nav_open {
+            self.nav_open = false;
+            persist::set_nav_open(false);
+            ui_save();
+            cx.notify();
+            return;
+        }
+        self.nav_open = true;
+        // 没有项目根时左栏只能显示大纲，直接停在大纲页
+        if self.project_root.is_none() {
+            self.nav_pane = 1;
+            persist::set_nav_pane(1);
+        }
+        self.nav_nodes = self
+            .project_root
+            .as_ref()
+            .map(|r| nav::scan(r))
+            .unwrap_or_default();
         // 同上：布局落盘，下次启动照旧
-        persist::set_nav_open(self.nav_open);
+        persist::set_nav_open(true);
         ui_save();
         cx.notify();
     }
@@ -1567,18 +1561,6 @@ impl MarkDocs {
             })
             .filter(|(_, _, text)| outline_matches(text, &needle))
             .collect()
-    }
-
-    /// 侧栏点击命中：按固定行高算第几行。行高固定，但要减去列表已经滚过的行
-    fn outline_hit(&self, x: Pixels, y: Pixels) -> Option<usize> {
-        let bounds = self.last_bounds?;
-        if !self.outline || x >= px(OUTLINE_W) {
-            return None;
-        }
-        let rows = self.outline_rows();
-        let rel = (y - bounds.top()).as_f32() + self.outline_scroll_rows * OUTLINE_ROW_H;
-        let row = outline_row_index(rel, rows.len())?;
-        rows.get(row).map(|(idx, _, _)| *idx)
     }
 
     fn delete_forward(&mut self, _: &DeleteForward, _: &mut Window, cx: &mut Context<Self>) {
@@ -2980,16 +2962,6 @@ impl MarkDocs {
                 return;
             }
         }
-        // 大纲侧栏：点标题跳到那一块（把块顶滚到视口顶端）
-        if let Some(idx) = self.outline_hit(e.position.x, e.position.y) {
-            self.editor.set_caret(idx, 0);
-            // 大文档还在补排时，上面未排的块高度是 0，y_of 会把目标算到很前面
-            self.editor.ensure_laid_out(idx);
-            let top = self.editor.layout.y_of(idx);
-            self.editor.scroll = top;
-            cx.notify();
-            return;
-        }
         // 任务列表勾选框：点方框只切状态，不挪光标
         if let Some(idx) = task_box_at(&self.task_boxes, e.position) {
             self.editor.toggle_task(idx);
@@ -3189,7 +3161,7 @@ impl MarkDocs {
         if let Some(t) = &layout.table {
             let row = t.row_of_y(rel_y);
             let y_in_row = rel_y - t.row_top(row);
-            let inner = (x - bounds.left() - plan_content_left(bounds, self.outline)).as_f32();
+            let inner = (x - bounds.left() - plan_content_left(bounds)).as_f32();
             return Some((
                 idx,
                 t.byte_at(
@@ -3224,7 +3196,7 @@ impl MarkDocs {
             return Some((idx, line.start));
         }
         // 逐片段找最近的字节边界：文本段按累计字宽，图片按左右沿
-        let target = (x - bounds.left() - plan_content_left(bounds, self.outline)).as_f32();
+        let target = (x - bounds.left() - plan_content_left(bounds)).as_f32();
         let mut best = line.start;
         let mut best_d = f32::MAX;
         for p in &line.pieces {
@@ -3820,7 +3792,8 @@ fn main() {
         // 而布局是逻辑像素。200% 缩放下直接传 700 会开出一个 700 物理 = 350 逻辑的窗口，
         // 看着像「整个界面被放大了一倍、右边被切掉」。
         // 初始窗口尺寸按**逻辑像素**给：gpui 在 Windows 上会把逻辑换算成物理（200% 屏上 700 → 1400）。
-        let bounds = Bounds::centered(None, size(px(700.0), px(462.0)), cx);
+        // 默认 1100×720 与 DbGlass 对齐（三仓同源，首次启动的观感要一致）。
+        let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -3924,7 +3897,6 @@ fn main() {
                         .as_str()
                     {
                         "shortcuts" => settings::SettingsTab::Shortcuts,
-                        "integration" => settings::SettingsTab::Integration,
                         "about" => settings::SettingsTab::About,
                         _ => settings::SettingsTab::default(),
                     },
@@ -3940,7 +3912,6 @@ fn main() {
                     theme_menu: false,
                     open_group: None,
                     open_submenu: None,
-                    assoc_cache: None,
                     export_panel_open: std::env::var("MARKDOCS_EXPORT_PANEL")
                         .map(|v| v == "1")
                         .unwrap_or(false),
@@ -3950,6 +3921,11 @@ fn main() {
                     nav_open: std::env::var("MARKDOCS_NAV")
                         .map(|v| v != "0")
                         .unwrap_or_else(|_| persist::nav_open()),
+                    nav_pane: std::env::var("MARKDOCS_NAV_PANE")
+                        .ok()
+                        .and_then(|v| v.parse::<u8>().ok())
+                        .map(|p| p.min(1))
+                        .unwrap_or_else(persist::nav_pane),
                     project_root: None,
                     project_title: String::new(),
                     nav_resizing: false,
@@ -4073,8 +4049,7 @@ fn main() {
                 // 而真去查一次更新既慢又不一定这会儿真有新版（不联网、不真下载）。
                 // 放在 SETTINGS 之前：设置窗一开就得看到摆好的状态。
                 update::apply_debug_env();
-                // MARKDOCS_SETTINGS=1 启动就把设置窗拉起来：和点标题栏 `⚙` 同一条 `open_settings`，
-                // 开窗时会顺手把「集成到操作系统」那一页的关联现状丢到后台去查。
+                // MARKDOCS_SETTINGS=1 启动就把设置窗拉起来：和点标题栏 `⚙` 同一条 `open_settings`。
                 // （要直达某一页用 `MARKDOCS_SETTINGS_TAB=about`，那一项在构造视图时就读了。）
                 if std::env::var("MARKDOCS_SETTINGS")
                     .map(|v| v == "1")
@@ -4546,15 +4521,6 @@ mod tests {
         // 还在第一个标题之前：没有小节可高亮
         assert_eq!(outline_active(&rows, 0), Some(0));
         assert_eq!(outline_active(&[], 3), None);
-
-        // 4 行、视口 3 行：高亮第 3 行时往下滚 1 行
-        assert_eq!(outline_follow(Some(3), 4, 3.0, 0.0), 1.0);
-        // 高亮第 0 行时滚回顶部
-        assert_eq!(outline_follow(Some(0), 4, 3.0, 1.0), 0.0);
-        // 列表装得下就永远不滚
-        assert_eq!(outline_follow(Some(3), 4, 8.0, 2.0), 0.0);
-        // 过滤后只剩 2 行、之前滚过 5 行：夹回 0
-        assert_eq!(outline_follow(None, 2, 3.0, 5.0), 0.0);
     }
 
     /// 最近列表：同一文件再打开要挪到最前（而不是出现两条），且条数有上限。
@@ -4596,27 +4562,5 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn outline_row_index_maps_y_to_row_without_drifting() {
-        // 顶部留白内不算任何一行
-        assert_eq!(outline_row_index(0.0, 3), None);
-        assert_eq!(outline_row_index(OUTLINE_TOP - 1.0, 3), None);
-        // 第一行的上下边界
-        assert_eq!(outline_row_index(OUTLINE_TOP + 1.0, 3), Some(0));
-        assert_eq!(
-            outline_row_index(OUTLINE_TOP + OUTLINE_ROW_H - 1.0, 3),
-            Some(0)
-        );
-        assert_eq!(
-            outline_row_index(OUTLINE_TOP + OUTLINE_ROW_H + 1.0, 3),
-            Some(1)
-        );
-        // 超出最后一行
-        assert_eq!(
-            outline_row_index(OUTLINE_TOP + OUTLINE_ROW_H * 5.0, 3),
-            None
-        );
     }
 }

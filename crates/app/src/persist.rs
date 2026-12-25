@@ -85,6 +85,18 @@ pub(crate) fn recent_touch(list: &mut Vec<std::path::PathBuf>, path: &std::path:
 static NAV_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static OUTLINE_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+/// 左栏当前停在哪个标签页（`ui.txt` 的 `navpane=0/1`）：0 = 项目，1 = 大纲。
+/// 项目树和篇内大纲现在共用一栏、用标签页切换，所以这既是「看哪个」也是布局记忆。
+static NAV_PANE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn nav_pane() -> u8 {
+    NAV_PANE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn set_nav_pane(pane: u8) {
+    NAV_PANE.store(pane.min(1), std::sync::atomic::Ordering::Relaxed);
+}
+
 // 三个写作模式（`ui.txt` 的 `focus=` / `typewriter=` / `zen=`）。
 // 和其他界面状态一样放全局原子：切换时不用穿过整棵视图树，渲染那边直接问。
 static FOCUS_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -206,6 +218,7 @@ pub(crate) fn ui_parse(text: &str) -> UiPrefs {
             "navw" => {
                 p.nav_w = v.parse::<f32>().ok().map(|w| w.clamp(NAV_W_MIN, NAV_W_MAX));
             }
+            "navpane" => p.nav_pane = Some(v.parse::<u8>().unwrap_or(0).min(1)),
             "outline" => p.outline = Some(v == "1"),
             // 启动自动检查更新
             "update" => p.auto_update = Some(v == "1"),
@@ -240,6 +253,8 @@ pub(crate) struct UiPrefs {
     pub(crate) nav_w: Option<f32>,
     /// 篇内大纲是否展开；`None` = 老文件，按展开算
     pub(crate) outline: Option<bool>,
+    /// 左栏停在哪个标签页：0 = 项目，1 = 大纲；`None` = 老文件，按项目算
+    pub(crate) nav_pane: Option<u8>,
     /// 启动时自动检查更新；`None` = 不自动查
     pub(crate) auto_update: Option<bool>,
     /// 专注模式；`None` = 关
@@ -264,7 +279,7 @@ pub(crate) fn ui_save() {
 /// 别处不要再单独改文件里的某一行——否则谁后写谁把别人的键抹掉。
 pub(crate) fn layout_line() -> String {
     format!(
-        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\nnavw={:.0}\noutline={}\nfocus={}\ntypewriter={}\nzen={}\n",
+        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\nnavw={:.0}\nnavpane={}\noutline={}\nfocus={}\ntypewriter={}\nzen={}\n",
         u8::from(DARK_MODE.load(Ordering::Relaxed)),
         crate::theme::mode().as_str(),
         fs(),
@@ -276,6 +291,7 @@ pub(crate) fn layout_line() -> String {
         u8::from(crate::update::auto_check_setting().unwrap_or(false)),
         u8::from(nav_open()),
         nav_w(),
+        nav_pane(),
         u8::from(outline_open()),
         u8::from(focus_mode()),
         u8::from(typewriter()),
@@ -434,8 +450,9 @@ mod tests {
     /// 这是「用户关掉一次，下次启动还是关着」的唯一依据。
     #[test]
     fn ui_parses_layout_flags() {
-        let p = ui_parse("dark=1\nfont=18\nnav=0\noutline=0\nupdate=1\n");
+        let p = ui_parse("dark=1\nfont=18\nnav=0\noutline=0\nupdate=1\nnavpane=1\n");
         assert_eq!(p.nav_open, Some(false));
+        assert_eq!(p.nav_pane, Some(1));
         assert_eq!(p.outline, Some(false));
         assert_eq!(p.auto_update, Some(true));
         assert_eq!(p.font, Some(18.0));

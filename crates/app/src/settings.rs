@@ -31,22 +31,23 @@ const SETTINGS_H: f32 = 640.0;
 const SETTINGS_MIN_W: f32 = 720.0;
 const SETTINGS_MIN_H: f32 = 480.0;
 
-/// 设置窗左侧的分类。四项，顺序固定：
-/// 通用 → 快捷键 → 集成到操作系统 → 关于（「关于」里放检查更新，更新源支持 CNB / GitHub）。
+/// 设置窗左侧的分类。三项，顺序固定：
+/// 通用 → 快捷键 → 关于（「关于」里放检查更新，更新源支持 CNB / GitHub）。
+///
+/// 「集成到操作系统」那一页已经去掉：`.md` 关联属于用户自己在系统里操作的事，
+/// 程序只在命令行保留 `--register` / `--unregister` 给打包脚本用。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum SettingsTab {
     #[default]
     General,
     Shortcuts,
-    Integration,
     About,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 4] = [
+    const ALL: [SettingsTab; 3] = [
         SettingsTab::General,
         SettingsTab::Shortcuts,
-        SettingsTab::Integration,
         SettingsTab::About,
     ];
 
@@ -54,7 +55,6 @@ impl SettingsTab {
         match self {
             SettingsTab::General => i18n::t("cfg.general"),
             SettingsTab::Shortcuts => i18n::t("cfg.shortcuts"),
-            SettingsTab::Integration => i18n::t("cfg.integration"),
             SettingsTab::About => i18n::t("cfg.about"),
         }
     }
@@ -63,7 +63,6 @@ impl SettingsTab {
         match self {
             SettingsTab::General => "md-cfg-nav-general",
             SettingsTab::Shortcuts => "md-cfg-nav-shortcuts",
-            SettingsTab::Integration => "md-cfg-nav-integration",
             SettingsTab::About => "md-cfg-nav-about",
         }
     }
@@ -81,6 +80,8 @@ pub(crate) struct SettingsWindow {
     note: Option<String>,
     /// 「关于」页的更新源下拉展开着吗（点这一块外面就收）
     source_open: bool,
+    /// 「通用」页的语言下拉展开着吗
+    lang_open: bool,
 }
 
 impl SettingsWindow {
@@ -93,6 +94,8 @@ impl SettingsWindow {
             note: None,
             // 调试：`MARKDOCS_DEBUG_SOURCE_BOX=1` 让下拉开局就是展开态（截图验收用）
             source_open: std::env::var_os("MARKDOCS_DEBUG_SOURCE_BOX").is_some(),
+            // 调试：`MARKDOCS_DEBUG_LANG_BOX=1` 同上，验语言下拉版式用
+            lang_open: std::env::var_os("MARKDOCS_DEBUG_LANG_BOX").is_some(),
         }
     }
 
@@ -136,14 +139,8 @@ impl SettingsWindow {
                     .bg(rgb(if active { th.code_bg } else { th.page }))
                     .hover(|s| s.bg(rgb(th.code_bg)))
                     .child(t.title())
-                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _window, cx| {
                         this.tab = t;
-                        // 关联现状要读注册表：切到那一页时后台刷一次，不放绘制路径、也不卡点击
-                        if t == SettingsTab::Integration
-                            && let Some(app) = this.markdocs()
-                        {
-                            app.update(cx, |app, cx| app.refresh_assoc_cache_async(window, cx));
-                        }
                         cx.notify();
                     })),
             );
@@ -196,21 +193,96 @@ impl SettingsWindow {
             );
         }
 
+        // —— 语言下拉 ——
+        // 版式照 DbGlass 选项窗的「Interface language」：右边一个带 ▾ 的下拉框，
+        // 点开列出全部语言（中/英 + langs 目录里的第三方），选中即切换。
+        // 浮层挂页面最后一个子节点，`top` = 第一行高度，这样它画在下面几行之上。
+        let cur_id = i18n::current();
+        let lang_open = self.lang_open;
+        let mut lang_panel = div()
+            .absolute()
+            .top(px(38.0))
+            .right(px(0.0))
+            .w(px(200.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .p(px(4.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(rgb(th().status_sep))
+            .bg(rgb(th().page))
+            .shadow_lg();
+        for (id, name) in i18n::all() {
+            let picked = id == cur_id;
+            let weak = app.clone();
+            let target = id.clone();
+            lang_panel = lang_panel.child(
+                div()
+                    .id(format!("md-cfg-lang-item-{id}"))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .text_sm()
+                    .text_color(rgb(if picked { th().text } else { th().muted }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(th().code_bg)))
+                    .child(name)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(th().accent))
+                            .child(if picked { "✓" } else { "" }),
+                    )
+                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                        this.lang_open = false;
+                        if let Some(app) = weak.upgrade() {
+                            app.update(cx, |app, cx| app.apply_lang(Some(target.clone()), cx));
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let lang_trigger = div()
+            .id("md-cfg-lang")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .w(px(200.0))
+            .px_2()
+            .py_1()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(rgb(if lang_open {
+                th().accent
+            } else {
+                th().status_sep
+            }))
+            .bg(rgb(th().page))
+            .text_sm()
+            .text_color(rgb(th().text))
+            .cursor_pointer()
+            .hover(|s| s.border_color(rgb(th().accent)))
+            .child(i18n::current_name())
+            .child(div().text_xs().text_color(rgb(th().muted)).child("▾"))
+            .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                this.lang_open = !this.lang_open;
+                cx.notify();
+            }));
+
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(settings_row(
-                i18n::t("cfg.lang"),
-                Some(i18n::current_name().to_string()),
-                settings_button(
-                    "md-cfg-lang",
-                    i18n::t("set.next").to_string(),
-                    &app,
-                    cx,
-                    |app, cx| app.cycle_lang(cx),
-                ),
-            ))
+            .relative()
+            .child(settings_row(i18n::t("cfg.lang"), None, lang_trigger))
             .child(settings_row(
                 i18n::t("set.font"),
                 Some(format!("{fs_now:.0}")),
@@ -320,67 +392,15 @@ impl SettingsWindow {
                     |app, cx| app.toggle_auto_update(cx),
                 ),
             ))
-            .into_any_element()
-    }
-
-    /// 集成到操作系统：`.md` 文件关联的现状 + 装机 / 卸掉
-    fn page_integration(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // 现状走缓存：绘制路径绝不跑 `reg query`。缓存还没回来（开窗/切页的头一两帧）
-        // 就显示「检查中」，不要在绘制里补一次同步查询——那正是之前开设置卡顿的来源。
-        let cached = self
-            .markdocs()
-            .map(|app| app.read(cx).assoc_cache.clone())
-            .unwrap_or(None);
-        let installed = cached
-            .as_ref()
-            .map(|(installed, _)| *installed)
-            .unwrap_or(false);
-        let state_text = if cached.is_none() {
-            i18n::t("cfg.assoc_checking")
-        } else if installed {
-            i18n::t("cfg.assoc_on")
-        } else {
-            i18n::t("cfg.assoc_off")
-        };
-        // 系统的「默认应用」记在 UserChoice 里，带哈希写不进去；只能提示用户去系统设置改
-        let hint = cached
-            .as_ref()
-            .and_then(|(_, current)| assoc::userchoice_hint(current.as_deref()));
-        let app = self.app.clone();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(settings_row(
-                i18n::t("cfg.assoc"),
-                Some(state_text.to_string()),
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(settings_button(
-                        "md-cfg-assoc-install",
-                        i18n::t("cfg.assoc_install").to_string(),
-                        &app,
-                        cx,
-                        |app, cx| app.install_assoc(cx),
-                    ))
-                    .child(settings_button(
-                        "md-cfg-assoc-remove",
-                        i18n::t("cfg.assoc_remove").to_string(),
-                        &app,
-                        cx,
-                        |app, cx| app.remove_assoc(cx),
-                    )),
-            ))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(th().muted))
-                    .child(i18n::t("cfg.assoc_tip")),
-            )
-            .when_some(hint, |col, hint| {
-                col.child(div().text_xs().text_color(rgb(th().muted)).child(hint))
-            })
+            // 语言下拉放最后一个子节点：兄弟节点之后绘制，才不会被下面几行盖住
+            .when(lang_open, |page| page.child(lang_panel))
+            // 点这一页外面就收起下拉
+            .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                if this.lang_open {
+                    this.lang_open = false;
+                    cx.notify();
+                }
+            }))
             .into_any_element()
     }
 
@@ -859,7 +879,6 @@ impl Render for SettingsWindow {
         let body = match tab {
             SettingsTab::General => self.page_general(cx),
             SettingsTab::Shortcuts => settings_shortcuts(self.recording, self.note.as_deref(), cx),
-            SettingsTab::Integration => self.page_integration(cx),
             SettingsTab::About => self.page_about(cx),
         };
 
@@ -1016,7 +1035,7 @@ impl MarkDocs {
     ///
     /// 已经开着就抬到最前，不再开第二个；句柄失效（用户拿 ✕ 关的）就当作没开。
     /// 开窗用 `cx.defer` 挪到下一拍：在「当前窗口的 update」里再开窗口会重入窗口借用。
-    pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(handle) = self.settings_window.take() {
             let alive = handle
                 .update(cx, |_, window, _| {
@@ -1029,9 +1048,6 @@ impl MarkDocs {
                 return;
             }
         }
-
-        // `.md` 关联现状要读注册表（几次进程启动）：后台算，别摆在开窗路径上
-        self.refresh_assoc_cache_async(window, cx);
 
         let weak = cx.weak_entity();
         let tab = self.settings_tab;
@@ -1055,8 +1071,11 @@ impl MarkDocs {
                 },
                 move |window, cx| {
                     window_chrome::install_resize(window);
-                    // `open_window` 不会把自己抬到前面，得手动激活一次
-                    window.activate_window();
+                    // 开窗顺序是「先让窗口可见，再出首帧」，而 DirectComposition 窗口在首帧
+                    // 提交前表面是空的，会透出后面的窗口。先 cloak，首帧画完再摘。
+                    window_chrome::set_cloaked(window, true);
+                    // 这里也不能 `activate_window()`：此刻窗口还没定位完，激活会让它先按
+                    // 默认位置露一下再跳到居中位置。激活挪到首帧之后。
                     let view = cx.new(|cx| SettingsWindow::new(for_view.clone(), tab, cx));
                     let focus = view.read(cx).focus.clone();
                     window.focus(&focus, cx);
@@ -1066,10 +1085,35 @@ impl MarkDocs {
             // `open_window` 返回 Task：丢掉就等于取消开窗，所以必须等它并记下句柄
             cx.spawn(async move |cx| {
                 let opened = opened.await;
+                // 兜底：正常情况下首帧回调会摘掉 cloak，万一那一帧没来（窗口在首帧前被关掉
+                // 之类的），这里保证窗口不会永远隐身。
+                let for_guard = opened.as_ref().ok().copied();
+                let guarded = cx.spawn(async move |cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(500))
+                        .await;
+                    if let Some(handle) = for_guard {
+                        handle
+                            .update(cx, |_, window, _| window_chrome::set_cloaked(window, false))
+                            .ok();
+                    }
+                });
+                guarded.detach();
                 let _ = cx.update(|cx| {
                     for_store.update(cx, |app, cx| {
                         match opened {
-                            Ok(handle) => app.settings_window = Some(handle),
+                            Ok(handle) => {
+                                // 首帧渲染完再「现身 + 激活」：窗口出现时内容已经画好
+                                handle
+                                    .update(cx, |_, window, _| {
+                                        window.on_next_frame(|window, _| {
+                                            window_chrome::set_cloaked(window, false);
+                                            window.activate_window();
+                                        });
+                                    })
+                                    .ok();
+                                app.settings_window = Some(handle);
+                            }
                             Err(e) => app.status = Some(format!("设置窗打不开：{e}")),
                         }
                         cx.notify();

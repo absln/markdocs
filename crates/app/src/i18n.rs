@@ -214,18 +214,6 @@ pub const BASE: &[(&str, &str, &str)] = &[
     // 设置对话框（`settings.rs`）
     ("cfg.title", "设置", "Settings"),
     ("cfg.general", "通用", "General"),
-    ("cfg.integration", "集成到操作系统", "System Integration"),
-    ("cfg.assoc", ".md 文件关联", ".md file association"),
-    ("cfg.assoc_on", "已关联", "Associated"),
-    ("cfg.assoc_off", "未关联", "Not associated"),
-    ("cfg.assoc_checking", "检查中…", "Checking…"),
-    ("cfg.assoc_install", "关联到本程序", "Associate"),
-    ("cfg.assoc_remove", "解除关联", "Remove"),
-    (
-        "cfg.assoc_tip",
-        "只改当前用户（HKCU），不需要管理员权限；解除时还原原来指向的程序。",
-        "Per-user (HKCU) only — no admin rights needed; removing restores the previous handler.",
-    ),
     ("cfg.appearance", "外观", "Appearance"),
     ("cfg.update", "更新", "Updates"),
     ("cfg.shortcuts", "快捷键", "Shortcuts"),
