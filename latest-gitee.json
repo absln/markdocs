@@ -3,37 +3,37 @@
   "releases": [
     {
       "version": "0.3.7",
-      "date": "2026-12-26T04:36:53Z",
+      "date": "2026-12-26T04:52:48Z",
       "assets": [
         {
           "name": "MarkDocs-0.3.7-linux-arm64.tar.gz",
           "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.7/MarkDocs-0.3.7-linux-arm64.tar.gz",
-          "digest": "sha256:3187a641d35ed722d93c900dba73df1703646bff29aa10c372d72965848007d0"
+          "digest": "sha256:1545309ec7e8b9c4e9b443265ba658fbaee110bb8a184d3e19ef40c115211d58"
         },
         {
           "name": "MarkDocs-0.3.7-linux-x64.tar.gz",
           "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.7/MarkDocs-0.3.7-linux-x64.tar.gz",
-          "digest": "sha256:171e3f9f72464f13ad7b5ba4bb93e2a18a1576581086ccf243095d14e8c27508"
+          "digest": "sha256:8f1639493364f0e2769c5ee6e7094ee3a11c90cc51f5aecbd7a281f7e9c3e9e6"
         },
         {
           "name": "MarkDocs-0.3.7-mac-arm64.tar.gz",
           "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.7/MarkDocs-0.3.7-mac-arm64.tar.gz",
-          "digest": "sha256:5dc954d14b7d38feb447e8ce7eed8eaa9d0a98219ace0da7b5fcf92c81aa81f2"
+          "digest": "sha256:45380f7ce47bfdb6bc4e3d6126a38165b5b179b2eb36072dc23490a3b9c8efc2"
         },
         {
           "name": "MarkDocs-0.3.7-mac-x64.tar.gz",
           "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.7/MarkDocs-0.3.7-mac-x64.tar.gz",
-          "digest": "sha256:46055397be14b82c4d78835768b57ef077ad4ec259c72b660500e9b5656a3efa"
+          "digest": "sha256:53fde4c706efae646fabcc96dffefb0b5d7b0c5f2d9030e95b680f8b00c04f0e"
         },
         {
           "name": "MarkDocs-0.3.7-win64-arm64.zip",
           "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.7/MarkDocs-0.3.7-win64-arm64.zip",
-          "digest": "sha256:fa6bc7c0437aee62d915e14210e9e89205d4d8d32fdb5f8bdc6f169eb86f4d22"
+          "digest": "sha256:7339a290e6b9d6e82575c53816cb9c3e9816fa834910f42adddf47020a736f31"
         },
         {
           "name": "MarkDocs-0.3.7-win64.zip",
           "url": "https://gitee.com/absln/markdocs/releases/download/v0.3.7/MarkDocs-0.3.7-win64.zip",
-          "digest": "sha256:2c072c3c8a8c90ccdc8abaf43f478447c851e97b345cbb107d43bf682213228b"
+          "digest": "sha256:3640921c3f909e3f547a527654c1672014b6320ee3a08b6d8db0b9040fa2530f"
         }
       ]
     }
