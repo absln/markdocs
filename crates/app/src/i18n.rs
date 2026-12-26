@@ -129,7 +129,6 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("menu.zoom_in", "增大字号", "Larger Text"),
     ("menu.zoom_out", "减小字号", "Smaller Text"),
     ("menu.zoom_reset", "重置字号", "Reset Text Size"),
-    ("menu.about", "关于 MarkDocs", "About MarkDocs"),
     // 导出
     ("menu.export_doc", "导出当前文档", "Export Document"),
     ("menu.export_book", "导出整个项目", "Export Project"),

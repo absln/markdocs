@@ -78,12 +78,11 @@ pub(crate) fn recent_touch(list: &mut Vec<std::path::PathBuf>, path: &std::path:
     }
 }
 
-/// 左侧两块面板的开关：`ui.txt` 的 `nav=` / `outline=`。
+/// 左栏开关：`ui.txt` 的 `nav=`。
 ///
 /// 放静态里是因为 `ui_save()` 是个自由函数，拿不到 `MarkDocs` 的字段；
-/// 而这两个开关属于「窗口布局」，用户关掉一次就该记一辈子，不必再点开。
+/// 而它属于「窗口布局」，用户收起一次就该记一辈子，不必再点开。
 static NAV_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-static OUTLINE_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// 左栏当前停在哪个标签页（`ui.txt` 的 `navpane=0/1`）：0 = 项目，1 = 大纲。
 /// 项目树和篇内大纲现在共用一栏、用标签页切换，所以这既是「看哪个」也是布局记忆。
@@ -152,14 +151,6 @@ pub(crate) fn set_nav_w(w: f32) {
 
 pub(crate) fn set_nav_open(open: bool) {
     NAV_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub(crate) fn outline_open() -> bool {
-    OUTLINE_OPEN.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-pub(crate) fn set_outline_open(open: bool) {
-    OUTLINE_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// 主窗几何：`ui.txt` 的 `win=x,y,w,h,max`（逻辑像素）。启动时按当前显示器校验后恢复。
@@ -332,13 +323,12 @@ pub(crate) fn ui_parse(text: &str) -> UiPrefs {
             "lang" if !v.is_empty() => p.lang = Some(v.to_string()),
             // 更新源偏好：`auto` / `cnb` / `github`（见 `update::manifest_urls`）
             "source" if !v.is_empty() => p.update_source = Some(v.to_string()),
-            // 左侧面板开关；老文件没有这两项，按「开」算
+            // 左栏开关与页签；老文件没有这两项，按「开 / 项目页」算
             "nav" => p.nav_open = Some(v == "1"),
             "navw" => {
                 p.nav_w = v.parse::<f32>().ok().map(|w| w.clamp(NAV_W_MIN, NAV_W_MAX));
             }
             "navpane" => p.nav_pane = Some(v.parse::<u8>().unwrap_or(0).min(1)),
-            "outline" => p.outline = Some(v == "1"),
             "win" => p.window = parse_window_geometry(v),
             // 启动自动检查更新
             "update" => p.auto_update = Some(v == "1"),
@@ -371,8 +361,6 @@ pub(crate) struct UiPrefs {
     pub(crate) nav_open: Option<bool>,
     /// 项目导航宽度；`None` = 老文件，按默认 220
     pub(crate) nav_w: Option<f32>,
-    /// 篇内大纲是否展开；`None` = 老文件，按展开算
-    pub(crate) outline: Option<bool>,
     /// 左栏停在哪个标签页：0 = 项目，1 = 大纲；`None` = 老文件，按项目算
     pub(crate) nav_pane: Option<u8>,
     /// 启动时自动检查更新；`None` = 不自动查
@@ -397,14 +385,14 @@ pub(crate) fn ui_save() {
 
 /// `ui.txt` 的整份正文。
 ///
-/// 一次写全：`update=` / `nav=` / `outline=` 都在这里出。这一份是整文件覆盖，
+/// 一次写全：`update=` / `nav=` 这些都在这里出。这一份是整文件覆盖，
 /// 别处不要再单独改文件里的某一行——否则谁后写谁把别人的键抹掉。
 pub(crate) fn layout_line() -> String {
     let win = window_geometry()
         .map(format_window_geometry)
         .unwrap_or_default();
     format!(
-        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\nnavw={:.0}\nnavpane={}\noutline={}\nfocus={}\ntypewriter={}\nzen={}\nwin={}\n",
+        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\nnavw={:.0}\nnavpane={}\nfocus={}\ntypewriter={}\nzen={}\nwin={}\n",
         u8::from(DARK_MODE.load(Ordering::Relaxed)),
         crate::theme::mode().as_str(),
         fs(),
@@ -417,7 +405,6 @@ pub(crate) fn layout_line() -> String {
         u8::from(nav_open()),
         nav_w(),
         nav_pane(),
-        u8::from(outline_open()),
         u8::from(focus_mode()),
         u8::from(typewriter()),
         u8::from(zen()),
@@ -572,21 +559,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// 布局三件（左侧两块面板 + 启动自动检查）要能从 `ui.txt` 里读回来：
-    /// 这是「用户关掉一次，下次启动还是关着」的唯一依据。
+    /// 布局两件（左栏开关 + 页签）与启动自动检查要能从 `ui.txt` 里读回来：
+    /// 这是「用户收起一次，下次启动还是收着」的唯一依据。
     #[test]
     fn ui_parses_layout_flags() {
-        let p = ui_parse("dark=1\nfont=18\nnav=0\noutline=0\nupdate=1\nnavpane=1\n");
+        let p = ui_parse("dark=1\nfont=18\nnav=0\nupdate=1\nnavpane=1\n");
         assert_eq!(p.nav_open, Some(false));
         assert_eq!(p.nav_pane, Some(1));
-        assert_eq!(p.outline, Some(false));
         assert_eq!(p.auto_update, Some(true));
         assert_eq!(p.font, Some(18.0));
 
-        // 老文件没有这三项：三个都是 None，调用方退回「开着 / 开着 / 不自动查」
+        // 老文件没有这两项：都是 None，调用方退回「开着 / 不自动查」
         let p = ui_parse("dark=0\nfont=17\n");
         assert_eq!(p.nav_open, None);
-        assert_eq!(p.outline, None);
         assert_eq!(p.auto_update, None);
 
         // 显式关掉也要能读出来（`0` 不能被当成「没有这个键」）
@@ -594,14 +579,12 @@ mod tests {
         assert_eq!(p.nav_open, Some(false));
     }
 
-    /// 落盘那一行必须真的写进去：`nav` / `outline` / `update` 三个键一个都不能漏。
+    /// 落盘那一行必须真的写进去：`nav` / `update` 一个都不能漏。
     #[test]
     fn ui_save_line_carries_layout_flags() {
         set_nav_open(false);
-        set_outline_open(true);
         let body = layout_line();
         assert!(body.contains("\nnav=0"), "{body}");
-        assert!(body.contains("\noutline=1"), "{body}");
         assert!(body.contains("update="), "{body}");
         set_nav_open(true);
     }

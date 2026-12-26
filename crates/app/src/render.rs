@@ -948,7 +948,11 @@ impl Render for MarkDocs {
                                         .py_2()
                                         .text_xs()
                                         .text_color(rgb(th().muted))
-                                        .child("项目里还没有 Markdown 文件"),
+                                        .child(if self.project_root.is_some() {
+                                            "项目里还没有 Markdown 文件"
+                                        } else {
+                                            "当前文件不在项目里，项目树为空"
+                                        }),
                                 );
                             }
                         }

@@ -293,7 +293,6 @@ struct MarkDocs {
     lang_menu: Option<usize>,
     /// 远程图失败的占位框，点它 = 清记录重抓
     image_fail_boxes: Vec<(Bounds<Pixels>, String)>,
-    outline: bool,
     /// `Ctrl+Shift+L` 进入输入态，Esc 退出
     outline_filter: String,
     /// 打字期间字符不进文档
@@ -324,7 +323,6 @@ struct MarkDocs {
     /// 只有「文件 → 导出 ▸」这一行有子菜单
     open_submenu: Option<usize>,
     export_panel_open: bool,
-    about_open: bool,
     nav_open: bool,
     /// 0 = 项目，1 = 内容大纲
     nav_pane: u8,
@@ -404,11 +402,15 @@ impl MarkDocs {
             Some(r) => nav::scan(r),
             None => Vec::new(),
         };
+        // 不在项目里的单文件没有项目树可看，页签直接落在大纲上
+        if self.project_root.is_none() {
+            self.nav_pane = 1;
+        }
         self.project_words_at = None;
     }
 
     fn nav_visible(&self) -> bool {
-        self.project_root.is_some() && self.nav_open && !self.pending_close
+        (self.project_root.is_some() || self.path.is_some()) && self.nav_open && !self.pending_close
     }
 
     fn export_title(&self) -> String {
@@ -708,14 +710,13 @@ impl MarkDocs {
             cx.notify();
             return;
         }
-        // 菜单下拉 / 主题下拉 / 导出面板 / 关于：Esc 先收最上层的浮层，别顺手把查找也关了
-        if self.menu_open || self.theme_menu || self.export_panel_open || self.about_open {
+        // 菜单下拉 / 主题下拉 / 导出面板：Esc 先收最上层的浮层，别顺手把查找也关了
+        if self.menu_open || self.theme_menu || self.export_panel_open {
             self.menu_open = false;
             self.theme_menu = false;
             self.open_submenu = None;
             self.open_group = None;
             self.export_panel_open = false;
-            self.about_open = false;
             cx.notify();
             return;
         }
@@ -785,10 +786,8 @@ impl MarkDocs {
         } else {
             self.nav_open = true;
             self.nav_pane = 1;
-            self.outline = true;
             persist::set_nav_open(true);
             persist::set_nav_pane(1);
-            persist::set_outline_open(true);
         }
         ui_save();
         cx.notify();
@@ -854,13 +853,11 @@ impl MarkDocs {
 
     /// 大纲过滤（`Ctrl+Shift+L`）：左栏切到大纲页并进入输入态
     fn outline_filter_start(&mut self, _: &OutlineFilter, _: &mut Window, cx: &mut Context<Self>) {
-        self.outline = true;
         self.nav_open = true;
         self.nav_pane = 1;
         self.outline_filter_on = true;
         self.outline_scroll_rows = 0.0;
         // 顺手把侧栏打开了，就按「用户现在看到的样子」记下来
-        persist::set_outline_open(true);
         persist::set_nav_open(true);
         persist::set_nav_pane(1);
         ui_save();
@@ -982,11 +979,6 @@ impl MarkDocs {
 
     pub(crate) fn close_export(&mut self, cx: &mut Context<Self>) {
         self.export_panel_open = false;
-        cx.notify();
-    }
-
-    pub(crate) fn close_about(&mut self, cx: &mut Context<Self>) {
-        self.about_open = false;
         cx.notify();
     }
 
@@ -1253,13 +1245,11 @@ impl MarkDocs {
                 .unwrap_or_default();
             self.nav_open = true;
         } else {
-            self.outline = true;
             self.outline_scroll_rows = 0.0;
             self.nav_open = true;
         }
         persist::set_nav_pane(pane);
         persist::set_nav_open(true);
-        persist::set_outline_open(true);
         ui_save();
         cx.notify();
     }
@@ -1363,7 +1353,6 @@ impl MarkDocs {
             menu::MenuAction::ZoomIn => self.zoom_in(&ZoomIn, window, cx),
             menu::MenuAction::ZoomOut => self.zoom_out(&ZoomOut, window, cx),
             menu::MenuAction::ZoomReset => self.zoom_reset(&ZoomReset, window, cx),
-            menu::MenuAction::About => self.about_open = true,
             menu::MenuAction::ExportDocHtml => {
                 self.export_target(ExportJob::doc(ExportKind::Html), window, cx)
             }
@@ -2901,9 +2890,8 @@ impl MarkDocs {
         if self.pending_close {
             return;
         }
-        // 浮层（导出面板 / 关于 / 快速打开 / 最近 / 语言菜单）盖着时正文不接点击
+        // 浮层（导出面板 / 快速打开 / 最近 / 语言菜单）盖着时正文不接点击
         if self.export_panel_open
-            || self.about_open
             || self.palette.open
             || self.show_recent
             || self.lang_menu.is_some()
@@ -3673,7 +3661,6 @@ fn main() {
     update::set_auto_check(saved.auto_update.unwrap_or(true));
     // 左侧两块面板：默认都展开，之后记住用户最后一次的样子
     persist::set_nav_open(saved.nav_open.unwrap_or(true));
-    persist::set_outline_open(saved.outline.unwrap_or(true));
     // 外置主题：先把目录和示例备好，再把上次选的那套装回去（都没有就用内置配色）
     theme_file::seed_example();
     if let Some(t) = &saved.theme {
@@ -3683,763 +3670,762 @@ fn main() {
     // 语言包：目录和示例先备好，再把上次选的语言装回去（默认中文）
     i18n::seed_example();
     let _ = i18n::set_lang(saved.lang.as_deref());
-    application().run(|cx: &mut App| {
-        // 底座对齐 DbGlass：主题、图标、默认键位、Tooltip 计时都由 gpui-kit 提供。
-        // 顺序必须在第一帧之前，否则 Root 里的组件拿不到 Theme。
-        gpui_kit::init(cx);
-        load_cjk_font(cx);
+    // kit 的图标（下拉的 chevron、对话框的叉号等）走它自己的 asset source，不挂就整块空白
+    application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx: &mut App| {
+            // 底座对齐 DbGlass：主题、图标、默认键位、Tooltip 计时都由 gpui-kit 提供。
+            // 顺序必须在第一帧之前，否则 Root 里的组件拿不到 Theme。
+            gpui_kit::init(cx);
+            load_cjk_font(cx);
 
-        let arg = std::env::args().nth(1);
-        let arg_path = arg.as_ref().map(std::path::PathBuf::from);
-        // 会话恢复：没有命令行文件、也没在造调试标签时，把上次开着的标签找回来。
-        // （`MARKDOCS_NO_RESTORE=1` 关掉它，截图取证时才不会带上别人的历史）
-        let had_files = std::env::args().skip(1).any(|a| !a.starts_with("--"));
-        let restore: Option<(Vec<std::path::PathBuf>, usize)> = if !had_files
-            && std::env::var("MARKDOCS_TABS").is_err()
-            && std::env::var("MARKDOCS_NO_RESTORE").is_err()
-        {
-            let (f, a) = session_load();
-            if f.is_empty() { None } else { Some((f, a)) }
-        } else {
-            None
-        };
-        // 按项目恢复现场：带文件启动（双击某一章）时，把这本书上次开着的其它标签补回来。
-        // 不带文件启动仍走全局 session；`MARKDOCS_NO_RESTORE=1` 统一关掉。
-        let proj_restore: Option<(Vec<std::path::PathBuf>, usize)> = if restore.is_none()
-            && std::env::var("MARKDOCS_TABS").is_err()
-            && std::env::var("MARKDOCS_NO_RESTORE").is_err()
-        {
-            arg_path
-                .as_ref()
-                .and_then(|p| markdocs_core::project::project_root_for(p))
-                .and_then(|root| {
-                    let (f, a) = project_session_load(&root);
-                    if f.is_empty() { None } else { Some((f, a)) }
-                })
-        } else {
-            None
-        };
-
-        // 启动参数走与「打开文件」同一套逻辑：Word/PDF/HTML 先转 Markdown，
-        // 落盘目标换成同名 .md（以前这里直接 read_to_string，二进制文件读不出就
-        // 退回示例文档，Ctrl+S 会把示例文档写回原文件——踩过这个坑）
-        let (source, path, start_note) = match arg_path.as_ref().and_then(|p| load_source(p).ok()) {
-            Some((src, target, note, assets)) => {
-                let extra = write_assets(&target, &assets);
-                let note = if note.is_empty() {
-                    None
-                } else {
-                    Some(format!(
-                        "{note}{extra}：按 Ctrl+S 保存为 {}",
-                        target
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_default()
-                    ))
-                };
-                (src, Some(target), note)
-            }
-            // 不带文件启动就是一张空白文档：示例稿只在 `MARKDOCS_SAMPLE=1` 时加载，
-            // 免得每天打开编辑器都先看到一段不认识的字。
-            None => (
-                if std::env::var("MARKDOCS_SAMPLE").is_ok() {
-                    sample_document()
-                } else {
-                    String::new()
-                },
-                None,
-                None,
-            ),
-        };
-        let title = match &path {
-            Some(p) => format!(
-                "MarkDocs — {}",
-                p.file_name().unwrap_or_default().to_string_lossy()
-            ),
-            None => "MarkDocs — 未命名".to_string(),
-        };
-
-        // 键位来自 `keymap` 表：先读盘上用户改过的（`%APPDATA%\MarkDocs\keymap.txt`），
-        // 再整表注册一次。设置页改键后走同一个 `keymap::bind_all` 立即生效。
-        keymap::load();
-        keymap::bind_all(cx);
-
-        // 初始尺寸按逻辑像素给（gpui 在 Windows 上自己换算物理像素）；默认 1100×720 与 DbGlass 对齐。
-        // 上次关窗的几何若仍落在某块屏的可见区内就还原，否则居中。
-        let (window_bounds, display_id) =
-            persist::startup_window_bounds(persist::ui_load().window, cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(window_bounds),
-                display_id,
-                // 自绘标题栏：系统标题栏与边框整块让给我们画（菜单、标签、窗口按钮共用一行 40px）。
-                // 代价是 Windows 上要自己补四边缩放热区，见 `window_chrome::install_resize`。
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(title.clone().into()),
-                    appears_transparent: true,
-                    traffic_light_position: None,
-                }),
-                ..Default::default()
-            },
-            move |window, cx| {
-                window_chrome::install_resize(window);
-                let base_dir = path
+            let arg = std::env::args().nth(1);
+            let arg_path = arg.as_ref().map(std::path::PathBuf::from);
+            // 会话恢复：没有命令行文件、也没在造调试标签时，把上次开着的标签找回来。
+            // （`MARKDOCS_NO_RESTORE=1` 关掉它，截图取证时才不会带上别人的历史）
+            let had_files = std::env::args().skip(1).any(|a| !a.starts_with("--"));
+            let restore: Option<(Vec<std::path::PathBuf>, usize)> = if !had_files
+                && std::env::var("MARKDOCS_TABS").is_err()
+                && std::env::var("MARKDOCS_NO_RESTORE").is_err()
+            {
+                let (f, a) = session_load();
+                if f.is_empty() { None } else { Some((f, a)) }
+            } else {
+                None
+            };
+            // 按项目恢复现场：带文件启动（双击某一章）时，把这本书上次开着的其它标签补回来。
+            // 不带文件启动仍走全局 session；`MARKDOCS_NO_RESTORE=1` 统一关掉。
+            let proj_restore: Option<(Vec<std::path::PathBuf>, usize)> = if restore.is_none()
+                && std::env::var("MARKDOCS_TABS").is_err()
+                && std::env::var("MARKDOCS_NO_RESTORE").is_err()
+            {
+                arg_path
                     .as_ref()
-                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-                    .or_else(|| std::env::current_dir().ok());
-                let mut editor =
-                    build_editor(window, &source, base_dir.as_deref(), path.as_deref());
-                // 调试入口：MARKDOCS_DIRTY=1 让文档一启动就是「已改动」状态，
-                // 用来验证关窗确认层（正常路径要真敲键盘才会变脏）。
-                if std::env::var("MARKDOCS_DIRTY").is_ok() {
-                    editor.revision += 1;
-                }
-                // 调试入口：MARKDOCS_CARET="块序号:字节偏移" 可把光标直接放到指定位置。
-                // 行内图片后面的光标位置没法用合成按键验证（抢不到前台），
-                // 用它就能截图取证。
-                if let Ok(spec) = std::env::var("MARKDOCS_CARET") {
-                    if let Some((b, o)) = spec.split_once(':') {
-                        if let (Ok(b), Ok(o)) =
-                            (b.trim().parse::<usize>(), o.trim().parse::<usize>())
-                        {
-                            if let Some(blk) = editor.doc.blocks.get(b) {
-                                let at = o.min(blk.text.len());
-                                editor.set_caret(b, at);
-                            }
-                        }
-                    }
-                }
-                // 调试入口：MARKDOCS_SCROLL="像素" 直接滚一段。滚轮/滚动条都
-                // 抢不到前台，要截「第二屏、第三屏」只能这样取证。
-                if let Ok(spec) = std::env::var("MARKDOCS_SCROLL") {
-                    if let Ok(v) = spec.trim().parse::<f64>() {
-                        editor.scroll_by(v);
-                    }
-                }
-                let view = cx.new(|cx| MarkDocs {
-                    editor,
-                    focus_handle: cx.focus_handle(),
-                    last_bounds: None,
-                    last_caret: None,
-                    tw_block: None,
-                    selecting: false,
-                    path: path.clone(),
-                    status: start_note.clone(),
-                    saved_rev: 0,
-                    title_cache: title.clone(),
-                    images: HashMap::new(),
-                    image_budget: IMAGE_DECODE_PER_FRAME,
-                    image_pending: Vec::new(),
-                    base_dir: base_dir.clone(),
-                    pending_close: std::env::var_os("MARKDOCS_CLOSE_PROMPT").is_some(),
-                    opened_dialog: None,
-                    force_close: false,
-                    search_open: false,
-                    palette: palette::Palette::default(),
-                    search_query: String::new(),
-                    search_hits: Vec::new(),
-                    search_cur: 0,
-                    search_case: false,
-                    replace_open: false,
-                    replace_with: String::new(),
-                    rename_open: false,
-                    rename_buf: String::new(),
-                    rename_input: None,
-                    rename_submit: false,
-                    replace_focus: 0,
-                    projfind: projfind::ProjFind::default(),
-                    task_boxes: Vec::new(),
-                    fold_boxes: Vec::new(),
-                    lang_boxes: Vec::new(),
-                    lang_menu: None,
-                    image_fail_boxes: Vec::new(),
-                    outline: std::env::var("MARKDOCS_OUTLINE")
-                        .map(|v| v != "0")
-                        .unwrap_or_else(|_| persist::outline_open()),
-                    // MARKDOCS_OUTLINE_FILTER="词"：直接带着过滤词把侧栏摆出来
-                    outline_filter: std::env::var("MARKDOCS_OUTLINE_FILTER").unwrap_or_default(),
-                    outline_filter_on: false,
-                    outline_scroll_rows: 0.0,
-                    recent: recent_load(),
-                    // 不带文件启动就进一张空白文档：Typora 之类编辑器的默认行为，
-                    // 打开旧稿走 `Ctrl+Shift+R`（不再一启动就把浮层糊在正文上）。
-                    // `MARKDOCS_RECENT=1` 可把浮层拉回来，方便截最近列表。
-                    show_recent: path.is_none()
-                        && std::env::var("MARKDOCS_RECENT")
-                            .map(|v| v == "1")
-                            .unwrap_or(false)
-                        && !recent_load().is_empty(),
-                    tabs: vec![None],
-                    active_tab: 0,
-                    settings_tab: match std::env::var("MARKDOCS_SETTINGS_TAB")
-                        .unwrap_or_default()
-                        .as_str()
-                    {
-                        "shortcuts" => settings::SettingsTab::Shortcuts,
-                        "about" => settings::SettingsTab::About,
-                        _ => settings::SettingsTab::default(),
-                    },
-                    // 设置窗默认不开；MARKDOCS_SETTINGS=1 的启动钩子在 main() 里开它
-                    settings_window: None,
-                    disk_seen: path
-                        .as_ref()
-                        .and_then(|p| mtime_of(p).map(|m| (p.clone(), m))),
-                    confirm_overwrite: false,
-                    draft_last: None,
-                    word_cache: (u64::MAX, 0),
-                    menu_open: false,
-                    theme_menu: false,
-                    open_group: None,
-                    open_submenu: None,
-                    export_panel_open: std::env::var("MARKDOCS_EXPORT_PANEL")
-                        .map(|v| v == "1")
-                        .unwrap_or(false),
-                    about_open: std::env::var("MARKDOCS_ABOUT")
-                        .map(|v| v == "1")
-                        .unwrap_or(false),
-                    nav_open: std::env::var("MARKDOCS_NAV")
-                        .map(|v| v != "0")
-                        .unwrap_or_else(|_| persist::nav_open()),
-                    nav_pane: std::env::var("MARKDOCS_NAV_PANE")
-                        .ok()
-                        .and_then(|v| v.parse::<u8>().ok())
-                        .map(|p| p.min(1))
-                        .unwrap_or_else(persist::nav_pane),
-                    project_root: None,
-                    project_title: String::new(),
-                    nav_resizing: false,
-                    nav_nodes: Vec::new(),
-                    project_words: 0,
-                    project_words_at: None,
-                });
-                // 启动即探测项目根并写一次会话：只开一个文件时也要留痕，
-                // 否则「开一个文件 → 关掉 → 再双击 exe」这条最常见的路径恢复不出来
-                view.update(cx, |v, _| {
-                    v.sync_project();
-                    v.save_session();
-                    // MARKDOCS_SOURCE=1：启动就进整篇源码模式（截图 / 冒烟用）
-                    // =2：进源码再切回来，验一遍来回对位
-                    match std::env::var("MARKDOCS_SOURCE")
-                        .unwrap_or_default()
-                        .as_str()
-                    {
-                        "1" => v.enter_source_mode(),
-                        "2" => {
-                            v.enter_source_mode();
-                            v.leave_source_mode();
-                        }
-                        _ => {}
-                    }
-                });
-                // 崩溃恢复：上次异常退出留下的脏内容，作为标签恢复。
-                // 不弹窗问「要不要恢复」——内容直接摆在那儿，用户看一眼就知道该怎么办；
-                // 保存成功后 `save_to` 会自己删掉草稿。
-                let pending_drafts = drafts::list();
-                let n_drafts = pending_drafts.len();
-                for (orig, text) in pending_drafts {
-                    let ed = build_editor(window, &text, orig.parent(), None);
-                    let n = n_drafts;
-                    view.update(cx, |v, _| {
-                        let doc = Doc {
-                            editor: ed,
-                            path: Some(orig.clone()),
-                            saved_rev: 0,
-                            base_dir: orig.parent().map(|d| d.to_path_buf()),
-                        };
-                        if v.path.is_none() && v.editor.revision == v.saved_rev {
-                            v.editor = doc.editor;
-                            v.path = doc.path;
-                            v.base_dir = doc.base_dir;
-                            v.saved_rev = 0;
-                            v.images.clear();
-                            v.image_pending.clear();
-                        } else {
-                            let cur = v.swap_active(doc);
-                            v.tabs[v.active_tab] = Some(cur);
-                            v.tabs.push(None);
-                            v.active_tab = v.tabs.len() - 1;
-                        }
-                        v.status = Some(format!("已恢复 {n} 份未保存草稿 · Ctrl+S 保存"));
-                    });
-                }
-                // 调试入口：MARKDOCS_GOTO="块号" 直接跳到某块并把它滚到视口顶。
-                // 大文档「首屏 + 后台补齐」的跳转定位（`ensure_laid_out`）靠它取证。
-                if let Ok(spec) = std::env::var("MARKDOCS_GOTO") {
-                    if let Ok(idx) = spec.trim().parse::<usize>() {
-                        view.update(cx, |v, cx| {
-                            let idx = idx.min(v.editor.doc.blocks.len().saturating_sub(1));
-                            v.editor.set_caret(idx, 0);
-                            v.editor.ensure_laid_out(idx);
-                            let top = v.editor.layout.y_of(idx);
-                            v.editor.scroll = top;
-                            cx.notify();
-                        });
-                    }
-                }
-                // 调试入口：MARKDOCS_TABS="a.md,b.md" 把这几份文件额外开成标签
-                // （物理按键注入在本机抢不到前台，没法用 Ctrl+N 造多标签场景截图）
-                if let Ok(spec) = std::env::var("MARKDOCS_TABS") {
-                    let base = std::env::current_dir().ok();
-                    for name in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                        let p = match base.as_ref() {
-                            Some(b) => b.join(name),
-                            None => std::path::PathBuf::from(name),
-                        };
-                        view.update(cx, |v, cx| v.open_path(&p, window, cx));
-                    }
-                }
-                // 恢复上次会话：先打开第一个（会替换掉刚建的空白文档），其余开成标签
-                if let Some((files, active)) = restore {
-                    for f in &files {
-                        view.update(cx, |v, cx| v.open_path(f, window, cx));
-                    }
-                    view.update(cx, |v, cx| {
-                        v.switch_tab(active.min(v.tabs.len().saturating_sub(1)));
-                        cx.notify();
-                    });
-                }
-                // 按项目恢复现场：补开这本书上次开着、但不在本次启动参数里的标签
-                if let Some((files, _active)) = proj_restore {
-                    let current = view.read(cx).path.clone();
-                    let plan = tab::project_restore_plan(&files, current.as_deref());
-                    for f in &plan {
-                        view.update(cx, |v, cx| v.open_path(f, window, cx));
-                    }
-                }
-                // 调试入口：MARKDOCS_ACTIVE=0 启动后切到第 N 个标签
-                // （点标签栏需要真实鼠标，合成事件在本机打不到 GPUI 窗口）
-                if let Ok(spec) = std::env::var("MARKDOCS_ACTIVE") {
-                    if let Ok(i) = spec.trim().parse::<usize>() {
-                        view.update(cx, |v, cx| {
-                            v.switch_tab(i);
-                            cx.notify();
-                        });
-                    }
-                }
-                // 调试入口：MARKDOCS_CLOSE=1 启动后关掉当前标签（对应 Ctrl+W）
-                if std::env::var("MARKDOCS_CLOSE")
-                    .map(|v| v == "1")
-                    .unwrap_or(false)
-                {
-                    view.update(cx, |v, cx| v.close_tab(window, cx));
-                }
-                // 调试入口：MARKDOCS_DEBUG_UPDATE=available|downloading|uptodate 把更新阶段摆成
-                // 指定样子——「标题栏 ⚙ 圆点」「关于页进度条」这类界面要有新版本才看得见，
-                // 而真去查一次更新既慢又不一定这会儿真有新版（不联网、不真下载）。
-                // 放在 SETTINGS 之前：设置窗一开就得看到摆好的状态。
-                update::apply_debug_env();
-                // MARKDOCS_SETTINGS=1 启动就把设置窗拉起来：和点标题栏 `⚙` 同一条 `open_settings`。
-                // （要直达某一页用 `MARKDOCS_SETTINGS_TAB=about`，那一项在构造视图时就读了。）
-                if std::env::var("MARKDOCS_SETTINGS")
-                    .map(|v| v == "1")
-                    .unwrap_or(false)
-                {
-                    view.update(cx, |v, cx| v.open_settings(window, cx));
-                }
-                // 命令行里带了不止一个文件（选中一堆 .md 拖到 exe 上就是这样）：
-                // `arg_path` 只认第一个，剩下的在这里补开成标签，别让用户以为只支持一个。
-                {
-                    let extras: Vec<std::path::PathBuf> = std::env::args()
-                        .skip(1)
-                        .filter(|a| !a.starts_with("--"))
-                        .skip(1)
-                        .map(std::path::PathBuf::from)
-                        .collect();
-                    if !extras.is_empty() {
-                        view.update(cx, |v, cx| {
-                            for p in extras {
-                                v.open_path(&p, window, cx);
-                            }
-                            cx.notify();
-                        });
-                    }
-                }
-                // 单实例：起一个后台监听线程，收别的实例递过来的文件路径。
-                // 收到的路径先落进全局队列，由 `render` 每帧取走——只有那里
-                // 同时拿得到 `Window` 和 `Context`，`open_path` 才建得出编辑器。
-                serve_instance_queue(incoming_queue());
-                // 队列里有东西就叫醒窗口：窗口最小化或屏幕锁着时 GPUI 不会重绘，
-                // 只靠 render 消费会让「双击第二个文件」看起来像没反应。
-                {
-                    let wake_view = view.clone();
-                    cx.spawn(async move |cx: &mut gpui::AsyncApp| {
-                        loop {
-                            cx.background_executor()
-                                .timer(std::time::Duration::from_millis(200))
-                                .await;
-                            if has_incoming() {
-                                wake_view.update(cx, |_v, cx| cx.notify());
-                            }
-                        }
+                    .and_then(|p| markdocs_core::project::project_root_for(p))
+                    .and_then(|root| {
+                        let (f, a) = project_session_load(&root);
+                        if f.is_empty() { None } else { Some((f, a)) }
                     })
-                    .detach();
-                }
-                // 远程图是后台线程抓的：这里每 200ms 收一次战果，塞进缓存再叫醒窗口。
-                // 为什么不用每帧轮询：没抓完时每帧重绘等于空转，白烧 CPU。
-                {
-                    let img_view = view.clone();
-                    cx.spawn(async move |cx: &mut gpui::AsyncApp| {
-                        // 上次看到的「更新阶段 + 下载进度」。变一次就叫醒设置窗一帧：
-                        // 设置是**独立窗口**，主窗重绘不会带上它，进度条不然就是一格不动的死图。
-                        let mut last_update = (update::phase(), update::progress());
-                        loop {
-                            cx.background_executor()
-                                .timer(std::time::Duration::from_millis(200))
-                                .await;
-                            let done = image::take_remote_done();
-                            let busy = image::remote_busy();
-                            // 自更新线程丢过来的话（检查中 / 下好了 / 失败）搬到状态栏
-                            if let Some(msg) = update::take_message() {
-                                img_view.update(cx, |v, cx| {
-                                    v.status = Some(msg);
-                                    cx.notify();
-                                });
-                            }
-                            // 更新进度动了：设置窗「关于」页的进度条 / 状态行要跟着走
+            } else {
+                None
+            };
+
+            // 启动参数走与「打开文件」同一套逻辑：Word/PDF/HTML 先转 Markdown，
+            // 落盘目标换成同名 .md（以前这里直接 read_to_string，二进制文件读不出就
+            // 退回示例文档，Ctrl+S 会把示例文档写回原文件——踩过这个坑）
+            let (source, path, start_note) =
+                match arg_path.as_ref().and_then(|p| load_source(p).ok()) {
+                    Some((src, target, note, assets)) => {
+                        let extra = write_assets(&target, &assets);
+                        let note = if note.is_empty() {
+                            None
+                        } else {
+                            Some(format!(
+                                "{note}{extra}：按 Ctrl+S 保存为 {}",
+                                target
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_default()
+                            ))
+                        };
+                        (src, Some(target), note)
+                    }
+                    // 不带文件启动就是一张空白文档：示例稿只在 `MARKDOCS_SAMPLE=1` 时加载，
+                    // 免得每天打开编辑器都先看到一段不认识的字。
+                    None => (
+                        if std::env::var("MARKDOCS_SAMPLE").is_ok() {
+                            sample_document()
+                        } else {
+                            String::new()
+                        },
+                        None,
+                        None,
+                    ),
+                };
+            let title = match &path {
+                Some(p) => format!(
+                    "MarkDocs — {}",
+                    p.file_name().unwrap_or_default().to_string_lossy()
+                ),
+                None => "MarkDocs — 未命名".to_string(),
+            };
+
+            // 键位来自 `keymap` 表：先读盘上用户改过的（`%APPDATA%\MarkDocs\keymap.txt`），
+            // 再整表注册一次。设置页改键后走同一个 `keymap::bind_all` 立即生效。
+            keymap::load();
+            keymap::bind_all(cx);
+
+            // 初始尺寸按逻辑像素给（gpui 在 Windows 上自己换算物理像素）；默认 1100×720 与 DbGlass 对齐。
+            // 上次关窗的几何若仍落在某块屏的可见区内就还原，否则居中。
+            let (window_bounds, display_id) =
+                persist::startup_window_bounds(persist::ui_load().window, cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(window_bounds),
+                    display_id,
+                    // 自绘标题栏：系统标题栏与边框整块让给我们画（菜单、标签、窗口按钮共用一行 40px）。
+                    // 代价是 Windows 上要自己补四边缩放热区，见 `window_chrome::install_resize`。
+                    titlebar: Some(gpui::TitlebarOptions {
+                        title: Some(title.clone().into()),
+                        appears_transparent: true,
+                        traffic_light_position: None,
+                    }),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    window_chrome::install_resize(window);
+                    let base_dir = path
+                        .as_ref()
+                        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                        .or_else(|| std::env::current_dir().ok());
+                    let mut editor =
+                        build_editor(window, &source, base_dir.as_deref(), path.as_deref());
+                    // 调试入口：MARKDOCS_DIRTY=1 让文档一启动就是「已改动」状态，
+                    // 用来验证关窗确认层（正常路径要真敲键盘才会变脏）。
+                    if std::env::var("MARKDOCS_DIRTY").is_ok() {
+                        editor.revision += 1;
+                    }
+                    // 调试入口：MARKDOCS_CARET="块序号:字节偏移" 可把光标直接放到指定位置。
+                    // 行内图片后面的光标位置没法用合成按键验证（抢不到前台），
+                    // 用它就能截图取证。
+                    if let Ok(spec) = std::env::var("MARKDOCS_CARET") {
+                        if let Some((b, o)) = spec.split_once(':') {
+                            if let (Ok(b), Ok(o)) =
+                                (b.trim().parse::<usize>(), o.trim().parse::<usize>())
                             {
-                                let now = (update::phase(), update::progress());
-                                if now != last_update {
-                                    last_update = now;
-                                    img_view.update(cx, |v, cx| {
-                                        if let Some(handle) = v.settings_window.as_ref() {
-                                            let _ = handle.update(cx, |_, _, cx| cx.notify());
-                                        }
-                                    });
+                                if let Some(blk) = editor.doc.blocks.get(b) {
+                                    let at = o.min(blk.text.len());
+                                    editor.set_caret(b, at);
                                 }
                             }
-                            // 冷却到期：主动要一帧，让 image_for 顺手重试
-                            //（没人动键盘鼠标时 GPUI 不会自己重绘，图就永远回不来）
-                            if image::retry_due() && !busy {
-                                img_view.update(cx, |_v, cx| cx.notify());
+                        }
+                    }
+                    // 调试入口：MARKDOCS_SCROLL="像素" 直接滚一段。滚轮/滚动条都
+                    // 抢不到前台，要截「第二屏、第三屏」只能这样取证。
+                    if let Ok(spec) = std::env::var("MARKDOCS_SCROLL") {
+                        if let Ok(v) = spec.trim().parse::<f64>() {
+                            editor.scroll_by(v);
+                        }
+                    }
+                    let view = cx.new(|cx| MarkDocs {
+                        editor,
+                        focus_handle: cx.focus_handle(),
+                        last_bounds: None,
+                        last_caret: None,
+                        tw_block: None,
+                        selecting: false,
+                        path: path.clone(),
+                        status: start_note.clone(),
+                        saved_rev: 0,
+                        title_cache: title.clone(),
+                        images: HashMap::new(),
+                        image_budget: IMAGE_DECODE_PER_FRAME,
+                        image_pending: Vec::new(),
+                        base_dir: base_dir.clone(),
+                        pending_close: std::env::var_os("MARKDOCS_CLOSE_PROMPT").is_some(),
+                        opened_dialog: None,
+                        force_close: false,
+                        search_open: false,
+                        palette: palette::Palette::default(),
+                        search_query: String::new(),
+                        search_hits: Vec::new(),
+                        search_cur: 0,
+                        search_case: false,
+                        replace_open: false,
+                        replace_with: String::new(),
+                        rename_open: false,
+                        rename_buf: String::new(),
+                        rename_input: None,
+                        rename_submit: false,
+                        replace_focus: 0,
+                        projfind: projfind::ProjFind::default(),
+                        task_boxes: Vec::new(),
+                        fold_boxes: Vec::new(),
+                        lang_boxes: Vec::new(),
+                        lang_menu: None,
+                        image_fail_boxes: Vec::new(),
+                        // MARKDOCS_OUTLINE_FILTER="词"：直接带着过滤词把侧栏摆出来
+                        outline_filter: std::env::var("MARKDOCS_OUTLINE_FILTER")
+                            .unwrap_or_default(),
+                        outline_filter_on: false,
+                        outline_scroll_rows: 0.0,
+                        recent: recent_load(),
+                        // 不带文件启动就进一张空白文档：Typora 之类编辑器的默认行为，
+                        // 打开旧稿走 `Ctrl+Shift+R`（不再一启动就把浮层糊在正文上）。
+                        // `MARKDOCS_RECENT=1` 可把浮层拉回来，方便截最近列表。
+                        show_recent: path.is_none()
+                            && std::env::var("MARKDOCS_RECENT")
+                                .map(|v| v == "1")
+                                .unwrap_or(false)
+                            && !recent_load().is_empty(),
+                        tabs: vec![None],
+                        active_tab: 0,
+                        settings_tab: match std::env::var("MARKDOCS_SETTINGS_TAB")
+                            .unwrap_or_default()
+                            .as_str()
+                        {
+                            "shortcuts" => settings::SettingsTab::Shortcuts,
+                            "about" => settings::SettingsTab::About,
+                            _ => settings::SettingsTab::default(),
+                        },
+                        // 设置窗默认不开；MARKDOCS_SETTINGS=1 的启动钩子在 main() 里开它
+                        settings_window: None,
+                        disk_seen: path
+                            .as_ref()
+                            .and_then(|p| mtime_of(p).map(|m| (p.clone(), m))),
+                        confirm_overwrite: false,
+                        draft_last: None,
+                        word_cache: (u64::MAX, 0),
+                        menu_open: false,
+                        theme_menu: false,
+                        open_group: None,
+                        open_submenu: None,
+                        export_panel_open: std::env::var("MARKDOCS_EXPORT_PANEL")
+                            .map(|v| v == "1")
+                            .unwrap_or(false),
+                        nav_open: std::env::var("MARKDOCS_NAV")
+                            .map(|v| v != "0")
+                            .unwrap_or_else(|_| persist::nav_open()),
+                        nav_pane: std::env::var("MARKDOCS_NAV_PANE")
+                            .ok()
+                            .and_then(|v| v.parse::<u8>().ok())
+                            .map(|p| p.min(1))
+                            .unwrap_or_else(persist::nav_pane),
+                        project_root: None,
+                        project_title: String::new(),
+                        nav_resizing: false,
+                        nav_nodes: Vec::new(),
+                        project_words: 0,
+                        project_words_at: None,
+                    });
+                    // 启动即探测项目根并写一次会话：只开一个文件时也要留痕，
+                    // 否则「开一个文件 → 关掉 → 再双击 exe」这条最常见的路径恢复不出来
+                    view.update(cx, |v, _| {
+                        v.sync_project();
+                        v.save_session();
+                        // MARKDOCS_SOURCE=1：启动就进整篇源码模式（截图 / 冒烟用）
+                        // =2：进源码再切回来，验一遍来回对位
+                        match std::env::var("MARKDOCS_SOURCE")
+                            .unwrap_or_default()
+                            .as_str()
+                        {
+                            "1" => v.enter_source_mode(),
+                            "2" => {
+                                v.enter_source_mode();
+                                v.leave_source_mode();
                             }
-                            // 停手 400ms 后把刚打的标记（`**`、`` ` ``、`# `）收进样式：
-                            // 没人动键盘鼠标时 GPUI 不会给帧，所以靠这个 200ms 的轮询
-                            // 兜底叫醒一次，打完字不用点别处就变渲染态
-                            img_view.update(cx, |v, cx| {
-                                let before = v.editor.revision;
-                                v.editor.settle_idle(std::time::Duration::from_millis(400));
-                                if v.editor.revision != before {
-                                    cx.notify();
-                                }
+                            _ => {}
+                        }
+                    });
+                    // 崩溃恢复：上次异常退出留下的脏内容，作为标签恢复。
+                    // 不弹窗问「要不要恢复」——内容直接摆在那儿，用户看一眼就知道该怎么办；
+                    // 保存成功后 `save_to` 会自己删掉草稿。
+                    let pending_drafts = drafts::list();
+                    let n_drafts = pending_drafts.len();
+                    for (orig, text) in pending_drafts {
+                        let ed = build_editor(window, &text, orig.parent(), None);
+                        let n = n_drafts;
+                        view.update(cx, |v, _| {
+                            let doc = Doc {
+                                editor: ed,
+                                path: Some(orig.clone()),
+                                saved_rev: 0,
+                                base_dir: orig.parent().map(|d| d.to_path_buf()),
+                            };
+                            if v.path.is_none() && v.editor.revision == v.saved_rev {
+                                v.editor = doc.editor;
+                                v.path = doc.path;
+                                v.base_dir = doc.base_dir;
+                                v.saved_rev = 0;
+                                v.images.clear();
+                                v.image_pending.clear();
+                            } else {
+                                let cur = v.swap_active(doc);
+                                v.tabs[v.active_tab] = Some(cur);
+                                v.tabs.push(None);
+                                v.active_tab = v.tabs.len() - 1;
+                            }
+                            v.status = Some(format!("已恢复 {n} 份未保存草稿 · Ctrl+S 保存"));
+                        });
+                    }
+                    // 调试入口：MARKDOCS_GOTO="块号" 直接跳到某块并把它滚到视口顶。
+                    // 大文档「首屏 + 后台补齐」的跳转定位（`ensure_laid_out`）靠它取证。
+                    if let Ok(spec) = std::env::var("MARKDOCS_GOTO") {
+                        if let Ok(idx) = spec.trim().parse::<usize>() {
+                            view.update(cx, |v, cx| {
+                                let idx = idx.min(v.editor.doc.blocks.len().saturating_sub(1));
+                                v.editor.set_caret(idx, 0);
+                                v.editor.ensure_laid_out(idx);
+                                let top = v.editor.layout.y_of(idx);
+                                v.editor.scroll = top;
+                                cx.notify();
                             });
-                            if done.is_empty() && !busy {
-                                continue;
-                            }
-                            img_view.update(cx, |v, cx| {
-                                for (url, got) in done {
-                                    // 失败不写缓存：冷却过去或点了「重试」还要能再抓
-                                    if got.is_some() {
-                                        v.images.insert(url, got);
-                                    }
+                        }
+                    }
+                    // 调试入口：MARKDOCS_TABS="a.md,b.md" 把这几份文件额外开成标签
+                    // （物理按键注入在本机抢不到前台，没法用 Ctrl+N 造多标签场景截图）
+                    if let Ok(spec) = std::env::var("MARKDOCS_TABS") {
+                        let base = std::env::current_dir().ok();
+                        for name in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            let p = match base.as_ref() {
+                                Some(b) => b.join(name),
+                                None => std::path::PathBuf::from(name),
+                            };
+                            view.update(cx, |v, cx| v.open_path(&p, window, cx));
+                        }
+                    }
+                    // 恢复上次会话：先打开第一个（会替换掉刚建的空白文档），其余开成标签
+                    if let Some((files, active)) = restore {
+                        for f in &files {
+                            view.update(cx, |v, cx| v.open_path(f, window, cx));
+                        }
+                        view.update(cx, |v, cx| {
+                            v.switch_tab(active.min(v.tabs.len().saturating_sub(1)));
+                            cx.notify();
+                        });
+                    }
+                    // 按项目恢复现场：补开这本书上次开着、但不在本次启动参数里的标签
+                    if let Some((files, _active)) = proj_restore {
+                        let current = view.read(cx).path.clone();
+                        let plan = tab::project_restore_plan(&files, current.as_deref());
+                        for f in &plan {
+                            view.update(cx, |v, cx| v.open_path(f, window, cx));
+                        }
+                    }
+                    // 调试入口：MARKDOCS_ACTIVE=0 启动后切到第 N 个标签
+                    // （点标签栏需要真实鼠标，合成事件在本机打不到 GPUI 窗口）
+                    if let Ok(spec) = std::env::var("MARKDOCS_ACTIVE") {
+                        if let Ok(i) = spec.trim().parse::<usize>() {
+                            view.update(cx, |v, cx| {
+                                v.switch_tab(i);
+                                cx.notify();
+                            });
+                        }
+                    }
+                    // 调试入口：MARKDOCS_CLOSE=1 启动后关掉当前标签（对应 Ctrl+W）
+                    if std::env::var("MARKDOCS_CLOSE")
+                        .map(|v| v == "1")
+                        .unwrap_or(false)
+                    {
+                        view.update(cx, |v, cx| v.close_tab(window, cx));
+                    }
+                    // 调试入口：MARKDOCS_DEBUG_UPDATE=available|downloading|uptodate 把更新阶段摆成
+                    // 指定样子——「标题栏 ⚙ 圆点」「关于页进度条」这类界面要有新版本才看得见，
+                    // 而真去查一次更新既慢又不一定这会儿真有新版（不联网、不真下载）。
+                    // 放在 SETTINGS 之前：设置窗一开就得看到摆好的状态。
+                    update::apply_debug_env();
+                    // MARKDOCS_SETTINGS=1 启动就把设置窗拉起来：和点标题栏 `⚙` 同一条 `open_settings`。
+                    // （要直达某一页用 `MARKDOCS_SETTINGS_TAB=about`，那一项在构造视图时就读了。）
+                    if std::env::var("MARKDOCS_SETTINGS")
+                        .map(|v| v == "1")
+                        .unwrap_or(false)
+                    {
+                        view.update(cx, |v, cx| v.open_settings(window, cx));
+                    }
+                    // 命令行里带了不止一个文件（选中一堆 .md 拖到 exe 上就是这样）：
+                    // `arg_path` 只认第一个，剩下的在这里补开成标签，别让用户以为只支持一个。
+                    {
+                        let extras: Vec<std::path::PathBuf> = std::env::args()
+                            .skip(1)
+                            .filter(|a| !a.starts_with("--"))
+                            .skip(1)
+                            .map(std::path::PathBuf::from)
+                            .collect();
+                        if !extras.is_empty() {
+                            view.update(cx, |v, cx| {
+                                for p in extras {
+                                    v.open_path(&p, window, cx);
                                 }
                                 cx.notify();
                             });
                         }
-                    })
-                    .detach();
-                }
-                // 自动通道：`MARKDOCS_UPDATE_CHECK=1` 或 `ui.txt` 里 `update=1` 时后台静静查一次，
-                // 有新版本只更新状态栏，不弹窗、不打断写作。
-                // `MARKDOCS_DEBUG_UPDATE` 摆好的状态优先：那条通道是给截图验收用的，
-                // 启动后真查一次会把摆好的「有新版本 / 正在下载」当场覆盖掉。
-                if !update::debug_override() && update::auto_check_enabled() {
-                    update::begin_check_delayed();
-                }
-                // 调试入口：MARKDOCS_UPLOAD=1 启动后跑一次「本地图 → PicGo」。
-                // 菜单点击在本机不好模拟，验证上传链路只能走这个入口。
-                // 放在 SAVE 之前：这样才能一次跑完「上传 → 落盘」，直接看文件里链接换没换。
-                if std::env::var("MARKDOCS_UPLOAD")
-                    .map(|v| v == "1")
-                    .unwrap_or(false)
-                {
-                    view.update(cx, |v, cx| v.upload_images(cx));
-                }
-                // 调试入口：MARKDOCS_SAVE=1 启动后立刻保存一次（对应 Ctrl+S）。
-                // Ctrl+S 的物理按键路径在本机抢不到前台，验证「导入后落成同名 .md」只能走这里。
-                if std::env::var("MARKDOCS_SAVE")
-                    .map(|v| v == "1")
-                    .unwrap_or(false)
-                {
-                    view.update(cx, |v, cx| {
-                        if let Some(p) = v.path.clone() {
-                            v.save_to(p);
-                            cx.notify();
-                        }
-                    });
-                }
-                // 调试入口：MARKDOCS_PROJREPLACE="查询|替换为" 启动即打开项目替换面板
-                // 并扫一遍（物理按键抢不到前台时，验证面板布局只能走这里）
-                if let Ok(spec) = std::env::var("MARKDOCS_PROJREPLACE") {
-                    let (q, w) = spec.split_once('|').unwrap_or((spec.as_str(), ""));
-                    let q = q.to_string();
-                    let w = w.to_string();
-                    view.update(cx, |v, cx| {
-                        v.project_replace(&ProjectReplace, window, cx);
-                        v.search_query = q;
-                        v.replace_with = w;
-                        v.replace_focus = 1;
-                        v.refind();
-                        cx.notify();
-                    });
-                }
-                // 调试入口：MARKDOCS_IME="zhong" 启动即进入输入法组合态。
-                // 本机没法真的敲拼音（物理按键进不来、也调不动系统输入法），
-                // 组合态长什么样只能靠这个入口截图。
-                if let Ok(spec) = std::env::var("MARKDOCS_IME") {
-                    if !spec.is_empty() {
-                        view.update(cx, |v, cx| {
-                            v.editor.compose(&spec);
-                            cx.notify();
-                        });
                     }
-                }
-                // 调试入口：MARKDOCS_ESC=1 启动后按一次 Esc。
-                // 抢不到前台就没法真按键，组合态的「Esc 只取消拼音」只能这样验。
-                if std::env::var("MARKDOCS_ESC")
-                    .map(|v| v == "1")
-                    .unwrap_or(false)
-                {
-                    view.update(cx, |v, cx| v.escape(&Escape, window, cx));
-                }
-                // 调试入口：MARKDOCS_ZOOM="+3" / "-2" / "0" 启动后就走一遍缩放动作
-                // （Ctrl+= 这类键位在本机抢不到前台，只能这样验「改字号后真的重排了」）
-                if let Ok(spec) = std::env::var("MARKDOCS_ZOOM") {
-                    if let Ok(delta) = spec.trim().parse::<f32>() {
-                        view.update(cx, |v, cx| {
-                            if delta.abs() < 0.01 {
-                                v.zoom_to(FONT_SIZE, cx);
-                            } else {
-                                v.zoom_by(delta, cx);
-                            }
-                        });
-                    }
-                }
-                // 调试入口：MARKDOCS_FOLD="0,3" 启动即折叠这些代码块（鼠标点击注入不进来，
-                // 折叠态只能这样截图）；MARKDOCS_LANG="0=rust,2=sql" 启动即给这些块换语言
-                if let Ok(spec) = std::env::var("MARKDOCS_FOLD") {
-                    view.update(cx, |v, cx| {
-                        for part in spec.split(',') {
-                            if let Ok(idx) = part.trim().parse::<usize>() {
-                                v.editor.toggle_fold(idx);
-                            }
-                        }
-                        cx.notify();
-                    });
-                }
-                if let Ok(spec) = std::env::var("MARKDOCS_LANG") {
-                    view.update(cx, |v, cx| {
-                        for part in spec.split(',') {
-                            if let Some((idx, name)) = part.split_once('=') {
-                                if let Ok(idx) = idx.trim().parse::<usize>() {
-                                    let name = name.trim();
-                                    let name = if name.is_empty() || name == "-" {
-                                        None
-                                    } else {
-                                        Some(name)
-                                    };
-                                    v.editor.set_fence_lang(idx, name);
+                    // 单实例：起一个后台监听线程，收别的实例递过来的文件路径。
+                    // 收到的路径先落进全局队列，由 `render` 每帧取走——只有那里
+                    // 同时拿得到 `Window` 和 `Context`，`open_path` 才建得出编辑器。
+                    serve_instance_queue(incoming_queue());
+                    // 队列里有东西就叫醒窗口：窗口最小化或屏幕锁着时 GPUI 不会重绘，
+                    // 只靠 render 消费会让「双击第二个文件」看起来像没反应。
+                    {
+                        let wake_view = view.clone();
+                        cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(200))
+                                    .await;
+                                if has_incoming() {
+                                    wake_view.update(cx, |_v, cx| cx.notify());
                                 }
                             }
-                        }
-                        cx.notify();
-                    });
-                }
-                // 调试入口：MARKDOCS_LANG_MENU="4" 直接把语言菜单摆在某块上（鼠标点不出来）
-                if let Ok(spec) = std::env::var("MARKDOCS_LANG_MENU") {
-                    if let Ok(idx) = spec.trim().parse::<usize>() {
+                        })
+                        .detach();
+                    }
+                    // 远程图是后台线程抓的：这里每 200ms 收一次战果，塞进缓存再叫醒窗口。
+                    // 为什么不用每帧轮询：没抓完时每帧重绘等于空转，白烧 CPU。
+                    {
+                        let img_view = view.clone();
+                        cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                            // 上次看到的「更新阶段 + 下载进度」。变一次就叫醒设置窗一帧：
+                            // 设置是**独立窗口**，主窗重绘不会带上它，进度条不然就是一格不动的死图。
+                            let mut last_update = (update::phase(), update::progress());
+                            loop {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(200))
+                                    .await;
+                                let done = image::take_remote_done();
+                                let busy = image::remote_busy();
+                                // 自更新线程丢过来的话（检查中 / 下好了 / 失败）搬到状态栏
+                                if let Some(msg) = update::take_message() {
+                                    img_view.update(cx, |v, cx| {
+                                        v.status = Some(msg);
+                                        cx.notify();
+                                    });
+                                }
+                                // 更新进度动了：设置窗「关于」页的进度条 / 状态行要跟着走
+                                {
+                                    let now = (update::phase(), update::progress());
+                                    if now != last_update {
+                                        last_update = now;
+                                        img_view.update(cx, |v, cx| {
+                                            if let Some(handle) = v.settings_window.as_ref() {
+                                                let _ = handle.update(cx, |_, _, cx| cx.notify());
+                                            }
+                                        });
+                                    }
+                                }
+                                // 冷却到期：主动要一帧，让 image_for 顺手重试
+                                //（没人动键盘鼠标时 GPUI 不会自己重绘，图就永远回不来）
+                                if image::retry_due() && !busy {
+                                    img_view.update(cx, |_v, cx| cx.notify());
+                                }
+                                // 停手 400ms 后把刚打的标记（`**`、`` ` ``、`# `）收进样式：
+                                // 没人动键盘鼠标时 GPUI 不会给帧，所以靠这个 200ms 的轮询
+                                // 兜底叫醒一次，打完字不用点别处就变渲染态
+                                img_view.update(cx, |v, cx| {
+                                    let before = v.editor.revision;
+                                    v.editor.settle_idle(std::time::Duration::from_millis(400));
+                                    if v.editor.revision != before {
+                                        cx.notify();
+                                    }
+                                });
+                                if done.is_empty() && !busy {
+                                    continue;
+                                }
+                                img_view.update(cx, |v, cx| {
+                                    for (url, got) in done {
+                                        // 失败不写缓存：冷却过去或点了「重试」还要能再抓
+                                        if got.is_some() {
+                                            v.images.insert(url, got);
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
+                    }
+                    // 自动通道：`MARKDOCS_UPDATE_CHECK=1` 或 `ui.txt` 里 `update=1` 时后台静静查一次，
+                    // 有新版本只更新状态栏，不弹窗、不打断写作。
+                    // `MARKDOCS_DEBUG_UPDATE` 摆好的状态优先：那条通道是给截图验收用的，
+                    // 启动后真查一次会把摆好的「有新版本 / 正在下载」当场覆盖掉。
+                    if !update::debug_override() && update::auto_check_enabled() {
+                        update::begin_check_delayed();
+                    }
+                    // 调试入口：MARKDOCS_UPLOAD=1 启动后跑一次「本地图 → PicGo」。
+                    // 菜单点击在本机不好模拟，验证上传链路只能走这个入口。
+                    // 放在 SAVE 之前：这样才能一次跑完「上传 → 落盘」，直接看文件里链接换没换。
+                    if std::env::var("MARKDOCS_UPLOAD")
+                        .map(|v| v == "1")
+                        .unwrap_or(false)
+                    {
+                        view.update(cx, |v, cx| v.upload_images(cx));
+                    }
+                    // 调试入口：MARKDOCS_SAVE=1 启动后立刻保存一次（对应 Ctrl+S）。
+                    // Ctrl+S 的物理按键路径在本机抢不到前台，验证「导入后落成同名 .md」只能走这里。
+                    if std::env::var("MARKDOCS_SAVE")
+                        .map(|v| v == "1")
+                        .unwrap_or(false)
+                    {
                         view.update(cx, |v, cx| {
-                            v.lang_menu = Some(idx);
+                            if let Some(p) = v.path.clone() {
+                                v.save_to(p);
+                                cx.notify();
+                            }
+                        });
+                    }
+                    // 调试入口：MARKDOCS_PROJREPLACE="查询|替换为" 启动即打开项目替换面板
+                    // 并扫一遍（物理按键抢不到前台时，验证面板布局只能走这里）
+                    if let Ok(spec) = std::env::var("MARKDOCS_PROJREPLACE") {
+                        let (q, w) = spec.split_once('|').unwrap_or((spec.as_str(), ""));
+                        let q = q.to_string();
+                        let w = w.to_string();
+                        view.update(cx, |v, cx| {
+                            v.project_replace(&ProjectReplace, window, cx);
+                            v.search_query = q;
+                            v.replace_with = w;
+                            v.replace_focus = 1;
+                            v.refind();
                             cx.notify();
                         });
                     }
-                }
-                // 调试入口：MARKDOCS_EXPORT="out.html" 启动就按 Ctrl+Shift+E 那条路导出
-                // （另存为对话框没法自动确认，所以绕开 prompt 直接写盘）
-                if let Ok(target) = std::env::var("MARKDOCS_EXPORT") {
-                    view.update(cx, |v, cx| {
-                        let stem = v
-                            .path
-                            .as_ref()
-                            .and_then(|p| p.file_stem())
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or_else(|| "未命名".to_string());
-                        let html = markdocs_core::export::to_html(&v.editor.doc, &stem);
-                        v.status = Some(match std::fs::write(&target, html) {
-                            Ok(_) => format!("已导出 HTML → {target}"),
-                            Err(e) => format!("导出失败：{e}"),
-                        });
-                        cx.notify();
-                    });
-                }
-                // 调试入口：MARKDOCS_EXPORT_PDF="out.pdf" 启动就把整本打印版转成 PDF
-                // （导出对话框没法自动确认，验证 PDF 管线只能走这条直写盘的路）
-                if let Ok(target) = std::env::var("MARKDOCS_EXPORT_PDF") {
-                    view.update(cx, |v, cx| {
-                        v.status = Some(match v.export_pdf_to(std::path::Path::new(&target)) {
-                            Ok(bytes) => format!(
-                                "已导出 PDF → {target}（{:.1} MB）",
-                                bytes as f64 / (1024.0 * 1024.0)
-                            ),
-                            Err(e) => format!("导出失败：{e}"),
-                        });
-                        cx.notify();
-                    });
-                }
-                // 带文件启动也算「打开过」，记进最近列表
-                view.update(cx, |v, _| {
-                    if let Some(p) = v.path.clone() {
-                        recent_touch(&mut v.recent, &p);
+                    // 调试入口：MARKDOCS_IME="zhong" 启动即进入输入法组合态。
+                    // 本机没法真的敲拼音（物理按键进不来、也调不动系统输入法），
+                    // 组合态长什么样只能靠这个入口截图。
+                    if let Ok(spec) = std::env::var("MARKDOCS_IME") {
+                        if !spec.is_empty() {
+                            view.update(cx, |v, cx| {
+                                v.editor.compose(&spec);
+                                cx.notify();
+                            });
+                        }
                     }
-                });
-                // 关窗拦截：脏文档先弹确认层，不走系统对话框——弹层归视图层画，
-                // 截图和自动化都能验，也不会让平台线程阻塞在我们的回调里。
-                window.on_window_should_close(cx, {
-                    let view = view.clone();
-                    move |window, cx| view.update(cx, |v, cx| v.should_close(window, cx))
-                });
-                // 首屏：把光标放进第一段
-                window.focus(&view.read(cx).focus_handle.clone(), cx);
-                // 调试入口：MARKDOCS_FIND=关键词 直接打开查找面板并停在第 1 个命中，
-                // 这样截图能取证（物理按键注入抢不到前台，没法可靠触发 Ctrl+F）
-                if let Ok(q) = std::env::var("MARKDOCS_FIND") {
-                    view.update(cx, |v, cx| {
-                        v.search_open = true;
-                        v.search_query = q;
-                        v.refind();
-                        cx.notify();
-                    });
-                }
-                // 调试入口：MARKDOCS_TOGGLE="2,4" 启动即翻转这些任务块的勾选状态，
-                // 用来给「勾选框渲染态」截图（合成鼠标事件在这台机器上打不到窗口）
-                // 调试入口：MARKDOCS_REPLACE="查找|替换" 启动即打开替换面板
-                // （截图取证用：合成按键在这台机器上抢不到前台）
-                if let Ok(spec) = std::env::var("MARKDOCS_REPLACE") {
-                    let (q, w) = spec.split_once('|').unwrap_or((spec.as_str(), ""));
-                    view.update(cx, |v, cx| {
-                        v.search_open = true;
-                        v.replace_open = true;
-                        v.replace_focus = 0;
-                        v.search_query = q.to_string();
-                        v.replace_with = w.to_string();
-                        v.refind();
-                        cx.notify();
-                    });
-                }
-                // 调试入口：MARKDOCS_PALETTE="词" 启动即打开快速打开面板（空串=只打开）
-                // 用于给 Ctrl+P 面板截图（物理按键注入在这台机器上抢不到前台）
-                if let Ok(q) = std::env::var("MARKDOCS_PALETTE") {
-                    view.update(cx, |v, cx| {
-                        if let Some(p) = v.path.clone() {
-                            v.palette.sync_doc(&p);
+                    // 调试入口：MARKDOCS_ESC=1 启动后按一次 Esc。
+                    // 抢不到前台就没法真按键，组合态的「Esc 只取消拼音」只能这样验。
+                    if std::env::var("MARKDOCS_ESC")
+                        .map(|v| v == "1")
+                        .unwrap_or(false)
+                    {
+                        view.update(cx, |v, cx| v.escape(&Escape, window, cx));
+                    }
+                    // 调试入口：MARKDOCS_ZOOM="+3" / "-2" / "0" 启动后就走一遍缩放动作
+                    // （Ctrl+= 这类键位在本机抢不到前台，只能这样验「改字号后真的重排了」）
+                    if let Ok(spec) = std::env::var("MARKDOCS_ZOOM") {
+                        if let Ok(delta) = spec.trim().parse::<f32>() {
+                            view.update(cx, |v, cx| {
+                                if delta.abs() < 0.01 {
+                                    v.zoom_to(FONT_SIZE, cx);
+                                } else {
+                                    v.zoom_by(delta, cx);
+                                }
+                            });
                         }
-                        v.palette.toggle();
-                        if !q.is_empty() {
-                            v.palette.push(&q);
-                        }
-                        cx.notify();
-                    });
-                }
-                // 调试入口：MARKDOCS_BACKLINKS=1 启动即打开反链面板（截图用）
-                if std::env::var("MARKDOCS_BACKLINKS").is_ok() {
-                    view.update(cx, |v, cx| {
-                        if let Some(p) = v.path.clone() {
-                            if !v.palette.ready() {
-                                v.palette.sync_doc(&p);
+                    }
+                    // 调试入口：MARKDOCS_FOLD="0,3" 启动即折叠这些代码块（鼠标点击注入不进来，
+                    // 折叠态只能这样截图）；MARKDOCS_LANG="0=rust,2=sql" 启动即给这些块换语言
+                    if let Ok(spec) = std::env::var("MARKDOCS_FOLD") {
+                        view.update(cx, |v, cx| {
+                            for part in spec.split(',') {
+                                if let Ok(idx) = part.trim().parse::<usize>() {
+                                    v.editor.toggle_fold(idx);
+                                }
                             }
-                            v.palette.load_backlinks(&p);
-                            v.palette.backlinks_open = true;
-                        }
-                        cx.notify();
-                    });
-                }
-                // 调试入口：MARKDOCS_RENAME=1 启动即打开改名对话框（截图用）
-                if std::env::var("MARKDOCS_RENAME").is_ok() {
-                    view.update(cx, |v, cx| {
-                        if let Some(p) = v.path.clone() {
-                            v.palette.sync_doc(&p);
-                        }
-                        v.open_rename(&RenameFile, window, cx);
-                        cx.notify();
-                    });
-                }
-                // 调试入口：MARKDOCS_MENU="1"（或 file/edit/view/export）启动即展开左上角菜单
-                // （菜单截图用；合成点击在 CI 里打不到真实窗口）
-                if let Ok(spec) = std::env::var("MARKDOCS_MENU") {
-                    view.update(cx, |v, cx| {
-                        let spec = spec.trim().to_ascii_lowercase();
-                        // 菜单已经收成一个 ☰：任何非空值都只是「打开它」
-                        v.menu_open = !spec.is_empty() && spec != "0";
-                        // 导出现在分两锅：export 展开「导出当前文档」，export2 展开「导出整个项目」
-                        if v.menu_open {
-                            let which = match spec.as_str() {
-                                "export" | "导出" => Some(0usize),
-                                "export2" | "导出2" => Some(1),
-                                _ => None,
-                            };
-                            if let Some(n) = which {
-                                // 顺带把「文件」组展开，否则只有 ☰ 那一列，看不到子菜单
-                                v.open_group = Some(0);
-                                v.open_submenu = menu::items(menu::MenuId::File)
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, e)| e.children().is_some())
-                                    .nth(n)
-                                    .map(|(i, _)| i);
+                            cx.notify();
+                        });
+                    }
+                    if let Ok(spec) = std::env::var("MARKDOCS_LANG") {
+                        view.update(cx, |v, cx| {
+                            for part in spec.split(',') {
+                                if let Some((idx, name)) = part.split_once('=') {
+                                    if let Ok(idx) = idx.trim().parse::<usize>() {
+                                        let name = name.trim();
+                                        let name = if name.is_empty() || name == "-" {
+                                            None
+                                        } else {
+                                            Some(name)
+                                        };
+                                        v.editor.set_fence_lang(idx, name);
+                                    }
+                                }
                             }
+                            cx.notify();
+                        });
+                    }
+                    // 调试入口：MARKDOCS_LANG_MENU="4" 直接把语言菜单摆在某块上（鼠标点不出来）
+                    if let Ok(spec) = std::env::var("MARKDOCS_LANG_MENU") {
+                        if let Ok(idx) = spec.trim().parse::<usize>() {
+                            view.update(cx, |v, cx| {
+                                v.lang_menu = Some(idx);
+                                cx.notify();
+                            });
                         }
-                        cx.notify();
-                    });
-                }
-                // 调试入口：MARKDOCS_EXPORT_BOOK="输出目录" 启动即按项目整书导出
-                // HTML / DOCX / EPUB / 静态站点四态到 out/{html,docx,epub,site}
-                if let Ok(dir) = std::env::var("MARKDOCS_EXPORT_BOOK") {
-                    let out = std::path::PathBuf::from(dir);
-                    view.update(cx, |v, cx| {
-                        let title = v.export_title();
-                        v.status = Some(
-                            match book_export::export_all(
-                                v.project_root.as_deref(),
-                                &v.editor.doc,
-                                v.path.as_deref(),
-                                &title,
-                                &out,
-                            ) {
-                                Ok(s) => format!(
-                                    "已导出 {} 个文件 → {}（{} 处提醒）",
-                                    s.files,
-                                    s.dir.display(),
-                                    s.warnings.len()
+                    }
+                    // 调试入口：MARKDOCS_EXPORT="out.html" 启动就按 Ctrl+Shift+E 那条路导出
+                    // （另存为对话框没法自动确认，所以绕开 prompt 直接写盘）
+                    if let Ok(target) = std::env::var("MARKDOCS_EXPORT") {
+                        view.update(cx, |v, cx| {
+                            let stem = v
+                                .path
+                                .as_ref()
+                                .and_then(|p| p.file_stem())
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "未命名".to_string());
+                            let html = markdocs_core::export::to_html(&v.editor.doc, &stem);
+                            v.status = Some(match std::fs::write(&target, html) {
+                                Ok(_) => format!("已导出 HTML → {target}"),
+                                Err(e) => format!("导出失败：{e}"),
+                            });
+                            cx.notify();
+                        });
+                    }
+                    // 调试入口：MARKDOCS_EXPORT_PDF="out.pdf" 启动就把整本打印版转成 PDF
+                    // （导出对话框没法自动确认，验证 PDF 管线只能走这条直写盘的路）
+                    if let Ok(target) = std::env::var("MARKDOCS_EXPORT_PDF") {
+                        view.update(cx, |v, cx| {
+                            v.status = Some(match v.export_pdf_to(std::path::Path::new(&target)) {
+                                Ok(bytes) => format!(
+                                    "已导出 PDF → {target}（{:.1} MB）",
+                                    bytes as f64 / (1024.0 * 1024.0)
                                 ),
                                 Err(e) => format!("导出失败：{e}"),
-                            },
-                        );
-                        cx.notify();
-                    });
-                }
-                if let Ok(spec) = std::env::var("MARKDOCS_TOGGLE") {
-                    let idxs: Vec<usize> = spec
-                        .split(',')
-                        .filter_map(|s| s.trim().parse::<usize>().ok())
-                        .collect();
-                    view.update(cx, |v, cx| {
-                        for i in idxs {
-                            v.editor.toggle_task(i);
+                            });
+                            cx.notify();
+                        });
+                    }
+                    // 带文件启动也算「打开过」，记进最近列表
+                    view.update(cx, |v, _| {
+                        if let Some(p) = v.path.clone() {
+                            recent_touch(&mut v.recent, &p);
                         }
-                        // 截图用的调试改动不该留下脏标记
-                        v.saved_rev = v.editor.revision;
-                        cx.notify();
                     });
-                }
-                // 把视图挂进 gpui-kit 的 Root：Dialog / Sheet / 通知 / Tooltip 都靠它做宿主。
-                // DbGlass 走 `gpui_kit::open_window`（内部也是这一句），我们保留自绘标题栏，
-                // 所以只手动包一层，不换成 kit 的开窗函数。
-                cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
-            },
-        )
-        .detach_and_log_err(cx);
+                    // 关窗拦截：脏文档先弹确认层，不走系统对话框——弹层归视图层画，
+                    // 截图和自动化都能验，也不会让平台线程阻塞在我们的回调里。
+                    window.on_window_should_close(cx, {
+                        let view = view.clone();
+                        move |window, cx| view.update(cx, |v, cx| v.should_close(window, cx))
+                    });
+                    // 首屏：把光标放进第一段
+                    window.focus(&view.read(cx).focus_handle.clone(), cx);
+                    // 调试入口：MARKDOCS_FIND=关键词 直接打开查找面板并停在第 1 个命中，
+                    // 这样截图能取证（物理按键注入抢不到前台，没法可靠触发 Ctrl+F）
+                    if let Ok(q) = std::env::var("MARKDOCS_FIND") {
+                        view.update(cx, |v, cx| {
+                            v.search_open = true;
+                            v.search_query = q;
+                            v.refind();
+                            cx.notify();
+                        });
+                    }
+                    // 调试入口：MARKDOCS_TOGGLE="2,4" 启动即翻转这些任务块的勾选状态，
+                    // 用来给「勾选框渲染态」截图（合成鼠标事件在这台机器上打不到窗口）
+                    // 调试入口：MARKDOCS_REPLACE="查找|替换" 启动即打开替换面板
+                    // （截图取证用：合成按键在这台机器上抢不到前台）
+                    if let Ok(spec) = std::env::var("MARKDOCS_REPLACE") {
+                        let (q, w) = spec.split_once('|').unwrap_or((spec.as_str(), ""));
+                        view.update(cx, |v, cx| {
+                            v.search_open = true;
+                            v.replace_open = true;
+                            v.replace_focus = 0;
+                            v.search_query = q.to_string();
+                            v.replace_with = w.to_string();
+                            v.refind();
+                            cx.notify();
+                        });
+                    }
+                    // 调试入口：MARKDOCS_PALETTE="词" 启动即打开快速打开面板（空串=只打开）
+                    // 用于给 Ctrl+P 面板截图（物理按键注入在这台机器上抢不到前台）
+                    if let Ok(q) = std::env::var("MARKDOCS_PALETTE") {
+                        view.update(cx, |v, cx| {
+                            if let Some(p) = v.path.clone() {
+                                v.palette.sync_doc(&p);
+                            }
+                            v.palette.toggle();
+                            if !q.is_empty() {
+                                v.palette.push(&q);
+                            }
+                            cx.notify();
+                        });
+                    }
+                    // 调试入口：MARKDOCS_BACKLINKS=1 启动即打开反链面板（截图用）
+                    if std::env::var("MARKDOCS_BACKLINKS").is_ok() {
+                        view.update(cx, |v, cx| {
+                            if let Some(p) = v.path.clone() {
+                                if !v.palette.ready() {
+                                    v.palette.sync_doc(&p);
+                                }
+                                v.palette.load_backlinks(&p);
+                                v.palette.backlinks_open = true;
+                            }
+                            cx.notify();
+                        });
+                    }
+                    // 调试入口：MARKDOCS_RENAME=1 启动即打开改名对话框（截图用）
+                    if std::env::var("MARKDOCS_RENAME").is_ok() {
+                        view.update(cx, |v, cx| {
+                            if let Some(p) = v.path.clone() {
+                                v.palette.sync_doc(&p);
+                            }
+                            v.open_rename(&RenameFile, window, cx);
+                            cx.notify();
+                        });
+                    }
+                    // 调试入口：MARKDOCS_MENU="1"（或 file/edit/view/export）启动即展开左上角菜单
+                    // （菜单截图用；合成点击在 CI 里打不到真实窗口）
+                    if let Ok(spec) = std::env::var("MARKDOCS_MENU") {
+                        view.update(cx, |v, cx| {
+                            let spec = spec.trim().to_ascii_lowercase();
+                            // 菜单已经收成一个 ☰：任何非空值都只是「打开它」
+                            v.menu_open = !spec.is_empty() && spec != "0";
+                            // 导出现在分两锅：export 展开「导出当前文档」，export2 展开「导出整个项目」
+                            if v.menu_open {
+                                let which = match spec.as_str() {
+                                    "export" | "导出" => Some(0usize),
+                                    "export2" | "导出2" => Some(1),
+                                    _ => None,
+                                };
+                                if let Some(n) = which {
+                                    // 顺带把「文件」组展开，否则只有 ☰ 那一列，看不到子菜单
+                                    v.open_group = Some(0);
+                                    v.open_submenu = menu::items(menu::MenuId::File)
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, e)| e.children().is_some())
+                                        .nth(n)
+                                        .map(|(i, _)| i);
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                    // 调试入口：MARKDOCS_EXPORT_BOOK="输出目录" 启动即按项目整书导出
+                    // HTML / DOCX / EPUB / 静态站点四态到 out/{html,docx,epub,site}
+                    if let Ok(dir) = std::env::var("MARKDOCS_EXPORT_BOOK") {
+                        let out = std::path::PathBuf::from(dir);
+                        view.update(cx, |v, cx| {
+                            let title = v.export_title();
+                            v.status = Some(
+                                match book_export::export_all(
+                                    v.project_root.as_deref(),
+                                    &v.editor.doc,
+                                    v.path.as_deref(),
+                                    &title,
+                                    &out,
+                                ) {
+                                    Ok(s) => format!(
+                                        "已导出 {} 个文件 → {}（{} 处提醒）",
+                                        s.files,
+                                        s.dir.display(),
+                                        s.warnings.len()
+                                    ),
+                                    Err(e) => format!("导出失败：{e}"),
+                                },
+                            );
+                            cx.notify();
+                        });
+                    }
+                    if let Ok(spec) = std::env::var("MARKDOCS_TOGGLE") {
+                        let idxs: Vec<usize> = spec
+                            .split(',')
+                            .filter_map(|s| s.trim().parse::<usize>().ok())
+                            .collect();
+                        view.update(cx, |v, cx| {
+                            for i in idxs {
+                                v.editor.toggle_task(i);
+                            }
+                            // 截图用的调试改动不该留下脏标记
+                            v.saved_rev = v.editor.revision;
+                            cx.notify();
+                        });
+                    }
+                    // 把视图挂进 gpui-kit 的 Root：Dialog / Sheet / 通知 / Tooltip 都靠它做宿主。
+                    // DbGlass 走 `gpui_kit::open_window`（内部也是这一句），我们保留自绘标题栏，
+                    // 所以只手动包一层，不换成 kit 的开窗函数。
+                    cx.new(|cx| gpui_kit::component::Root::new(view, window, cx))
+                },
+            )
+            .detach_and_log_err(cx);
 
-        cx.activate(true);
-    });
+            cx.activate(true);
+        });
 }
 #[cfg(test)]
 mod tests {

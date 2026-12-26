@@ -78,7 +78,6 @@ pub enum MenuAction {
     ZoomIn,
     ZoomOut,
     ZoomReset,
-    About,
     // 导出：当前文档（HTML / Word / PDF）与整个项目（HTML / Word / PDF / EPUB / 站点）
     // 两锅分开摆——同一个「导出 HTML」，单篇和整书是两种结果，菜单里必须能选清楚。
     ExportDocHtml,
@@ -128,7 +127,6 @@ pub fn label_key(action: MenuAction) -> &'static str {
         MenuAction::ZoomIn => "menu.zoom_in",
         MenuAction::ZoomOut => "menu.zoom_out",
         MenuAction::ZoomReset => "menu.zoom_reset",
-        MenuAction::About => "menu.about",
         MenuAction::ExportDocHtml => "menu.export_html",
         MenuAction::ExportDocDocx => "menu.export_docx",
         MenuAction::ExportDocPdf => "menu.export_pdf",
@@ -220,7 +218,6 @@ const ALL_ACTIONS: &[MenuAction] = &[
     MenuAction::ZoomIn,
     MenuAction::ZoomOut,
     MenuAction::ZoomReset,
-    MenuAction::About,
     MenuAction::ExportDocHtml,
     MenuAction::ExportDocDocx,
     MenuAction::ExportDocPdf,
@@ -447,7 +444,6 @@ const VIEW_ENTRIES: &[Entry] = &[
     edit("Ctrl+=", MenuAction::ZoomIn),
     edit("Ctrl+-", MenuAction::ZoomOut),
     edit("Ctrl+0", MenuAction::ZoomReset),
-    edit_sep("", MenuAction::About),
 ];
 
 /// 某一组菜单的条目
@@ -488,7 +484,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 43, "菜单动作总数变化时同步更新这里");
+        assert_eq!(seen.len(), 42, "菜单动作总数变化时同步更新这里");
         assert_eq!(
             seen.len(),
             ALL_ACTIONS.len(),

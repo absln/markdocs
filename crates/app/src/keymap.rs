@@ -385,7 +385,7 @@ pub(crate) const BINDS: &[Bind] = &[
         "outline",
         "cfg.sc.view",
         "menu.outline",
-        "ctrl-shift-o",
+        "ctrl-shift-n",
         true,
         || Box::new(ToggleOutline) as Box<dyn Action>,
     ),
