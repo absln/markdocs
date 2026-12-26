@@ -24,6 +24,7 @@
 | --- | --- | --- |
 | 标准 Markdown（标题/粗斜体/列表/嵌套任务/引用/表格/代码/链接/引用式链接/裸地址/脚注/分割线） | 已有 | `inline.rs`，原地读写 `.md` |
 | 表格编辑（`Ctrl+Shift+T` 插入、`Tab` / `Shift+Tab` 跳格且末格补行、菜单增删行列） | 已有 | `table.rs` 改 TSV，`editor.rs::table_tab` / `table_edit` |
+| 正文右键菜单（新建段落 / 变正文 / 标题 1–3 / 插入表格；表格内换成行列增删）+ 剪切复制粘贴 | 已有 | `ctxmenu.rs`、`main.rs::on_right_click` |
 | 行间数学公式、行内公式 `$…$`、Mermaid flowchart 子集 | 已有 | `math.rs` / `mermaid.rs` |
 | 块级图片、行内图片、代码块折叠与语法着色 | 已有 | 17 种语言，`highlight.rs` |
 | 中文行首禁则、UTF-8/UTF-16/字素簇三套偏移量、IME 组合 | 已有 | `offsets.rs`，输入不跳光标 |

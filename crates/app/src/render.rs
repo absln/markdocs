@@ -323,6 +323,7 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::toggle_source))
             .on_action(cx.listener(Self::open_settings_action))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_click))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _w, cx| {
@@ -1329,6 +1330,54 @@ impl Render for MarkDocs {
             })
             // 标题栏主题下拉：跟随系统 / 明色 / 暗色，当前项打勾
             .child(theme_menu_overlay(self.theme_menu, f32_w, cx))
+            // 正文右键菜单
+            .child(match self.ctx_menu.as_ref() {
+                Some(m) => {
+                    let mut panel = div()
+                        .id("md-ctx-menu")
+                        .occlude()
+                        .absolute()
+                        .left(px(m.x))
+                        .top(px(m.y))
+                        .w(px(menu::PANEL_W))
+                        .py_1()
+                        .rounded(px(8.0))
+                        .bg(rgb(th().on_accent))
+                        .border_1()
+                        .border_color(rgb(th().status_sep))
+                        .shadow_lg()
+                        .line_height(px(20.0))
+                        .flex()
+                        .flex_col()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                    for (i, it) in m.items.iter().enumerate() {
+                        if it.sep_before {
+                            panel = panel.child(div().h(px(1.0)).my_1().bg(rgb(th().status_sep)));
+                        }
+                        let action = it.action;
+                        panel = panel.child(
+                            div()
+                                .id(format!("md-ctx-item-{i}"))
+                                .px_3()
+                                .h(px(30.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_sm()
+                                .text_color(rgb(th().text))
+                                .hover(|s| s.bg(rgb(th().code_bg)))
+                                .child(i18n::t(it.key).to_string())
+                                .on_click(cx.listener(
+                                    move |this, _: &gpui::ClickEvent, window, cx| {
+                                        this.run_ctx(action, window, cx);
+                                    },
+                                )),
+                        );
+                    }
+                    panel.into_any_element()
+                }
+                None => div().into_any_element(),
+            })
             // 设置（标题栏 `⚙` / `Ctrl+,`）是**独立窗口**，不在主窗里挂浮层，见 `settings.rs`
             // 快速打开（Ctrl+P）：输入过滤，↑↓ 选，Enter 或点行打开
             .child(

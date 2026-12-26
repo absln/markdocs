@@ -22,6 +22,7 @@ use gpui::{
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_platform::application;
 
+use ctxmenu::{CtxAction, CtxMenu};
 use markdocs_core::editor::{Editor, TableOp};
 use markdocs_core::inline;
 use markdocs_core::layout::{Metrics, Piece};
@@ -34,6 +35,7 @@ mod changelog;
 mod clipboard;
 mod combo;
 mod console;
+mod ctxmenu;
 mod dialogs;
 mod drafts;
 mod draw;
@@ -300,6 +302,8 @@ struct MarkDocs {
     lang_menu: Option<usize>,
     /// 远程图失败的占位框，点它 = 清记录重抓
     image_fail_boxes: Vec<(Bounds<Pixels>, String)>,
+    /// 正文右键菜单：位置 + 当前光标块能用的动作
+    ctx_menu: Option<CtxMenu>,
     /// `Ctrl+Shift+L` 进入输入态，Esc 退出
     outline_filter: String,
     /// 打字期间字符不进文档
@@ -714,6 +718,11 @@ impl MarkDocs {
         // 输入法组合中按 Esc：先只取消这一串拼音（不能顺手把查找面板也关了）
         if self.editor.composition.is_some() {
             self.editor.composition = None;
+            cx.notify();
+            return;
+        }
+        // 右键菜单：Esc 只收它
+        if self.ctx_menu.take().is_some() {
             cx.notify();
             return;
         }
@@ -2940,7 +2949,70 @@ impl MarkDocs {
         }
     }
 
+    /// 右键：先按点击位置落光标（和左键同一套命中测试），再按块的类型摆菜单。
+    fn on_right_click(&mut self, e: &MouseDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.ctx_menu = None;
+        let Some(bounds) = self.last_bounds else {
+            return;
+        };
+        if e.position.x < bounds.left()
+            || e.position.x > bounds.right()
+            || e.position.y < bounds.top()
+            || e.position.y > bounds.bottom()
+        {
+            cx.notify();
+            return;
+        }
+        if let Some((block, byte)) = self.hit_test(e.position.x, e.position.y) {
+            self.editor.set_caret(block, byte);
+        }
+        let kind = self.editor.doc.blocks[self.editor.caret.block].kind;
+        let (x, y) = (f32::from(e.position.x), f32::from(e.position.y));
+        // 靠右边 / 下边就翻到另一侧，别让菜单出窗
+        let (w, h) = (menu::PANEL_W, 30.0 * 7.0 + 24.0);
+        let x = if x + w > f32::from(bounds.right()) {
+            (x - w).max(0.0)
+        } else {
+            x
+        };
+        let y = if y + h > f32::from(bounds.bottom()) {
+            (y - h).max(0.0)
+        } else {
+            y
+        };
+        self.ctx_menu = Some(CtxMenu::new(x, y, kind));
+        cx.notify();
+    }
+
+    fn run_ctx(&mut self, action: CtxAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.ctx_menu = None;
+        match action {
+            CtxAction::Paragraph => self.heading_level(None, cx),
+            CtxAction::NewParagraph => {
+                self.editor.insert_paragraph();
+                cx.notify();
+            }
+            CtxAction::Heading(level) => self.heading_level(Some(level), cx),
+            CtxAction::InsertTable => self.insert_table(&InsertTable, window, cx),
+            CtxAction::TableRowAbove => self.table_op(TableOp::RowAbove, cx),
+            CtxAction::TableRowBelow => self.table_op(TableOp::RowBelow, cx),
+            CtxAction::TableRowDelete => self.table_op(TableOp::DeleteRow, cx),
+            CtxAction::TableColLeft => self.table_op(TableOp::ColLeft, cx),
+            CtxAction::TableColRight => self.table_op(TableOp::ColRight, cx),
+            CtxAction::TableColDelete => self.table_op(TableOp::DeleteCol, cx),
+            CtxAction::Cut => self.cut(&Cut, window, cx),
+            CtxAction::Copy => self.copy(&Copy, window, cx),
+            CtxAction::Paste => self.paste(&Paste, window, cx),
+        }
+        cx.notify();
+    }
+
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // 右键菜单开着时左键点正文：只收起它
+        if self.ctx_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         // 确认层在前时，正文不接受点击（否则点确认按钮会顺带把光标挪走）
         if self.pending_close {
             return;
@@ -3899,6 +3971,7 @@ fn main() {
                         lang_boxes: Vec::new(),
                         lang_menu: None,
                         image_fail_boxes: Vec::new(),
+                        ctx_menu: None,
                         // MARKDOCS_OUTLINE_FILTER="词"：直接带着过滤词把侧栏摆出来
                         outline_filter: std::env::var("MARKDOCS_OUTLINE_FILTER")
                             .unwrap_or_default(),

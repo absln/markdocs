@@ -56,6 +56,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("menu.h5", "五级标题", "Heading 5"),
     ("menu.h6", "六级标题", "Heading 6"),
     ("menu.paragraph", "变成正文段落", "Paragraph"),
+    ("menu.new_paragraph", "新建段落", "New Paragraph"),
     ("menu.heading_up", "标题升一级", "Promote Heading"),
     ("menu.heading_down", "标题降一级", "Demote Heading"),
     ("menu.clear_format", "清除格式", "Clear Format"),

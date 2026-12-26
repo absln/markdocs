@@ -1333,11 +1333,22 @@ impl Editor {
 
     /// 光标所在块之后插一张 `cols` 列空表，光标落在表头首格。
     pub fn insert_table(&mut self, cols: usize) {
+        self.insert_block_after(BlockKind::Table, &crate::table::empty(cols));
+    }
+
+    /// 光标块之后插一个空段落，光标落进去。
+    pub fn insert_paragraph(&mut self) {
+        self.insert_block_after(BlockKind::Paragraph, "");
+    }
+
+    fn insert_block_after(&mut self, kind: BlockKind, text: &str) {
         let after = self.caret.block;
         let caret_before = self.caret;
         let id = self.doc.alloc_id();
-        let mut block = Block::new(id, BlockKind::Table, crate::table::empty(cols));
-        block.table = Some(crate::model::Table::from_tsv(&block.text, Vec::new()));
+        let mut block = Block::new(id, kind, text);
+        if kind == BlockKind::Table {
+            block.table = Some(crate::model::Table::from_tsv(text, Vec::new()));
+        }
         self.doc.blocks.insert(after + 1, block);
         self.caret = Caret {
             block: after + 1,
