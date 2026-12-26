@@ -505,6 +505,14 @@ pub(crate) const BINDS: &[Bind] = &[
     b("indent", "cfg.sc.edit", "", "tab", false, || {
         Box::new(Indent) as Box<dyn Action>
     }),
+    b(
+        "insert_table",
+        "cfg.sc.format",
+        "menu.table_insert",
+        "ctrl-shift-t",
+        true,
+        || Box::new(InsertTable) as Box<dyn Action>,
+    ),
     b("outdent", "cfg.sc.edit", "", "shift-tab", false, || {
         Box::new(Outdent) as Box<dyn Action>
     }),

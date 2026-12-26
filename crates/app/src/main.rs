@@ -22,7 +22,7 @@ use gpui::{
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_platform::application;
 
-use markdocs_core::editor::Editor;
+use markdocs_core::editor::{Editor, TableOp};
 use markdocs_core::inline;
 use markdocs_core::layout::{Metrics, Piece};
 use markdocs_core::model::{Block, BlockKind, Document, Style as MdStyle};
@@ -153,6 +153,13 @@ actions!(
         SelectParagraph,
         MoveBlockUp,
         MoveBlockDown,
+        InsertTable,
+        TableRowAbove,
+        TableRowBelow,
+        TableRowDelete,
+        TableColLeft,
+        TableColRight,
+        TableColDelete,
         // 写作模式
         FocusMode,
         Typewriter,
@@ -754,15 +761,56 @@ impl MarkDocs {
             cx.notify();
             return;
         }
-        self.editor.indent();
+        // 表格里 Tab 是「下一格」
+        if !self.editor.table_tab(false) {
+            self.editor.indent();
+        }
         self.editor.reveal_caret();
         cx.notify();
     }
 
     fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
-        self.editor.outdent();
+        if !self.editor.table_tab(true) {
+            self.editor.outdent();
+        }
         self.editor.reveal_caret();
         cx.notify();
+    }
+
+    fn insert_table(&mut self, _: &InsertTable, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.insert_table(3);
+        self.editor.reveal_caret();
+        cx.notify();
+    }
+
+    fn table_op(&mut self, op: TableOp, cx: &mut Context<Self>) {
+        self.editor.table_edit(op);
+        self.editor.reveal_caret();
+        cx.notify();
+    }
+
+    fn table_row_above(&mut self, _: &TableRowAbove, _: &mut Window, cx: &mut Context<Self>) {
+        self.table_op(TableOp::RowAbove, cx);
+    }
+
+    fn table_row_below(&mut self, _: &TableRowBelow, _: &mut Window, cx: &mut Context<Self>) {
+        self.table_op(TableOp::RowBelow, cx);
+    }
+
+    fn table_row_delete(&mut self, _: &TableRowDelete, _: &mut Window, cx: &mut Context<Self>) {
+        self.table_op(TableOp::DeleteRow, cx);
+    }
+
+    fn table_col_left(&mut self, _: &TableColLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.table_op(TableOp::ColLeft, cx);
+    }
+
+    fn table_col_right(&mut self, _: &TableColRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.table_op(TableOp::ColRight, cx);
+    }
+
+    fn table_col_delete(&mut self, _: &TableColDelete, _: &mut Window, cx: &mut Context<Self>) {
+        self.table_op(TableOp::DeleteCol, cx);
     }
 
     fn line_start(&mut self, _: &LineStart, _: &mut Window, cx: &mut Context<Self>) {
@@ -1344,6 +1392,13 @@ impl MarkDocs {
             menu::MenuAction::SelectAll => self.select_all(&SelectAll, window, cx),
             menu::MenuAction::Bold => self.toggle_bold(&ToggleBold, window, cx),
             menu::MenuAction::UploadImages => self.upload_images(cx),
+            menu::MenuAction::InsertTable => self.insert_table(&InsertTable, window, cx),
+            menu::MenuAction::TableRowAbove => self.table_row_above(&TableRowAbove, window, cx),
+            menu::MenuAction::TableRowBelow => self.table_row_below(&TableRowBelow, window, cx),
+            menu::MenuAction::TableRowDelete => self.table_row_delete(&TableRowDelete, window, cx),
+            menu::MenuAction::TableColLeft => self.table_col_left(&TableColLeft, window, cx),
+            menu::MenuAction::TableColRight => self.table_col_right(&TableColRight, window, cx),
+            menu::MenuAction::TableColDelete => self.table_col_delete(&TableColDelete, window, cx),
             menu::MenuAction::ToggleBacklinks => {
                 self.toggle_backlinks(&ToggleBacklinks, window, cx)
             }

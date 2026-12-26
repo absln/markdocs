@@ -8,6 +8,17 @@ use crate::layout::{LayoutCache, Metrics};
 use crate::model::{Block, BlockKind, Document, Style};
 use crate::offsets;
 
+/// 表格的行列动作，光标所在格就是落点。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableOp {
+    RowAbove,
+    RowBelow,
+    DeleteRow,
+    ColLeft,
+    ColRight,
+    DeleteCol,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Caret {
     pub block: usize,
@@ -1256,13 +1267,124 @@ impl Editor {
         hits
     }
 
+    /// 光标所在块若是表格就给它。
+    fn table_block(&self) -> Option<&Block> {
+        let b = self.doc.blocks.get(self.caret.block)?;
+        (b.kind == BlockKind::Table).then_some(b)
+    }
+
+    fn jump_caret(&mut self, byte: usize) {
+        self.caret.byte = byte;
+        self.anchor = None;
+        self.goal_x = None;
+        self.reveal_caret();
+    }
+
+    /// 表格里的 Tab / Shift+Tab：跳到相邻格，末格 Tab 补一行。返回是否吃掉了这个键。
+    pub fn table_tab(&mut self, back: bool) -> bool {
+        let Some(b) = self.table_block() else {
+            return false;
+        };
+        let text = b.text.clone();
+        let target = if back {
+            crate::table::prev_cell(&text, self.caret.byte)
+        } else {
+            crate::table::next_cell(&text, self.caret.byte)
+        };
+        match target {
+            Some(byte) => self.jump_caret(byte),
+            None if !back => {
+                let last = text.matches('\n').count();
+                self.rewrite_table(crate::table::insert_row(&text, last), (last + 1, 0));
+            }
+            None => {}
+        }
+        true
+    }
+
+    /// 表格的行列增删。
+    pub fn table_edit(&mut self, op: TableOp) -> bool {
+        let Some(b) = self.table_block() else {
+            return false;
+        };
+        let text = b.text.clone();
+        let (row, col) = crate::table::cell(&text, self.caret.byte);
+        let (tsv, at) = match op {
+            TableOp::RowBelow => (crate::table::insert_row(&text, row), (row + 1, col)),
+            // 光标在表头时插到表头之后：表头只能有一个
+            TableOp::RowAbove => {
+                let after = row.saturating_sub(1);
+                (crate::table::insert_row(&text, after), (after + 1, col))
+            }
+            TableOp::DeleteRow => match crate::table::delete_row(&text, row) {
+                Some(t) => (t, (row.saturating_sub(1), col)),
+                None => return false,
+            },
+            TableOp::ColLeft => (crate::table::insert_col(&text, col), (row, col)),
+            TableOp::ColRight => (crate::table::insert_col(&text, col + 1), (row, col + 1)),
+            TableOp::DeleteCol => match crate::table::delete_col(&text, col) {
+                Some(t) => (t, (row, col.saturating_sub(1))),
+                None => return false,
+            },
+        };
+        self.rewrite_table(tsv, at);
+        true
+    }
+
+    /// 光标所在块之后插一张 `cols` 列空表，光标落在表头首格。
+    pub fn insert_table(&mut self, cols: usize) {
+        let after = self.caret.block;
+        let caret_before = self.caret;
+        let id = self.doc.alloc_id();
+        let mut block = Block::new(id, BlockKind::Table, crate::table::empty(cols));
+        block.table = Some(crate::model::Table::from_tsv(&block.text, Vec::new()));
+        self.doc.blocks.insert(after + 1, block);
+        self.caret = Caret {
+            block: after + 1,
+            byte: 0,
+        };
+        self.anchor = None;
+        self.layout.sync_len(self.doc.blocks.len());
+        self.push_undo(Undo::Structure {
+            start: after + 1,
+            before: Vec::new(),
+            count: 1,
+            caret: caret_before,
+        });
+        self.touch(after + 1);
+        self.reveal_caret();
+    }
+
+    /// 整块换掉表格文本：网格重解、撤销走 `Structure`、光标落到指定格起点。
+    fn rewrite_table(&mut self, tsv: String, at: (usize, usize)) {
+        let idx = self.caret.block;
+        let caret_before = self.caret;
+        let before = self.doc.blocks[idx].clone();
+        let aligns = before
+            .table
+            .as_ref()
+            .map(|t| t.aligns.clone())
+            .unwrap_or_default();
+        {
+            let b = &mut self.doc.blocks[idx];
+            b.table = Some(crate::model::Table::from_tsv(&tsv, aligns));
+            b.text = tsv;
+            b.source = None;
+        }
+        self.last_edit = None;
+        self.push_undo(Undo::Structure {
+            start: idx,
+            before: vec![before],
+            count: 1,
+            caret: caret_before,
+        });
+        self.touch(idx);
+        let byte = crate::table::span(&self.doc.blocks[idx].text, at.0, at.1).0;
+        self.jump_caret(byte);
+    }
+
     /// Tab：在光标处插 4 个空格。空格进的是文本，所以撤销、序列化都天然一致。
     pub fn indent(&mut self) {
-        // 表格里的 Tab 是「跳到下一格」：TSV 里就是插一个 `\t`
-        if self.doc.blocks[self.caret.block].kind == BlockKind::Table {
-            self.insert_text("\t");
-            return;
-        }
         // 列表项上的 Tab 是「降一级」而不是插 4 个空格：列表符号在渲染层被
         // 前缀吃掉，插进去的空格在界面上完全看不见，按下去像没反应。
         // 层级是排版属性，改它才是所见即所得。
@@ -2743,16 +2865,17 @@ mod tests {
         e.set_caret(0, 1);
         e.insert_text("x");
         assert_eq!(e.doc.blocks[0].text, "ax\tb\n1\t2");
-        // Tab 在表格里是插入分列符
-        e.set_caret(0, e.doc.blocks[0].text.len());
-        e.indent();
-        assert!(e.doc.blocks[0].text.ends_with("\t"));
+        // Tab 在表格里是「跳到下一格」
+        e.set_caret(0, 0);
+        assert!(e.table_tab(false));
+        assert_eq!(e.caret.byte, 3);
+        assert_eq!(e.doc.blocks[0].text, "ax\tb\n1\t2", "跳格不动文本");
         // 回车在表格里是新增一行
-        e.insert_text("新格");
+        e.set_caret(0, e.doc.blocks[0].text.len());
         e.enter();
         e.insert_text("尾巴");
         assert_eq!(e.doc.blocks.len(), 1, "回车不能把表格拆成两个块");
-        assert!(e.doc.blocks[0].text.ends_with("新格\n尾巴"));
+        assert!(e.doc.blocks[0].text.ends_with("\n尾巴"));
         // 撤销是连续输入合并的，一次敲击不等于一次撤销：一直撤到文本原样
         for _ in 0..8 {
             if e.doc.blocks[0].text == "a\tb\n1\t2" {
@@ -2761,6 +2884,57 @@ mod tests {
             e.undo();
         }
         assert_eq!(e.doc.blocks[0].text, "a\tb\n1\t2");
+    }
+
+    #[test]
+    fn table_tab_walks_the_grid_and_appends_a_row_at_the_end() {
+        let mut e = Editor::from_markdown("| a | b |\n| --- | --- |\n| c | d |\n");
+        e.set_caret(0, 0);
+        let mut path = Vec::new();
+        for _ in 0..4 {
+            assert!(e.table_tab(false));
+            path.push(e.caret.byte);
+        }
+        // 0 → 2 → 4 → 6 → 末格补一行，落新行首格
+        assert_eq!(path, vec![2, 4, 6, 8]);
+        assert_eq!(e.doc.blocks[0].text, "a\tb\nc\td\n\t");
+        assert!(e.table_tab(true));
+        assert_eq!(e.caret.byte, 6);
+    }
+
+    #[test]
+    fn table_ops_rewrite_the_grid_and_keep_the_caret_in_place() {
+        let mut e = Editor::from_markdown("| a | b |\n| --- | --- |\n| c | d |\n");
+        e.set_caret(0, 0);
+        assert!(e.table_edit(TableOp::ColRight));
+        assert_eq!(e.doc.blocks[0].text, "a\t\tb\nc\t\td");
+        assert_eq!(e.caret.byte, 2);
+        assert!(e.table_edit(TableOp::RowBelow));
+        assert_eq!(e.doc.blocks[0].text, "a\t\tb\n\t\t\nc\t\td");
+        assert!(e.table_edit(TableOp::DeleteRow));
+        assert_eq!(e.doc.blocks[0].text, "a\t\tb\nc\t\td");
+        assert!(e.table_edit(TableOp::DeleteCol));
+        assert_eq!(e.doc.blocks[0].text, "a\tb\nc\td");
+        e.set_caret(0, 0);
+        assert!(e.table_edit(TableOp::DeleteCol));
+        assert_eq!(e.doc.blocks[0].text, "b\nd");
+        assert!(!e.table_edit(TableOp::DeleteCol), "只剩一列时不许再删");
+        // 改完是能序列化成真表格的
+        assert!(e.markdown().contains("| b |"), "{}", e.markdown());
+    }
+
+    #[test]
+    fn insert_table_puts_an_empty_grid_after_the_caret() {
+        let mut e = Editor::from_markdown("abc\n");
+        e.set_caret(0, 3);
+        e.insert_table(3);
+        assert_eq!(e.doc.blocks.len(), 2);
+        assert_eq!(e.doc.blocks[1].kind, BlockKind::Table);
+        assert_eq!(e.doc.blocks[1].text, "\t\t\n\t\t");
+        assert_eq!(e.caret.block, 1);
+        let md = e.markdown();
+        assert!(md.contains("|  |  |  |"), "{md}");
+        assert!(md.contains("| --- | --- | --- |"), "{md}");
     }
 
     #[test]

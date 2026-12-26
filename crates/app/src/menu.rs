@@ -66,6 +66,13 @@ pub enum MenuAction {
     SelectAll,
     Bold,
     UploadImages,
+    InsertTable,
+    TableRowAbove,
+    TableRowBelow,
+    TableRowDelete,
+    TableColLeft,
+    TableColRight,
+    TableColDelete,
     // 视图
     ToggleBacklinks,
     ToggleOutline,
@@ -116,6 +123,13 @@ pub fn label_key(action: MenuAction) -> &'static str {
         MenuAction::SelectAll => "menu.select_all",
         MenuAction::Bold => "menu.bold",
         MenuAction::UploadImages => "menu.upload_images",
+        MenuAction::InsertTable => "menu.table_insert",
+        MenuAction::TableRowAbove => "menu.table_row_above",
+        MenuAction::TableRowBelow => "menu.table_row_below",
+        MenuAction::TableRowDelete => "menu.table_row_delete",
+        MenuAction::TableColLeft => "menu.table_col_left",
+        MenuAction::TableColRight => "menu.table_col_right",
+        MenuAction::TableColDelete => "menu.table_col_delete",
         MenuAction::ToggleOutline => "menu.outline",
         MenuAction::ToggleSource => "menu.source",
         MenuAction::FocusMode => "menu.focus",
@@ -165,6 +179,7 @@ pub fn bind_id(action: MenuAction) -> Option<&'static str> {
         MenuAction::ProjectReplace => "project_replace",
         MenuAction::SelectAll => "select_all",
         MenuAction::Bold => "bold",
+        MenuAction::InsertTable => "insert_table",
         MenuAction::ToggleBacklinks => "backlinks",
         MenuAction::ToggleOutline => "outline",
         MenuAction::ToggleSource => "source",
@@ -207,6 +222,13 @@ const ALL_ACTIONS: &[MenuAction] = &[
     MenuAction::SelectAll,
     MenuAction::Bold,
     MenuAction::UploadImages,
+    MenuAction::InsertTable,
+    MenuAction::TableRowAbove,
+    MenuAction::TableRowBelow,
+    MenuAction::TableRowDelete,
+    MenuAction::TableColLeft,
+    MenuAction::TableColRight,
+    MenuAction::TableColDelete,
     MenuAction::ToggleBacklinks,
     MenuAction::ToggleOutline,
     MenuAction::ToggleSource,
@@ -367,6 +389,22 @@ const EXPORT_BOOK_SUB: SubMenu = SubMenu {
     items: EXPORT_BOOK_ITEMS,
 };
 
+const TABLE_ITEMS: &[MenuItem] = &[
+    item("", MenuAction::InsertTable),
+    sep("", MenuAction::TableRowAbove),
+    item("", MenuAction::TableRowBelow),
+    item("", MenuAction::TableRowDelete),
+    sep("", MenuAction::TableColLeft),
+    item("", MenuAction::TableColRight),
+    item("", MenuAction::TableColDelete),
+];
+
+const TABLE_SUB: SubMenu = SubMenu {
+    key: "menu.table",
+    sep_before: true,
+    items: TABLE_ITEMS,
+};
+
 /// 子菜单里的全部导出动作（测试用）
 #[cfg(test)]
 pub fn export_actions() -> Vec<MenuAction> {
@@ -427,12 +465,13 @@ const EDIT_ENTRIES: &[Entry] = &[
     edit_sep("Ctrl+B", MenuAction::Bold),
     // 本地图 → 图床（PicGo）。放在编辑组尾部：它改的是文档内容
     edit("", MenuAction::UploadImages),
+    Entry::Sub(TABLE_SUB),
 ];
 
 const VIEW_ENTRIES: &[Entry] = &[
     // 侧栏是「项目 / 内容大纲」两个标签，入口就在侧栏自己身上；
     // 菜单里再放一条「项目导航」是重复入口，去掉。Ctrl+Shift+N 仍可用。
-    edit("Ctrl+Shift+O", MenuAction::ToggleOutline),
+    edit("Ctrl+Shift+N", MenuAction::ToggleOutline),
     edit("Ctrl+Shift+I", MenuAction::ToggleBacklinks),
     edit("Ctrl+/", MenuAction::ToggleSource),
     // 三种写作模式 + 全屏（`ui.txt` 记住上次状态）
@@ -484,7 +523,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 42, "菜单动作总数变化时同步更新这里");
+        assert_eq!(seen.len(), 49, "菜单动作总数变化时同步更新这里");
         assert_eq!(
             seen.len(),
             ALL_ACTIONS.len(),

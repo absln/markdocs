@@ -262,6 +262,25 @@ impl Table {
         out.pop();
         out
     }
+
+    /// TSV → 网格：第 0 行是表头，短行补空串补成矩形。对齐在 TSV 里没有，由调用方带进来。
+    pub fn from_tsv(tsv: &str, aligns: Vec<Align>) -> Table {
+        let mut rows = tsv_rows(tsv);
+        let cols = tsv_cols(&rows).max(1);
+        for r in &mut rows {
+            r.resize(cols, String::new());
+        }
+        let header = if rows.is_empty() {
+            vec![String::new(); cols]
+        } else {
+            rows.remove(0)
+        };
+        Table {
+            aligns,
+            header,
+            rows,
+        }
+    }
 }
 
 /// TSV 文本 → 单元格矩阵（行优先）。最后一行有没有换行都行。

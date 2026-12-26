@@ -609,26 +609,7 @@ pub fn serialize_block(block: &Block) -> String {
             .as_ref()
             .map(|t| t.aligns.clone())
             .unwrap_or_default();
-        let rows = crate::model::tsv_rows(&block.text);
-        let mut header = rows.first().cloned().unwrap_or_default();
-        let mut body: Vec<Vec<String>> = rows.into_iter().skip(1).collect();
-        if header.is_empty() {
-            header.push(String::new());
-        }
-        let mut cols = header.len();
-        for r in &body {
-            cols = cols.max(r.len());
-        }
-        for r in &mut body {
-            r.resize(cols, String::new());
-        }
-        header.resize(cols, String::new());
-        let table = crate::model::Table {
-            aligns,
-            header,
-            rows: body,
-        };
-        return serialize_table(&table);
+        return serialize_table(&crate::model::Table::from_tsv(&block.text, aligns));
     }
     if block.kind == BlockKind::ThematicBreak {
         return "---".to_string();
