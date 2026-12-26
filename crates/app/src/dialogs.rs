@@ -31,6 +31,10 @@ pub(crate) enum DialogKind {
     Recent,
     /// 代码块语言：点一项换语言。
     Lang,
+    /// 导出：列出各出口与作用范围，点一行即选路径导出。
+    Export,
+    /// 关于：版本号 + 快捷键一览。
+    About,
 }
 
 impl MarkDocs {
@@ -48,6 +52,10 @@ impl MarkDocs {
             Some(DialogKind::UnsavedClose)
         } else if self.rename_open {
             Some(DialogKind::Rename)
+        } else if self.export_panel_open {
+            Some(DialogKind::Export)
+        } else if self.about_open {
+            Some(DialogKind::About)
         } else if self.show_recent {
             Some(DialogKind::Recent)
         } else if self.lang_menu.is_some() {
@@ -66,6 +74,8 @@ impl MarkDocs {
             Some(DialogKind::Rename) => self.open_rename_dialog(window, cx),
             Some(DialogKind::Recent) => self.open_recent_dialog(window, cx),
             Some(DialogKind::Lang) => self.open_lang_dialog(window, cx),
+            Some(DialogKind::Export) => self.open_export_dialog(window, cx),
+            Some(DialogKind::About) => self.open_about_dialog(window, cx),
             None => {}
         }
     }
@@ -363,6 +373,170 @@ impl MarkDocs {
                 .button_props(DialogButtonProps::default().show_cancel(false))
                 .on_close(move |_, _window, cx| {
                     let _ = for_x.update(cx, |app, cx| app.close_lang(cx));
+                })
+        });
+    }
+
+    /// 导出：一行一个出口，作用范围写在行里（单篇 / 整书），点一行就是选它。
+    fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let scope = {
+                let a = app.read(cx);
+                if a.project_root.is_some() {
+                    i18n::fill_vars(
+                        "项目《{name}》：单篇与整书都能导；导出物不改写源 .md",
+                        &[("name", &a.project_title)],
+                    )
+                } else {
+                    "当前文件不在项目里，只能导出当前文档；导出物不改写源 .md".to_string()
+                }
+            };
+            let app_for_content = app.clone();
+            let for_close = app.downgrade();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title("导出")
+                .centered()
+                .w(px(560.0))
+                .content(move |content, _window, _cx| {
+                    let rows: [(ExportJob, &str, &str); 6] = [
+                        (
+                            ExportJob::doc(ExportKind::Html),
+                            "HTML（当前文档）",
+                            "单篇、图片内嵌，可直接打开或打印",
+                        ),
+                        (
+                            ExportJob::doc(ExportKind::Docx),
+                            "Word（当前文档）",
+                            "标题 / 段落 / 列表 / 表格 / 图片 / 链接",
+                        ),
+                        (
+                            ExportJob::doc(ExportKind::Pdf),
+                            "PDF（当前文档）",
+                            "A4 分页，借系统里的 Edge / Chrome 直接转成 PDF",
+                        ),
+                        (
+                            ExportJob::book(ExportKind::Html),
+                            "HTML（整个项目）",
+                            "所有章节合成一个单文件，需要项目（.git 仓库或含 project.md 的目录）",
+                        ),
+                        (
+                            ExportJob::book(ExportKind::Epub),
+                            "EPUB 电子书（整个项目）",
+                            "章节顺序、图片打包、包内互链",
+                        ),
+                        (
+                            ExportJob::book(ExportKind::Site),
+                            "静态网站（整个项目）",
+                            "index.html + chapters/ + assets/",
+                        ),
+                    ];
+                    let mut body = content.flex().flex_col().gap_1().child(
+                        div()
+                            .pb_2()
+                            .text_sm()
+                            .text_color(rgb(th().muted))
+                            .child(scope.clone()),
+                    );
+                    for (job, title, desc) in rows {
+                        let for_pick = app_for_content.downgrade();
+                        body = body.child(
+                            div()
+                                .id(gpui::SharedString::from(format!("md-export-{title}")))
+                                .px_2()
+                                .py_1()
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .flex()
+                                .flex_col()
+                                .hover(|s| s.bg(rgb(th().code_bg)))
+                                .child(div().text_sm().text_color(rgb(th().text)).child(title))
+                                .child(div().text_xs().text_color(rgb(th().muted)).child(desc))
+                                .on_click(move |_, window, cx| {
+                                    let _ = for_pick.update(cx, |app, cx| {
+                                        app.export_panel_open = false;
+                                        app.export_target(job, window, cx);
+                                    });
+                                }),
+                        );
+                    }
+                    body
+                })
+                .button_props(DialogButtonProps::default().show_cancel(false))
+                .on_close(move |_, _window, cx| {
+                    let _ = for_close.update(cx, |app, cx| app.close_export(cx));
+                })
+        });
+    }
+
+    /// 关于：版本号与快捷键一览。内容与设置窗「关于」页互补（那边是更新与更新日志）。
+    fn open_about_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, _cx| {
+            let for_close = app.downgrade();
+            let for_x = app.downgrade();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(format!("MarkDocs {}", env!("CARGO_PKG_VERSION")))
+                .centered()
+                .w(px(560.0))
+                .content(move |content, _window, _cx| {
+                    const SHORTCUTS: [(&str, &str); 15] = [
+                        ("保存", "Ctrl+S"),
+                        ("另存为", "Ctrl+Shift+S"),
+                        ("重命名（含改引用）", "Ctrl+Shift+M"),
+                        ("查找", "Ctrl+F"),
+                        ("查找替换", "Ctrl+H"),
+                        ("快速打开", "Ctrl+P"),
+                        ("反向链接", "Ctrl+Shift+I"),
+                        ("切换标签", "Ctrl+Tab"),
+                        ("新建 / 关闭标签", "Ctrl+N / Ctrl+W"),
+                        ("内容大纲", "Ctrl+Shift+O"),
+                        ("导出面板", "Ctrl+Shift+B"),
+                        ("导出 HTML", "Ctrl+Shift+E"),
+                        ("切换主题", "Ctrl+T"),
+                        ("撤销 / 重做", "Ctrl+Z / Ctrl+Shift+Z"),
+                        ("字号", "Ctrl+= / Ctrl+- / Ctrl+0"),
+                    ];
+                    let mut grid = div().flex().flex_row().gap_6().pb_1().child(
+                        div().flex().flex_col().flex_1().gap_1().child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(th().muted))
+                                .child("本地 Markdown 写作与成书导出 · 磁盘 .md 是权威源"),
+                        ),
+                    );
+                    for col in [&SHORTCUTS[..8], &SHORTCUTS[8..]] {
+                        let mut c = div().flex().flex_col().flex_1().gap_1();
+                        for (label, key) in col {
+                            c = c.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(div().text_sm().text_color(rgb(th().text)).child(*label))
+                                    .child(div().text_xs().text_color(rgb(th().muted)).child(*key)),
+                            );
+                        }
+                        grid = grid.child(c);
+                    }
+                    content.child(grid)
+                })
+                .footer(
+                    div().flex().flex_row().justify_end().w_full().child(
+                        Button::new("md-about-close")
+                            .label(i18n::t("common.close"))
+                            .on_click(move |_, _window, cx| {
+                                let _ = for_close.update(cx, |app, cx| app.close_about(cx));
+                            }),
+                    ),
+                )
+                .button_props(DialogButtonProps::default().show_cancel(false))
+                .on_close(move |_, _window, cx| {
+                    let _ = for_x.update(cx, |app, cx| app.close_about(cx));
                 })
         });
     }

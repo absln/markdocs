@@ -4393,7 +4393,7 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
 name = "markdocs-app"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "embed-resource",
  "gpui",
@@ -4409,7 +4409,7 @@ dependencies = [
 
 [[package]]
 name = "markdocs-core"
-version = "0.3.6"
+version = "0.3.7"
 dependencies = [
  "criterion 0.5.1",
  "pdf-extract",

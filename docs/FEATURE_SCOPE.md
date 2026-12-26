@@ -90,6 +90,7 @@
 | 绿色版包（Windows zip / Linux tar.gz / macOS .app tar.gz，六平台） | 已有 | `scripts/release.ps1` + CI |
 | 窗口默认 1100×720，与 DbGlass 一致 | 已有 | `main.rs` |
 | 窗口几何持久化：大小 / 位置 / 最大化写盘 `ui.txt`，启动按当前显示器可见区校验后恢复 | 已有 | `persist.rs::startup_window_bounds` |
+| 对话框：关窗确认、改名、最近打开、代码块语言、导出、关于均由 `Root` 托管 | 已有 | `dialogs.rs`；状态真源在 `MarkDocs`，每帧 `sync_dialog` 对齐 |
 
 ---
 
@@ -97,7 +98,6 @@
 
 | 能力 | 说明 |
 | --- | --- |
-| 对话框体系统一 | 关窗确认、改名、最近打开、代码块语言已走 kit 的 `window.open_dialog`（`dialogs.rs`）；菜单、导出面板、关于仍是自绘（P2） |
 | 外围组件迁 kit | 侧栏树、标签条、菜单改用 kit 组件（P3） |
 | 关系图谱、未链接提醒、可编辑属性面板、标签分类 | 待评估 |
 | 账号、云同步、多人协作、插件运行时 | 待评估 |

@@ -980,6 +980,16 @@ impl MarkDocs {
         cx.notify();
     }
 
+    pub(crate) fn close_export(&mut self, cx: &mut Context<Self>) {
+        self.export_panel_open = false;
+        cx.notify();
+    }
+
+    pub(crate) fn close_about(&mut self, cx: &mut Context<Self>) {
+        self.about_open = false;
+        cx.notify();
+    }
+
     /// 执行改名：先落盘当前内容，再改文件名，最后批量改引用
     pub(crate) fn do_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(old) = self.path.clone() else {
