@@ -1339,6 +1339,12 @@ impl Render for MarkDocs {
             // 正文右键菜单
             .child(match self.ctx_menu.clone() {
                 Some(m) => {
+                    // 子菜单要落进窗口：右侧放得下就贴右，否则翻到左侧；底部不够就往上收
+                    const ROW_H: f32 = 30.0;
+                    const SEP_H: f32 = 9.0;
+                    const GAP: f32 = 8.0;
+                    let win_w = f32::from(window.viewport_size().width);
+                    let win_h = f32::from(window.viewport_size().height);
                     let mut panel = div()
                         .id("md-ctx-menu")
                         .occlude()
@@ -1356,10 +1362,14 @@ impl Render for MarkDocs {
                         .flex()
                         .flex_col()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                    let mut top = m.y + 4.0;
                     for (i, it) in m.rows.iter().enumerate() {
                         if it.sep_before() {
+                            top += SEP_H;
                             panel = panel.child(div().h(px(1.0)).my_1().bg(rgb(th().status_sep)));
                         }
+                        let row_top = top;
+                        top += ROW_H;
                         let mut row = div()
                             .id(format!("md-ctx-item-{i}"))
                             .px_3()
@@ -1467,11 +1477,31 @@ impl Render for MarkDocs {
                                                 )),
                                         );
                                     }
+                                    let sub_h = 8.0
+                                        + children
+                                            .iter()
+                                            .map(|c| ROW_H + if c.sep_before { SEP_H } else { 0.0 })
+                                            .sum::<f32>();
+                                    let row_left = m.x;
+                                    let sub_left = if row_left + menu::PANEL_W - GAP + menu::PANEL_W
+                                        <= win_w - 4.0
+                                    {
+                                        menu::PANEL_W - GAP
+                                    } else if row_left >= menu::PANEL_W - 4.0 {
+                                        GAP - menu::PANEL_W
+                                    } else {
+                                        menu::PANEL_W - GAP
+                                    };
+                                    let sub_top = if row_top - GAP + sub_h <= win_h - 4.0 {
+                                        -GAP
+                                    } else {
+                                        (win_h - 4.0 - sub_h - row_top).max(4.0 - row_top)
+                                    };
                                     row = row.child(
                                         div()
                                             .absolute()
-                                            .top(px(-8.0))
-                                            .left(px(menu::PANEL_W - 8.0))
+                                            .top(px(sub_top))
+                                            .left(px(sub_left))
                                             .child(sub_panel),
                                     );
                                 }
