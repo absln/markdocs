@@ -287,6 +287,12 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::table_col_left))
             .on_action(cx.listener(Self::table_col_right))
             .on_action(cx.listener(Self::table_col_delete))
+            .on_action(cx.listener(Self::block_quote))
+            .on_action(cx.listener(Self::block_bullet))
+            .on_action(cx.listener(Self::block_ordered))
+            .on_action(cx.listener(Self::block_task))
+            .on_action(cx.listener(Self::insert_code_block))
+            .on_action(cx.listener(Self::insert_divider))
             .on_action(cx.listener(Self::focus_mode))
             .on_action(cx.listener(Self::typewriter))
             .on_action(cx.listener(Self::zen_mode))
@@ -1331,7 +1337,7 @@ impl Render for MarkDocs {
             // 标题栏主题下拉：跟随系统 / 明色 / 暗色，当前项打勾
             .child(theme_menu_overlay(self.theme_menu, f32_w, cx))
             // 正文右键菜单
-            .child(match self.ctx_menu.as_ref() {
+            .child(match self.ctx_menu.clone() {
                 Some(m) => {
                     let mut panel = div()
                         .id("md-ctx-menu")
@@ -1350,29 +1356,128 @@ impl Render for MarkDocs {
                         .flex()
                         .flex_col()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-                    for (i, it) in m.items.iter().enumerate() {
-                        if it.sep_before {
+                    for (i, it) in m.rows.iter().enumerate() {
+                        if it.sep_before() {
                             panel = panel.child(div().h(px(1.0)).my_1().bg(rgb(th().status_sep)));
                         }
-                        let action = it.action;
-                        panel = panel.child(
-                            div()
-                                .id(format!("md-ctx-item-{i}"))
-                                .px_3()
-                                .h(px(30.0))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_sm()
-                                .text_color(rgb(th().text))
-                                .hover(|s| s.bg(rgb(th().code_bg)))
-                                .child(i18n::t(it.key).to_string())
-                                .on_click(cx.listener(
+                        let mut row = div()
+                            .id(format!("md-ctx-item-{i}"))
+                            .px_3()
+                            .h(px(30.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_4()
+                            .cursor_pointer()
+                            .text_sm()
+                            .text_color(rgb(th().text))
+                            .hover(|s| s.bg(rgb(th().code_bg)))
+                            .child(i18n::t(it.key()).to_string());
+                        match it.children() {
+                            None => {
+                                let CtxRow::Item(item) = it else {
+                                    unreachable!()
+                                };
+                                let action = item.action;
+                                panel = panel.child(row.on_click(cx.listener(
                                     move |this, _: &gpui::ClickEvent, window, cx| {
                                         this.run_ctx(action, window, cx);
                                     },
-                                )),
-                        );
+                                )));
+                                continue;
+                            }
+                            Some(children) => {
+                                let open = m.sub_open == Some(i);
+                                row = row.child(
+                                    div().text_xs().text_color(rgb(th().muted)).child(if open {
+                                        "▾"
+                                    } else {
+                                        "▸"
+                                    }),
+                                );
+                                row = row
+                                    .on_hover(cx.listener(
+                                        move |this, hovered: &bool, _window, cx| {
+                                            if *hovered {
+                                                if let Some(m) = this.ctx_menu.as_mut() {
+                                                    if m.sub_open != Some(i) {
+                                                        m.sub_open = Some(i);
+                                                        cx.notify();
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    ))
+                                    .on_click(cx.listener(
+                                        move |this, _: &gpui::ClickEvent, _window, cx| {
+                                            if let Some(m) = this.ctx_menu.as_mut() {
+                                                m.sub_open = if m.sub_open == Some(i) {
+                                                    None
+                                                } else {
+                                                    Some(i)
+                                                };
+                                            }
+                                            cx.notify();
+                                        },
+                                    ));
+                                if open {
+                                    let mut sub_panel = div()
+                                        .id("md-ctx-sub-panel")
+                                        .occlude()
+                                        .w(px(menu::PANEL_W))
+                                        .py_1()
+                                        .rounded(px(8.0))
+                                        .bg(rgb(th().on_accent))
+                                        .border_1()
+                                        .border_color(rgb(th().status_sep))
+                                        .shadow_lg()
+                                        .line_height(px(20.0))
+                                        .flex()
+                                        .flex_col()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        });
+                                    for (j, ch) in children.iter().enumerate() {
+                                        if ch.sep_before {
+                                            sub_panel = sub_panel.child(
+                                                div().h(px(1.0)).my_1().bg(rgb(th().status_sep)),
+                                            );
+                                        }
+                                        let action = ch.action;
+                                        sub_panel = sub_panel.child(
+                                            div()
+                                                .id(format!("md-ctx-sub-item-{i}-{j}"))
+                                                .px_3()
+                                                .h(px(30.0))
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .text_sm()
+                                                .text_color(rgb(th().text))
+                                                .hover(|s| s.bg(rgb(th().code_bg)))
+                                                .child(i18n::t(ch.key).to_string())
+                                                .on_click(cx.listener(
+                                                    move |this,
+                                                          _: &gpui::ClickEvent,
+                                                          window,
+                                                          cx| {
+                                                        this.run_ctx(action, window, cx);
+                                                    },
+                                                )),
+                                        );
+                                    }
+                                    row = row.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(-8.0))
+                                            .left(px(menu::PANEL_W - 8.0))
+                                            .child(sub_panel),
+                                    );
+                                }
+                                panel = panel.child(row);
+                            }
+                        }
                     }
                     panel.into_any_element()
                 }

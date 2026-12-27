@@ -22,7 +22,7 @@ use gpui::{
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_platform::application;
 
-use ctxmenu::{CtxAction, CtxMenu};
+use ctxmenu::{CtxAction, CtxMenu, CtxRow};
 use markdocs_core::editor::{Editor, TableOp};
 use markdocs_core::inline;
 use markdocs_core::layout::{Metrics, Piece};
@@ -162,6 +162,12 @@ actions!(
         TableColLeft,
         TableColRight,
         TableColDelete,
+        BlockQuote,
+        BlockBullet,
+        BlockOrdered,
+        BlockTask,
+        InsertCodeBlock,
+        InsertDivider,
         // 写作模式
         FocusMode,
         Typewriter,
@@ -2036,6 +2042,37 @@ impl MarkDocs {
         cx.notify();
     }
 
+    fn set_block(&mut self, kind: BlockKind, cx: &mut Context<Self>) {
+        self.editor.set_kind(kind);
+        cx.notify();
+    }
+
+    fn block_quote(&mut self, _: &BlockQuote, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_block(BlockKind::Quote, cx);
+    }
+
+    fn block_bullet(&mut self, _: &BlockBullet, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_block(BlockKind::Bullet, cx);
+    }
+
+    fn block_ordered(&mut self, _: &BlockOrdered, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_block(BlockKind::Ordered(1), cx);
+    }
+
+    fn block_task(&mut self, _: &BlockTask, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_block(BlockKind::Task(false), cx);
+    }
+
+    fn insert_code_block(&mut self, _: &InsertCodeBlock, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.insert_code_block();
+        cx.notify();
+    }
+
+    fn insert_divider(&mut self, _: &InsertDivider, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.insert_divider();
+        cx.notify();
+    }
+
     fn select_word(&mut self, _: &SelectWord, _: &mut Window, cx: &mut Context<Self>) {
         self.editor.select_word();
         cx.notify();
@@ -2969,7 +3006,7 @@ impl MarkDocs {
         let kind = self.editor.doc.blocks[self.editor.caret.block].kind;
         let (x, y) = (f32::from(e.position.x), f32::from(e.position.y));
         // 靠右边 / 下边就翻到另一侧，别让菜单出窗
-        let (w, h) = (menu::PANEL_W, 30.0 * 7.0 + 24.0);
+        let (w, h) = (menu::PANEL_W, 30.0 * 16.0 + 24.0);
         let x = if x + w > f32::from(bounds.right()) {
             (x - w).max(0.0)
         } else {
@@ -2987,22 +3024,32 @@ impl MarkDocs {
     fn run_ctx(&mut self, action: CtxAction, window: &mut Window, cx: &mut Context<Self>) {
         self.ctx_menu = None;
         match action {
+            CtxAction::Cut => self.cut(&Cut, window, cx),
+            CtxAction::Copy => self.copy(&Copy, window, cx),
+            CtxAction::Paste => self.paste(&Paste, window, cx),
+            CtxAction::CopyAsMarkdown => self.copy_markdown(&CopyMarkdown, window, cx),
+            CtxAction::CopyAsHtml => self.copy_html(&CopyHtml, window, cx),
+            CtxAction::PastePlain => self.paste_plain(&PastePlain, window, cx),
+            CtxAction::Bold => self.toggle_bold(&ToggleBold, window, cx),
+            CtxAction::Italic => self.toggle_italic(&ToggleItalic, window, cx),
+            CtxAction::InlineCode => self.toggle_inline_code(&ToggleInlineCode, window, cx),
+            CtxAction::Link => self.insert_link(&InsertLink, window, cx),
+            CtxAction::Quote => self.block_quote(&BlockQuote, window, cx),
+            CtxAction::Bullet => self.block_bullet(&BlockBullet, window, cx),
+            CtxAction::Ordered => self.block_ordered(&BlockOrdered, window, cx),
+            CtxAction::Task => self.block_task(&BlockTask, window, cx),
             CtxAction::Paragraph => self.heading_level(None, cx),
-            CtxAction::NewParagraph => {
-                self.editor.insert_paragraph();
-                cx.notify();
-            }
             CtxAction::Heading(level) => self.heading_level(Some(level), cx),
             CtxAction::InsertTable => self.insert_table(&InsertTable, window, cx),
+            CtxAction::InsertCodeBlock => self.insert_code_block(&InsertCodeBlock, window, cx),
+            CtxAction::InsertDivider => self.insert_divider(&InsertDivider, window, cx),
+            CtxAction::InsertImage => self.upload_images(cx),
             CtxAction::TableRowAbove => self.table_op(TableOp::RowAbove, cx),
             CtxAction::TableRowBelow => self.table_op(TableOp::RowBelow, cx),
             CtxAction::TableRowDelete => self.table_op(TableOp::DeleteRow, cx),
             CtxAction::TableColLeft => self.table_op(TableOp::ColLeft, cx),
             CtxAction::TableColRight => self.table_op(TableOp::ColRight, cx),
             CtxAction::TableColDelete => self.table_op(TableOp::DeleteCol, cx),
-            CtxAction::Cut => self.cut(&Cut, window, cx),
-            CtxAction::Copy => self.copy(&Copy, window, cx),
-            CtxAction::Paste => self.paste(&Paste, window, cx),
         }
         cx.notify();
     }

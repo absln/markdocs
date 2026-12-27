@@ -1336,11 +1336,6 @@ impl Editor {
         self.insert_block_after(BlockKind::Table, &crate::table::empty(cols));
     }
 
-    /// 光标块之后插一个空段落，光标落进去。
-    pub fn insert_paragraph(&mut self) {
-        self.insert_block_after(BlockKind::Paragraph, "");
-    }
-
     fn insert_block_after(&mut self, kind: BlockKind, text: &str) {
         let after = self.caret.block;
         let caret_before = self.caret;
@@ -2239,6 +2234,66 @@ impl Editor {
         for i in s..=e {
             self.touch(i);
         }
+    }
+
+    /// 块级格式（引用 / 列表）：选中的块整体换过去，已经是这类就回正文。
+    pub fn set_kind(&mut self, kind: BlockKind) {
+        let (a, b) = self.selection_range().unwrap_or((self.caret, self.caret));
+        let (s, e) = (
+            a.block,
+            b.block.min(self.doc.blocks.len().saturating_sub(1)),
+        );
+        let same = |k: BlockKind| std::mem::discriminant(&k) == std::mem::discriminant(&kind);
+        let kind = if self.doc.blocks[s..=e]
+            .iter()
+            .filter(|b| Editor::kind_switchable(b))
+            .all(|b| same(b.kind))
+        {
+            BlockKind::Paragraph
+        } else {
+            kind
+        };
+        let before: Vec<Block> = self.doc.blocks[s..=e].to_vec();
+        let mut changed = false;
+        let mut n = 0u64;
+        for blk in &mut self.doc.blocks[s..=e] {
+            if !Editor::kind_switchable(blk) {
+                continue;
+            }
+            let new = match kind {
+                BlockKind::Ordered(_) => {
+                    n += 1;
+                    BlockKind::Ordered(n)
+                }
+                k => k,
+            };
+            if blk.kind != new {
+                blk.kind = new;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let count = before.len();
+        self.push_undo(Undo::Structure {
+            start: s,
+            before,
+            count,
+            caret: self.caret,
+        });
+        for i in s..=e {
+            self.touch(i);
+        }
+    }
+
+    /// 光标块之后插一个空代码块 / 一条分隔线。
+    pub fn insert_code_block(&mut self) {
+        self.insert_block_after(BlockKind::CodeFence(None), "");
+    }
+
+    pub fn insert_divider(&mut self) {
+        self.insert_block_after(BlockKind::ThematicBreak, "");
     }
 
     /// `Ctrl+=` / `Ctrl+-`：标题升降一级（普通段落按 1 级起）。
@@ -3514,6 +3569,34 @@ mod tests {
         assert!(matches!(e.doc.blocks[0].kind, BlockKind::CodeFence(_)));
     }
 
+    /// 块级格式：整段换过去，同一种再来一次回正文；有序列表按顺序编号
+    #[test]
+    fn set_kind_switches_blocks_and_toggles_back() {
+        let mut e = Editor::from_markdown("甲\n乙\n");
+        e.anchor = Some(Caret { block: 0, byte: 0 });
+        e.caret = Caret { block: 1, byte: 0 };
+        e.set_kind(BlockKind::Ordered(1));
+        assert_eq!(e.markdown(), "1. 甲\n2. 乙\n");
+        e.set_kind(BlockKind::Ordered(1));
+        assert_eq!(e.markdown(), "甲\n\n乙\n");
+
+        e.set_kind(BlockKind::Quote);
+        assert_eq!(e.markdown(), "> 甲\n> 乙\n");
+        e.set_kind(BlockKind::Task(false));
+        assert_eq!(e.markdown(), "- [ ] 甲\n- [ ] 乙\n");
+    }
+
+    /// 插入代码块与分隔线：落在光标块之后，光标进新块
+    #[test]
+    fn insert_code_block_and_divider() {
+        let mut e = Editor::from_markdown("前言\n");
+        e.set_caret(0, 0);
+        e.insert_code_block();
+        assert_eq!(e.caret.block, 1);
+        assert_eq!(e.markdown(), "前言\n\n```\n```\n");
+        e.insert_divider();
+        assert_eq!(e.markdown(), "前言\n\n```\n```\n---\n");
+    }
     /// Alt+↑/↓：整段换位置，光标跟着这一段走
     #[test]
     fn move_block_swaps_with_neighbour() {
