@@ -27,6 +27,7 @@
 | 正文右键菜单（照 Typora：剪切/复制/粘贴 + 复制粘贴为 ▸、加粗/斜体/行内代码/链接、引用/无序/有序/任务列表、段落 ▸ 正文与标题 1–6、插入 ▸ 表格/代码块/分隔线/图片；表格内换成行列增删） | 已有 | `ctxmenu.rs`、`main.rs::on_right_click` |
 | 块级格式切换（`Ctrl+Shift+Q` 引用、`Ctrl+Shift+U` 无序、`Ctrl+Shift+O` 有序、`Ctrl+Shift+X` 任务、`Ctrl+Shift+K` 代码块、`Ctrl+Shift+D` 分隔线，同类型再按回正文） | 已有 | `editor.rs::set_kind` / `insert_code_block` / `insert_divider` |
 | 行间数学公式、行内公式 `$…$`、Mermaid flowchart 子集 | 已有 | `math.rs` / `mermaid.rs` |
+| 提示块 `> [!note]` / `[!tip]` / `[!warning]` / `[!caution]` / `[!important]`（正文写后续引用块） | 已有 | `model.rs::CalloutKind`、`inline.rs` 解析、`draw.rs` 渲染 |
 | 块级图片、行内图片、代码块折叠与语法着色 | 已有 | 17 种语言，`highlight.rs` |
 | 中文行首禁则、UTF-8/UTF-16/字素簇三套偏移量、IME 组合 | 已有 | `offsets.rs`，输入不跳光标 |
 | 中文行尾禁则、标点挤压、中西文自动间距（盘古之白） | 已有 | `layout.rs`：`PUNCT_SQUEEZE = 0.25`、行尾禁字表、`cjk_space` |
