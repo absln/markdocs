@@ -3882,8 +3882,7 @@ fn main() {
             keymap::load();
             keymap::bind_all(cx);
 
-            // 初始尺寸按逻辑像素给（gpui 在 Windows 上自己换算物理像素）；默认 1100×720 与 DbGlass 对齐。
-            // 上次关窗的几何若仍落在某块屏的可见区内就还原，否则居中。
+            // 上次关窗的几何若仍落在某块屏的可见区内就还原，否则最大化打开。
             let (window_bounds, display_id) =
                 persist::startup_window_bounds(persist::ui_load().window, cx);
             cx.open_window(

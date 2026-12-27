@@ -211,12 +211,12 @@ pub(crate) fn remember_window(window: &gpui::Window) {
     }
 }
 
-/// 默认主窗几何：1100×720 居中（与 DbGlass 一致）
+/// 默认主窗几何：1100×720 居中（与 DbGlass 一致），首次启动按最大化打开
 pub(crate) fn default_window_bounds(cx: &gpui::App) -> gpui::Bounds<gpui::Pixels> {
     gpui::Bounds::centered(None, gpui::size(gpui::px(1100.0), gpui::px(720.0)), cx)
 }
 
-/// 启动时的窗口位置：存过且仍在某块显示器可见区内就还原（含所在显示器 id），否则居中。
+/// 启动时的窗口位置：存过且仍在某块显示器可见区内就还原（含所在显示器 id），否则最大化。
 pub(crate) fn startup_window_bounds(
     saved: Option<WindowGeometry>,
     cx: &gpui::App,
@@ -229,7 +229,7 @@ pub(crate) fn startup_window_bounds(
     match saved.and_then(|g| restored_window_bounds(g, &displays)) {
         Some((bounds, display_id)) => (bounds, Some(display_id)),
         None => (
-            gpui::WindowBounds::Windowed(default_window_bounds(cx)),
+            gpui::WindowBounds::Maximized(default_window_bounds(cx)),
             None,
         ),
     }
