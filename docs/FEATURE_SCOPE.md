@@ -91,6 +91,8 @@
 | 崩溃草稿（脏内容写 `%APPDATA%\MarkDocs\drafts`，保存成功即删） | 已有 | `drafts.rs` |
 | 外部改动冲突提示（保存前比 mtime，提示「再按一次覆盖」） | 已有 | `main.rs::save`，不做自动合并 |
 | 保存失败明确报错（只读 / 磁盘满 / 路径失效） | 已有 | `写入失败：…` 落到状态栏 |
+| 自动保存（停手 1.5 秒写回；磁盘被外部改过就停在冲突提示） | 已有 | `main.rs::maybe_autosave` |
+| 历史版本（每次保存留快照，`%APPDATA%\MarkDocs\history`，保留 40 份，可载入编辑器） | 已有 | `history.rs` + 文件菜单「历史版本…」 |
 | 绿色版包（Windows zip / Linux tar.gz / macOS .app tar.gz，六平台） | 已有 | `scripts/release.ps1` + CI |
 | 窗口默认 1100×720，与 DbGlass 一致 | 已有 | `main.rs` |
 | 窗口几何持久化：大小 / 位置 / 最大化写盘 `ui.txt`，启动按当前显示器可见区校验后恢复 | 已有 | `persist.rs::startup_window_bounds` |

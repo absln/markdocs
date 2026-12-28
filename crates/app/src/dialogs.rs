@@ -33,6 +33,8 @@ pub(crate) enum DialogKind {
     Lang,
     /// 导出：列出各出口与作用范围，点一行即选路径导出。
     Export,
+    /// 历史版本：点一行把那版内容载入编辑器。
+    History,
 }
 
 impl MarkDocs {
@@ -52,6 +54,8 @@ impl MarkDocs {
             Some(DialogKind::Rename)
         } else if self.export_panel_open {
             Some(DialogKind::Export)
+        } else if self.history_open {
+            Some(DialogKind::History)
         } else if self.show_recent {
             Some(DialogKind::Recent)
         } else if self.lang_menu.is_some() {
@@ -71,6 +75,7 @@ impl MarkDocs {
             Some(DialogKind::Recent) => self.open_recent_dialog(window, cx),
             Some(DialogKind::Lang) => self.open_lang_dialog(window, cx),
             Some(DialogKind::Export) => self.open_export_dialog(window, cx),
+            Some(DialogKind::History) => self.open_history_dialog(window, cx),
             None => {}
         }
     }
@@ -290,6 +295,77 @@ impl MarkDocs {
                 .button_props(DialogButtonProps::default().show_cancel(false))
                 .on_close(move |_, _window, cx| {
                     let _ = for_x.update(cx, |app, cx| app.close_recent(cx));
+                })
+        });
+    }
+
+    /// 历史版本：一行一份快照，点一行载入编辑器（写不写回磁盘交给 Ctrl+S）。
+    fn open_history_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let rows: Vec<(String, PathBuf)> = app.read(cx).history_rows.clone();
+            let app_for_content = app.clone();
+            let for_close = app.downgrade();
+            let for_x = app.downgrade();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(i18n::t("menu.history").trim_end_matches('…').to_string())
+                .centered()
+                .w(px(460.0))
+                .content(move |content, _window, _cx| {
+                    let mut list = div().flex().flex_col().gap_1();
+                    if rows.is_empty() {
+                        list = list.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(th().muted))
+                                .child(i18n::t("history.empty")),
+                        );
+                    }
+                    for (i, (label, snap)) in rows.iter().enumerate() {
+                        let target = snap.clone();
+                        let for_pick = app_for_content.downgrade();
+                        list = list.child(
+                            div()
+                                .id(gpui::SharedString::from(format!("md-hist-{i}")))
+                                .px_2()
+                                .py_1()
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(th().code_bg)))
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .text_color(rgb(th().text))
+                                        .child(label.clone()),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    let _ = for_pick.update(cx, |app, cx| {
+                                        app.load_history(&target, window, cx);
+                                    });
+                                }),
+                        );
+                    }
+                    content.child(list).child(
+                        div()
+                            .pt_2()
+                            .text_xs()
+                            .text_color(rgb(th().muted))
+                            .child(i18n::t("history.hint")),
+                    )
+                })
+                .footer(
+                    div().flex().flex_row().justify_end().w_full().child(
+                        Button::new("md-hist-close")
+                            .label(i18n::t("common.close"))
+                            .on_click(move |_, _window, cx| {
+                                let _ = for_close.update(cx, |app, cx| app.close_history(cx));
+                            }),
+                    ),
+                )
+                .button_props(DialogButtonProps::default().show_cancel(false))
+                .on_close(move |_, _window, cx| {
+                    let _ = for_x.update(cx, |app, cx| app.close_history(cx));
                 })
         });
     }

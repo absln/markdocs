@@ -64,6 +64,8 @@ impl Render for MarkDocs {
         let narrow = !brand;
         // 脏内容节流写草稿（同一版本不写、两版间隔 ≥3 秒），崩溃后能恢复
         self.maybe_write_draft();
+        // 停手后自动写回磁盘并留一份历史快照
+        self.maybe_autosave();
         // 光标换块了：把刚离开的那一块重新解析一遍（`**粗体**` 变加粗、
         // 段首 `# ` 变标题）。放在绘制之前，本帧画出来的就是渲染后的样子
         self.editor.settle_active();
@@ -166,7 +168,12 @@ impl Render for MarkDocs {
                 )
             }
         } else if self.is_dirty() {
-            "● 未保存 · Ctrl+S 保存".to_string()
+            self.auto
+                .hint()
+                .map(|(t, _)| t.to_string())
+                .unwrap_or_else(|| "● 未保存 · Ctrl+S 保存".to_string())
+        } else if let Some((text, _)) = self.auto.hint() {
+            text.to_string()
         } else if let Some(h) = link_hint {
             h
         } else {
@@ -176,7 +183,7 @@ impl Render for MarkDocs {
         };
         let status_color = if self.search_open || self.replace_open {
             rgb(th().accent)
-        } else if self.is_dirty() {
+        } else if self.auto.hint().is_some_and(|(_, warn)| warn) || self.is_dirty() {
             rgb(th().dirty)
         } else {
             rgb(th().muted)
@@ -240,7 +247,7 @@ impl Render for MarkDocs {
             })
             .text_size(px(fs()))
             .line_height(px(fs() * theme::line_ratio()))
-            .font_family("Microsoft YaHei")
+            .font_family(family())
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete_forward))
             .on_action(cx.listener(Self::newline))

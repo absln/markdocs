@@ -42,7 +42,7 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "CompanyName", "MarkDocs"
-      VALUE "FileDescription", "MarkDocs - Markdown editor for Chinese writing"
+      VALUE "FileDescription", "MarkDocs - lightweight Markdown document editor"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "MarkDocs"
       VALUE "OriginalFilename", "MarkDocs.exe"

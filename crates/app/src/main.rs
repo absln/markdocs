@@ -40,6 +40,7 @@ mod dialogs;
 mod drafts;
 mod draw;
 mod fonts;
+mod history;
 mod i18n;
 mod image;
 mod keymap;
@@ -256,6 +257,47 @@ impl ExportJob {
     }
 }
 
+/// 自动保存：改动停手这么久才写，避免边打边落盘
+const AUTO_IDLE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AutoState {
+    Clean,
+    Waiting,
+    Saved,
+    /// 磁盘被外部改过：自动保存停手，等人工决定覆盖
+    Conflict,
+}
+
+struct AutoSave {
+    state: AutoState,
+    /// (最后一次看到的 revision, 看到它的时刻)
+    seen: Option<(u64, std::time::Instant)>,
+    at: Option<std::time::Instant>,
+}
+
+impl Default for AutoSave {
+    fn default() -> Self {
+        Self {
+            state: AutoState::Clean,
+            seen: None,
+            at: None,
+        }
+    }
+}
+
+impl AutoSave {
+    /// 状态栏文案：(文字, 是否告警)。`Clean` 时不占位，留给原来的提示。
+    fn hint(&self) -> Option<(&'static str, bool)> {
+        match self.state {
+            AutoState::Clean => None,
+            AutoState::Waiting => Some(("● 未保存 · 即将自动保存", true)),
+            AutoState::Saved => Some(("✓ 已自动保存", false)),
+            AutoState::Conflict => Some(("⚠ 磁盘已变更 · Ctrl+S 覆盖", true)),
+        }
+    }
+}
+
 struct MarkDocs {
     editor: Editor,
     focus_handle: FocusHandle,
@@ -331,6 +373,7 @@ struct MarkDocs {
     confirm_overwrite: bool,
     /// (revision, 时间)：同一版本不重写，两版之间至少 3 秒
     draft_last: Option<(u64, std::time::Instant)>,
+    auto: AutoSave,
     /// (revision, 字数)：只在 revision 变化时重算
     word_cache: (u64, usize),
     menu_open: bool,
@@ -340,6 +383,9 @@ struct MarkDocs {
     /// 只有「文件 → 导出 ▸」这一行有子菜单
     open_submenu: Option<usize>,
     export_panel_open: bool,
+    /// 历史版本对话框：打开时取一次快照列表（时间文案, 文件）
+    history_open: bool,
+    history_rows: Vec<(String, std::path::PathBuf)>,
     nav_open: bool,
     /// 0 = 项目，1 = 内容大纲
     nav_pane: u8,
@@ -1019,6 +1065,57 @@ impl MarkDocs {
         cx.notify();
     }
 
+    /// 文件 → 历史版本：取一次快照列表（面板里只管展示与点选）
+    fn open_history(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.path.clone() else {
+            self.status = Some("当前文档还没保存，先 Ctrl+S 再翻历史".to_string());
+            cx.notify();
+            return;
+        };
+        self.history_rows = history::list(&p)
+            .into_iter()
+            .map(|s| {
+                let lines = history::load(&s.path)
+                    .map(|t| t.lines().count())
+                    .unwrap_or(0);
+                (format!("{} 行 · {}", lines, history::ago(s.at)), s.path)
+            })
+            .collect();
+        self.history_open = true;
+        cx.notify();
+    }
+
+    /// 把一份快照载进编辑器。不碰磁盘：内容因此算未保存，Ctrl+S 才是写回。
+    pub(crate) fn load_history(
+        &mut self,
+        snap: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(md) = history::load(snap) else {
+            self.status = Some("这份历史版本读不出来了".to_string());
+            cx.notify();
+            return;
+        };
+        self.history_open = false;
+        let (base, path) = (self.base_dir.clone(), self.path.clone());
+        self.editor = build_editor(window, &md, base.as_deref(), path.as_deref());
+        self.saved_rev = self.editor.revision;
+        self.editor.revision += 1;
+        self.images.clear();
+        self.image_pending.clear();
+        self.last_caret = None;
+        self.auto = AutoSave::default();
+        self.status = Some(i18n::t("history.restored").to_string());
+        cx.notify();
+    }
+
+    /// 收掉历史版本对话框。
+    pub(crate) fn close_history(&mut self, cx: &mut Context<Self>) {
+        self.history_open = false;
+        cx.notify();
+    }
+
     /// 收掉改名对话框：什么都不改，回编辑。
     pub(crate) fn rename_cancel(&mut self, cx: &mut Context<Self>) {
         self.rename_open = false;
@@ -1382,6 +1479,7 @@ impl MarkDocs {
             menu::MenuAction::OpenRecent => self.toggle_recent(&ToggleRecent, window, cx),
             menu::MenuAction::Save => self.save(&Save, window, cx),
             menu::MenuAction::SaveAs => self.save_as(&SaveAs, window, cx),
+            menu::MenuAction::History => self.open_history(window, cx),
             menu::MenuAction::RenameFile => self.open_rename(&RenameFile, window, cx),
             menu::MenuAction::CloseTab => self.close_tab(window, cx),
             menu::MenuAction::Exit => {
@@ -2180,9 +2278,15 @@ impl MarkDocs {
             }
         }
         let md = self.editor.document_text();
-        match std::fs::write(&path, md) {
+        match std::fs::write(&path, &md) {
             Ok(_) => {
                 self.saved_rev = self.editor.revision;
+                history::snapshot(&path, &md);
+                self.auto = AutoSave {
+                    state: AutoState::Saved,
+                    seen: None,
+                    at: Some(std::time::Instant::now()),
+                };
                 self.base_dir = path.parent().map(|d| d.to_path_buf());
                 self.images.clear();
                 self.image_pending.clear();
@@ -2226,6 +2330,56 @@ impl MarkDocs {
         let md = self.editor.document_text();
         drafts::put(&path, &md);
         self.draft_last = Some((rev, std::time::Instant::now()));
+    }
+
+    /// 自动保存：脏了且停手 [`AUTO_IDLE`] 就写回磁盘，顺手留一份历史快照。
+    ///
+    /// 磁盘被外部改过就停在 `Conflict` 不动手——自动覆盖才是真会毁数据的做法。
+    fn maybe_autosave(&mut self) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        if self.editor.revision == self.saved_rev {
+            if !matches!(self.auto.state, AutoState::Clean | AutoState::Conflict) {
+                self.auto.state = AutoState::Clean;
+            }
+            return;
+        }
+        let rev = self.editor.revision;
+        let now = std::time::Instant::now();
+        match self.auto.seen {
+            Some((seen_rev, at)) if seen_rev == rev => {
+                if now.duration_since(at) < AUTO_IDLE {
+                    return;
+                }
+            }
+            _ => {
+                self.auto.seen = Some((rev, now));
+                self.auto.state = AutoState::Waiting;
+                return;
+            }
+        }
+        if let (Some((seen_path, seen_at)), Some(now_at)) =
+            (self.disk_seen.as_ref(), mtime_of(&path))
+        {
+            if seen_path == &path && *seen_at != now_at {
+                self.auto.state = AutoState::Conflict;
+                return;
+            }
+        }
+        let md = self.editor.document_text();
+        if std::fs::write(&path, &md).is_err() {
+            self.auto.state = AutoState::Conflict;
+            return;
+        }
+        history::snapshot(&path, &md);
+        self.saved_rev = rev;
+        self.disk_seen = mtime_of(&path).map(|m| (path.clone(), m));
+        drafts::clear(&path);
+        self.draft_last = None;
+        self.auto.state = AutoState::Saved;
+        self.auto.at = Some(now);
+        self.auto.seen = None;
     }
 
     /// Ctrl+Shift+S：换一个路径写，写成功后当前文档就指向新文件。
@@ -4049,6 +4203,7 @@ fn main() {
                             .and_then(|p| mtime_of(p).map(|m| (p.clone(), m))),
                         confirm_overwrite: false,
                         draft_last: None,
+                        auto: AutoSave::default(),
                         word_cache: (u64::MAX, 0),
                         menu_open: false,
                         theme_menu: false,
@@ -4057,6 +4212,8 @@ fn main() {
                         export_panel_open: std::env::var("MARKDOCS_EXPORT_PANEL")
                             .map(|v| v == "1")
                             .unwrap_or(false),
+                        history_open: false,
+                        history_rows: Vec::new(),
                         nav_open: std::env::var("MARKDOCS_NAV")
                             .map(|v| v != "0")
                             .unwrap_or_else(|_| persist::nav_open()),

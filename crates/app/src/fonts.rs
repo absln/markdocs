@@ -3,9 +3,21 @@
 //! `measure_chars` 的结果喂回 core 的 `Metrics`，排版正确性因此不依赖窗口。
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use crate::theme::FONT_SIZE;
 use gpui::{App, SharedString, TextRun, Window, font, px, rgb};
+
+/// 实际加载成功的那个家族。绘制处一律问它，不去硬写「Microsoft YaHei」：
+/// 万一 msyh.ttc 读不出来，注册进集合的是别的字体，再求 YaHei 只会落到系统兜底字面。
+static FAMILY: OnceLock<SharedString> = OnceLock::new();
+
+pub(crate) fn family() -> SharedString {
+    FAMILY
+        .get()
+        .cloned()
+        .unwrap_or_else(|| SharedString::from("Microsoft YaHei"))
+}
 
 pub(crate) fn load_cjk_font(cx: &mut App) -> bool {
     // 依次尝试常见中文字体，第一个能加载的即用
@@ -23,10 +35,11 @@ pub(crate) fn load_cjk_font(cx: &mut App) -> bool {
         r"C:\Windows\Fonts\simhei.ttf",
     ];
     let mut ok = false;
-    for (path, _family) in candidates {
+    for (path, family) in candidates {
         if let Ok(bytes) = std::fs::read(path) {
             let fonts = vec![std::borrow::Cow::Owned(bytes)];
             if cx.text_system().add_fonts(fonts).is_ok() {
+                let _ = FAMILY.set(SharedString::from(family));
                 ok = true;
                 break;
             }
@@ -56,7 +69,7 @@ pub(crate) fn measure_chars(window: &mut Window, text: &str) -> HashMap<char, f3
         return map;
     }
     let sample: String = chars.iter().collect();
-    let font = font("Microsoft YaHei");
+    let font = font(family().as_ref());
     let run = TextRun {
         len: sample.len(),
         font,

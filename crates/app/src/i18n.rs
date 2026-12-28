@@ -33,6 +33,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ),
     ("menu.save", "保存", "Save"),
     ("menu.save_as", "另存为…", "Save As…"),
+    ("menu.history", "历史版本…", "History…"),
     ("menu.rename", "重命名…", "Rename…"),
     ("menu.close_tab", "关闭标签", "Close Tab"),
     ("menu.exit", "退出", "Quit"),
@@ -195,6 +196,21 @@ pub const BASE: &[(&str, &str, &str)] = &[
         "No index yet: only the file is renamed, links are left as they are",
     ),
     ("recent.empty", "还没有打开过文件", "No recent files"),
+    (
+        "history.empty",
+        "还没有历史版本：每次保存会留一份快照",
+        "No history yet: every save keeps a snapshot",
+    ),
+    (
+        "history.hint",
+        "选中一份载入编辑器；要不要写回磁盘由你 Ctrl+S 决定",
+        "A snapshot loads into the editor; Ctrl+S decides whether it goes back to disk",
+    ),
+    (
+        "history.restored",
+        "已载入历史版本 · Ctrl+S 写回磁盘",
+        "Snapshot loaded · Ctrl+S to write back",
+    ),
     ("common.close", "关闭", "Close"),
     ("lang.title", "代码块语言", "Code Block Language"),
     // 设置浮层
@@ -290,8 +306,8 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("cfg.repo_row", "GitHub 仓库", "GitHub repository"),
     (
         "cfg.tagline",
-        "一个为中文写作打磨的 Markdown 编辑器",
-        "A Markdown editor tuned for Chinese writing",
+        "一个轻量的 Markdown 文档编辑工具",
+        "A lightweight Markdown document editor",
     ),
     // 关于页：软件更新 / 更新日志两张卡
     ("cfg.updates", "软件更新", "Software update"),

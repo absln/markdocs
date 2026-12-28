@@ -520,7 +520,7 @@ impl Element for DocElement {
                 let label = i18n::t("image.retry").to_string();
                 let run = TextRun {
                     len: label.len(),
-                    font: font("Microsoft YaHei"),
+                    font: font(family().as_ref()),
                     color: rgb(th().muted).into(),
                     background_color: None,
                     underline: None,
@@ -561,7 +561,7 @@ impl Element for DocElement {
         // Mermaid 图的折线：`paint_path` 只能在 paint 阶段调，这里先把 Path 建好
         let mut paths: Vec<(gpui::Path, gpui::Background)> = Vec::new();
 
-        let base_font = font("Microsoft YaHei");
+        let base_font = font(family().as_ref());
         let code_font = font("Consolas");
         let layout_metrics = view.update(cx, |v, _| v.editor.layout.metrics().clone());
         let col_right = bounds.right() - plan_content_left(bounds);
@@ -1379,7 +1379,7 @@ impl Element for DocElement {
             let metrics = self.view.read(cx).editor.layout.metrics().clone();
             let mb = markdocs_core::math::layout(&expr, &metrics, fs());
             let base_y = top + px(mb.asc);
-            let mut mfont = font("Microsoft YaHei");
+            let mut mfont = font(family().as_ref());
             for it in &mb.items {
                 match &it.glyph {
                     None => window.paint_quad(fill(
@@ -1952,7 +1952,7 @@ mod tests {
                 )
             })
             .collect();
-        let font = font("Microsoft YaHei");
+        let font = font(family().as_ref());
         let runs = build_runs(
             &disp,
             0..disp.text.len(),
@@ -2012,7 +2012,7 @@ mod tests {
         assert!(!seg.ghost, "组合串不是幽灵标记：它要用正文色 + 下划线");
 
         // 再渲染一遍 run：组合串那段必须带下划线且是强调色
-        let font = font("Microsoft YaHei");
+        let font = font(family().as_ref());
         let runs = build_runs(
             &disp,
             0..disp.text.len(),

@@ -48,6 +48,7 @@ pub enum MenuAction {
     Import,
     Save,
     SaveAs,
+    History,
     RenameFile,
     CloseTab,
     Exit,
@@ -106,6 +107,7 @@ pub fn label_key(action: MenuAction) -> &'static str {
         MenuAction::Import => "menu.import",
         MenuAction::Save => "menu.save",
         MenuAction::SaveAs => "menu.save_as",
+        MenuAction::History => "menu.history",
         MenuAction::RenameFile => "menu.rename",
         MenuAction::CloseTab => "menu.close_tab",
         MenuAction::Exit => "menu.exit",
@@ -205,6 +207,7 @@ const ALL_ACTIONS: &[MenuAction] = &[
     MenuAction::Import,
     MenuAction::Save,
     MenuAction::SaveAs,
+    MenuAction::History,
     MenuAction::RenameFile,
     MenuAction::CloseTab,
     MenuAction::Exit,
@@ -430,6 +433,7 @@ const FILE_ENTRIES: &[Entry] = &[
     act_sep("", MenuAction::Import),
     act_sep("Ctrl+S", MenuAction::Save),
     act("Ctrl+Shift+S", MenuAction::SaveAs),
+    act("", MenuAction::History),
     act("Ctrl+Shift+M", MenuAction::RenameFile),
     act_sep("Ctrl+W", MenuAction::CloseTab),
     // 导出一分为二：当前文档 / 整个项目
@@ -523,7 +527,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 49, "菜单动作总数变化时同步更新这里");
+        assert_eq!(seen.len(), 50, "菜单动作总数变化时同步更新这里");
         assert_eq!(
             seen.len(),
             ALL_ACTIONS.len(),
