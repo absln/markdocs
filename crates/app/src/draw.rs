@@ -207,6 +207,17 @@ pub(crate) fn task_box_at(boxes: &[(usize, Bounds<Pixels>)], p: Point<Pixels>) -
         .map(|(idx, _)| *idx)
 }
 
+/// 表格列边界点中了哪一条：`(块下标, 左边列号)`，坐标是窗口坐标。
+pub(crate) fn grip_at(
+    boxes: &[(usize, usize, Bounds<Pixels>)],
+    p: Point<Pixels>,
+) -> Option<(usize, usize)> {
+    boxes
+        .iter()
+        .find(|(_, _, rect)| rect.contains(&p))
+        .map(|(idx, col, _)| (*idx, *col))
+}
+
 /// 远程图占位框点中了哪一个：返回对应 url（点它 = 重试）
 pub(crate) fn image_box_at(boxes: &[(Bounds<Pixels>, String)], p: Point<Pixels>) -> Option<String> {
     boxes
@@ -362,19 +373,23 @@ impl Element for DocElement {
                 };
                 let layout = if idx == active {
                     // 光标在公式块里：按源码排版（`render_math = false`），
-                    // 否则画出来的是公式、没有字可动
-                    Arc::new(markdocs_core::layout::layout_block_ex(
+                    // 否则画出来的是公式、没有字可动。
+                    // 自己排也要带上手动列宽，否则一进表格拖出来的宽度就没了
+                    Arc::new(markdocs_core::layout::layout_block_cols(
                         &block,
                         v.editor.layout.metrics(),
                         &layout_ghost,
                         false,
+                        v.editor.layout.col_widths(&block),
                     ))
                 } else {
                     v.editor.layout.cache_peek(idx).cloned().unwrap_or_else(|| {
-                        Arc::new(markdocs_core::layout::layout_block(
+                        Arc::new(markdocs_core::layout::layout_block_cols(
                             &block,
                             v.editor.layout.metrics(),
                             &[],
+                            true,
+                            v.editor.layout.col_widths(&block),
                         ))
                     })
                 };
@@ -557,6 +572,10 @@ impl Element for DocElement {
         // 代码块头部：整条 = 折叠/展开，左侧语言标签 = 换语言
         let mut fold_boxes: Vec<(usize, Bounds<Pixels>)> = Vec::new();
         let mut lang_boxes: Vec<(usize, Bounds<Pixels>)> = Vec::new();
+        // 表格列边界（块, 左边列号, 矩形）：命中的那条画成强调色
+        let mut col_grips: Vec<(usize, usize, Bounds<Pixels>)> = Vec::new();
+        let col_hover = view.update(cx, |v, _| v.col_hover);
+        let col_dragging = view.update(cx, |v, _| v.col_drag.as_ref().map(|d| (d.block, d.col)));
         let mut cells: Vec<(Pixels, Pixels, ShapedLine, f32)> = Vec::new();
         // Mermaid 图的折线：`paint_path` 只能在 paint 阶段调，这里先把 Path 建好
         let mut paths: Vec<(gpui::Path, gpui::Background)> = Vec::new();
@@ -713,14 +732,30 @@ impl Element for DocElement {
                         color,
                     ));
                 }
-                // 竖线：列与列之间
-                for (_c, x) in t.geo.col_x.iter().enumerate().skip(1) {
+                // 竖线：列与列之间。同时登记命中区（±4px、整表高），
+                // 鼠标掠过的这条画成强调色，表示可以拖动换列宽
+                for (c, x) in t.geo.col_x.iter().enumerate().skip(1) {
+                    let hovered =
+                        col_hover == Some((br.idx, c - 1)) || col_dragging == Some((br.idx, c - 1));
+                    let color = if hovered {
+                        rgb(th().accent)
+                    } else {
+                        rgb(th().table_line_soft)
+                    };
                     bgs.push(fill(
                         Bounds::new(
                             point(content_x + px(*x), bounds.top() + px(br.top)),
-                            size(px(1.0), px(table_h)),
+                            size(px(if hovered { 2.0 } else { 1.0 }), px(table_h)),
                         ),
-                        rgb(th().table_line_soft),
+                        color,
+                    ));
+                    col_grips.push((
+                        br.idx,
+                        c - 1,
+                        Bounds::new(
+                            point(content_x + px(*x) - px(4.0), bounds.top() + px(br.top)),
+                            size(px(8.0), px(table_h)),
+                        ),
                     ));
                 }
                 for r in 0..t.geo.rows {
@@ -1310,6 +1345,7 @@ impl Element for DocElement {
             v.task_boxes = task_boxes;
             v.fold_boxes = fold_boxes;
             v.lang_boxes = lang_boxes;
+            v.col_grips = col_grips;
             // 远程图占位框：点击 = 清掉失败记录重新抓
             v.image_fail_boxes = image_fails
                 .iter()

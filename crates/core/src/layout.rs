@@ -741,7 +741,15 @@ impl CellLayout {
 /// 单元格内的行内标记（`**粗**`、`` `码` ``、`~~删~~`）在这里就剥掉，
 /// 留下一段段「文字 + 样式」，绘图层只管 shape。放不下时**折行**而不是截断：
 /// 行高因此变成「一行一值」（`row_hs`），横线、光标、命中都按 `row_y` 走。
-fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
+///
+/// `col_w` 是用户在界面上拖出来的列宽（会话内，不落盘）：长度与列数一致时
+/// 直接取代测量结果，也不再做超宽水位与满宽均分。
+fn layout_block_table(
+    block: &Block,
+    metrics: &Metrics,
+    lh: f32,
+    col_w: Option<&[f32]>,
+) -> ParaLayout {
     // 单元格整格一次成形，不能加中西文间距（会让字形和光标位置错开）
     let metrics = &metrics.without_pangu();
     let pad = 8.0f32;
@@ -783,7 +791,9 @@ fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
         *w = max + 2.0 * pad;
     }
     let total: f32 = widths.iter().sum();
-    if total > metrics.max_width && total > 0.0 {
+    if let Some(ov) = col_w.filter(|ov| ov.len() == cols) {
+        widths.copy_from_slice(ov);
+    } else if total > metrics.max_width && total > 0.0 {
         // 超宽时不要等比压：等比会把 3 个字的窄列也压到折行，而宽列还留着大把空白。
         // 改成「水位法」——反复把当前最宽的列压到次宽列的水平，直到总量达标。
         // 这样窄列保持能一行放下，宽列被均匀收紧。
@@ -1018,6 +1028,17 @@ pub fn layout_block_ex(
     ghost: &[(usize, String)],
     render_math: bool,
 ) -> ParaLayout {
+    layout_block_cols(block, metrics, ghost, render_math, None)
+}
+
+/// 再带一层「用户拖出来的列宽」（只对表格块有意义，长度与列数不一致就忽略）。
+pub fn layout_block_cols(
+    block: &Block,
+    metrics: &Metrics,
+    ghost: &[(usize, String)],
+    render_math: bool,
+    col_w: Option<&[f32]>,
+) -> ParaLayout {
     let scale = Metrics::scale_for(block.kind);
     let lh = metrics.line_height() * scale;
     // 嵌套缩进：列表项、被列表包着的段落整体右移，可排宽度同步收窄。
@@ -1126,7 +1147,7 @@ pub fn layout_block_ex(
     }
 
     if block.kind == BlockKind::Table {
-        return layout_block_table(block, metrics, lh);
+        return layout_block_table(block, metrics, lh, col_w);
     }
 
     if block.kind == BlockKind::Math && render_math {
@@ -1584,6 +1605,9 @@ pub struct LayoutCache {
     cache: Vec<Option<Arc<ParaLayout>>>,
     /// 折叠起来的块（按 `Block.id`，不是下标——编辑会让下标漂，id 不会）
     folded: std::collections::HashSet<u64>,
+    /// 用户在界面上拖出来的表格列宽（按 `Block.id`，同样不跟下标走）。
+    /// 只在会话内有效：不写 `.md`，也不写任何 sidecar。
+    col_w: std::collections::HashMap<u64, Vec<f32>>,
     /// 统计：累计真正做过几次段落排版（用来证明缓存生效）
     pub layout_ops: u64,
     /// 排队等着精确排版的块（打开大文档时只排首屏，改宽度/字号后整篇重排）。
@@ -1604,6 +1628,7 @@ impl LayoutCache {
             fenwick: Fenwick::default(),
             cache: Vec::new(),
             folded: std::collections::HashSet::new(),
+            col_w: std::collections::HashMap::new(),
             layout_ops: 0,
             pending: Vec::new(),
             pending_pos: 0,
@@ -1807,8 +1832,50 @@ impl LayoutCache {
         if ghost.is_empty() && self.folded.contains(&block.id) {
             layout_block_folded(block, &self.metrics)
         } else {
-            layout_block(block, &self.metrics, ghost)
+            layout_block_cols(
+                block,
+                &self.metrics,
+                ghost,
+                true,
+                self.col_w.get(&block.id).map(|v| v.as_slice()),
+            )
         }
+    }
+
+    /// 记下用户拖出来的列宽并立刻重排这一块（别的块不动）。
+    /// 返回 `false` 表示这块不是表格或者当前没排版过（那就等它自己排）。
+    pub fn set_col_widths(&mut self, idx: usize, widths: Vec<f32>, blocks: &[Block]) -> bool {
+        let Some(block) = blocks.get(idx) else {
+            return false;
+        };
+        if block.kind != BlockKind::Table {
+            return false;
+        }
+        self.col_w.insert(block.id, widths);
+        self.relayout(idx, block);
+        true
+    }
+
+    /// 丢掉这块的列宽覆盖，回到按内容测量（双击列边界走这里）。
+    pub fn clear_col_widths(&mut self, idx: usize, blocks: &[Block]) -> bool {
+        let Some(block) = blocks.get(idx) else {
+            return false;
+        };
+        if self.col_w.remove(&block.id).is_none() {
+            return false;
+        }
+        self.relayout(idx, block);
+        true
+    }
+
+    /// 这块有没有被手动改过列宽。
+    pub fn has_col_widths(&self, block: &Block) -> bool {
+        self.col_w.contains_key(&block.id)
+    }
+
+    /// 手动列宽（没有就是 `None`）；绘制层在缓存之外自己排一块时也要带上它。
+    pub fn col_widths(&self, block: &Block) -> Option<&[f32]> {
+        self.col_w.get(&block.id).map(|v| v.as_slice())
     }
 
     /// 取排版结果；没有就打一次。
@@ -2201,6 +2268,43 @@ mod tests {
         while cache.warm(&blocks, u64::MAX) {}
         let back: f64 = (0..blocks.len()).map(|i| cache.height_of(i)).sum();
         assert!((back - before).abs() < 0.5, "before={before} back={back}");
+    }
+
+    #[test]
+    fn dragged_col_widths_override_measure_and_restore() {
+        let m = Metrics {
+            max_width: 600.0,
+            ..Metrics::default()
+        };
+        let blocks = vec![Block::new(
+            7,
+            BlockKind::Table,
+            "阶段\t要做的事\t状态\n记录\t留下真正要解决的问题\t已完成",
+        )];
+        let mut cache = LayoutCache::new(m);
+        let auto = cache.relayout(0, &blocks[0]);
+        let auto_w = auto.table.as_ref().expect("表格").col_w.clone();
+        assert_eq!(auto_w.len(), 3);
+
+        // 拖列宽：第一列拉宽、第三列收窄，总宽保持
+        let total: f32 = auto_w.iter().sum();
+        let dragged = vec![auto_w[0] + 120.0, auto_w[1], auto_w[2] - 120.0];
+        assert!(cache.set_col_widths(0, dragged.clone(), &blocks));
+        let after = cache.get(0, &blocks[0]);
+        let w = after.table.as_ref().expect("表格").col_w.clone();
+        assert!((w[0] - dragged[0]).abs() < 0.5, "第一列 {}", w[0]);
+        assert!((w[2] - dragged[2]).abs() < 0.5, "第三列 {}", w[2]);
+        assert!((w.iter().sum::<f32>() - total).abs() < 0.5, "总宽应保持");
+        assert!(cache.has_col_widths(&blocks[0]));
+
+        // 双击回到自动：宽度与最初一致
+        assert!(cache.clear_col_widths(0, &blocks));
+        let back = cache.get(0, &blocks[0]);
+        let w2 = back.table.as_ref().expect("表格").col_w.clone();
+        for (a, b) in auto_w.iter().zip(&w2) {
+            assert!((a - b).abs() < 0.5, "auto={a} back={b}");
+        }
+        assert!(!cache.has_col_widths(&blocks[0]));
     }
 
     #[test]

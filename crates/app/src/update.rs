@@ -14,13 +14,13 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// 清单源⓪：CNB 镜像（`cnb.cool/absln/markdocs`）的 `latest` release 里那份，由 `Sync to CNB`
-/// 现产，资产地址指回 cnb.cool。走腾讯云 CDN，国内很少超时，所以排在最前面。
+/// 清单源⓪：CNB 镜像（`cnb.cool/absln/markdocs`）默认分支根上的 `latest.json`。CNB 只做仓库
+/// 同步，所以这份与 GitHub 那份同内容（资产地址仍指回 GitHub Releases），走腾讯云 CDN，
+/// 国内很少超时，所以排在最前面。
 ///
-/// 注：CNB 的仓库原始文件接口（`api.cnb.cool/.../-/git/raw/...`）对匿名请求返回 401，
-/// 所以只能读 release 里的这份，没法改读分支上的文件。
-pub const CNB_MANIFEST: &str =
-    "https://cnb.cool/absln/markdocs/-/releases/latest/download/latest.json";
+/// 别换成 `api.cnb.cool/.../-/git/raw/...`：那个域对匿名请求返回 401，
+/// `cnb.cool/<repo>/-/git/raw/<branch>/` 才是匿名可读的。
+pub const CNB_MANIFEST: &str = "https://cnb.cool/absln/markdocs/-/git/raw/master/latest.json";
 /// 清单源②：GitHub REST API 的「最新 release」。这是 GitHub 侧唯一稳定可达的域名，
 /// 缺点是有 60 次/小时的匿名配额，正常一天查几次完全够。
 pub const API_MANIFEST: &str = "https://api.github.com/repos/absln/markdocs/releases/latest";
@@ -367,9 +367,7 @@ fn platform_archive_ext() -> &'static str {
     }
 }
 
-/// 两个下载根：路径形状都是 `releases/download/<tag>/<asset>`，
-/// 所以只换主机名就能拼出同一个资产的另一份地址。
-const HOST_CNB: &str = "https://cnb.cool/absln/markdocs/-/releases/download";
+/// 下载根：清单里的地址可能是相对的模板拼出来的，兜底就用这一个
 const HOST_GITHUB: &str = "https://github.com/absln/markdocs/releases/download";
 
 /// 按当前平台拼发布资产地址（模板里的 `win64` 只对 Windows x64 成立，四个平台得现拼）
@@ -380,10 +378,9 @@ fn release_url_for(ver: &str, host: &str) -> String {
     )
 }
 
-/// 安装包要依次尝试的地址：清单自带的那个排第一，然后 CNB、GitHub 模板。
+/// 安装包要依次尝试的地址：清单自带的那个排第一，然后是 GitHub 模板。
 ///
-/// 为什么模板都留着：清单可能是 GitHub 侧给的（`latest.json` 里写死了 github.com），
-/// 而这台机器根本连不上 github.com——这时换成同版本同名的 CNB 资产就能下下来。
+/// 二进制只在 GitHub Releases 上：CNB 只镜像仓库（清单），不放资产，所以这里没有 CNB 那条。
 /// `MARKDOCS_UPDATE_PKG` 一旦显式给了就只认它（演练用）。
 pub fn package_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
     if let Ok(custom) = std::env::var("MARKDOCS_UPDATE_PKG") {
@@ -397,7 +394,6 @@ pub fn package_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
             out.push(u);
         }
     }
-    out.push(release_url_for(ver, HOST_CNB));
     out.push(release_url_for(ver, HOST_GITHUB));
     out.dedup();
     out.retain(|u| !u.is_empty());
@@ -417,7 +413,6 @@ pub fn sha_urls(ver: &str, from_manifest: Option<String>) -> Vec<String> {
             out.push(u);
         }
     }
-    out.push(format!("{}.sha256", release_url_for(ver, HOST_CNB)));
     out.push(format!("{}.sha256", release_url_for(ver, HOST_GITHUB)));
     out.dedup();
     out.retain(|u| !u.is_empty());
@@ -1201,20 +1196,20 @@ mod tests {
     }
 
     #[test]
-    fn package_candidates_carry_both_hosts() {
-        // 清单给的是 GitHub 地址时，也要留 CNB 的路：这台机器连不上 github.com
+    fn package_candidates_carry_the_manifest_and_the_github_template() {
+        // 清单给的是 GitHub 地址：它排第一，模板补一份同版本同名的
         let urls = package_urls(
             "9.9.9",
             Some("https://github.com/x/y/releases/download/v9.9.9/a.zip".into()),
         );
-        assert_eq!(urls.len(), 3, "{:?}", urls);
+        assert_eq!(urls.len(), 2, "{:?}", urls);
         assert!(urls[0].contains("github.com/"));
-        assert!(urls.iter().any(|u| u.contains("cnb.cool/")), "{:?}", urls);
         assert!(urls.iter().all(|u| !u.contains("gitee.com")), "{:?}", urls);
+        assert!(urls.iter().all(|u| !u.contains("cnb.cool/")), "{:?}", urls);
         assert!(urls.iter().all(|u| u.contains("9.9.9")), "{:?}", urls);
-        // 清单没给地址：CNB 在前，GitHub 跟着
+        // 清单没给地址：只剩模板
         let plain = package_urls("9.9.9", None);
-        assert!(plain[0].starts_with("https://cnb.cool/"), "{:?}", plain);
+        assert!(plain[0].starts_with("https://github.com/"), "{:?}", plain);
         let sha = sha_urls("9.9.9", None);
         assert!(sha[0].ends_with(".sha256"), "{:?}", sha);
         assert!(sha.iter().all(|u| u.contains(PLATFORM)), "{:?}", sha);

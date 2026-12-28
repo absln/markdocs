@@ -124,36 +124,13 @@ pwsh -File .\scripts\release.ps1 -Push
 
 ## 镜像
 
-- **Gitee**：`publish` 作业把 `latest.json` / `latest-gitee.json` 提交回默认分支，
-  客户端先读 raw 清单（国内直连 github.com 常常不通），下载地址换成 gitee。
-- **CNB**（三仓同一套）：`sync-cnb.yml` + `.github/scripts/sync-cnb-release.mjs`。
-  `publish` 之后自动跑 `mirror-cnb`：先把分支与 tag 推到 `cnb.cool/<CNB_REPOSITORY>`，
-  再把本次 release 的资产重下一遍、用 CNB 下载地址重出一份 `latest.json`，逐件上传到 CNB release
-  （清单最后传，避免 `latest` 先指到还没传完的包）。GitHub 的 release 始终是权威版本：
-  这一步失败只是镜像落后，客户端会退回 GitHub 清单，同一个 tag 也可以手动重跑 `Sync to CNB`。
-
-  镜像目标已经建好：FastCompare → `cnb.cool/absln/fastcompare`，MarkDocs → `cnb.cool/absln/markdocs`，
-  DbGlass → `cnb.cool/absln/dbglass`（推送不会自动建仓，仓库必须先在 cnb.cool 上存在）。
-  本仓的 `sync-cnb.yml` 与 `.github/scripts/sync-cnb-release.mjs` 已经在位，剩下的只是凭据：
-
-  1. 令牌：<https://cnb.cool/profile/token/create> 新建，勾 `repo-code:rw`（推分支与 tag）
-     与 `repo-release:rw`（传附件）；少了 `repo-code:rw` 会在 push 时直接报
-     `does not have the repo-code:rw scope`；少了 `group-resource:rw` 则无法用开放 API 建仓。
-  2. GitHub 仓库 Settings → Secrets and variables → Actions 加 `CNB_TOKEN` = 该令牌；
-     可选加变量 `CNB_REPOSITORY` 覆盖默认值 `absln/markdocs`。
-
-  没配 `CNB_TOKEN` 时 `sync-cnb.yml` 只打一条 warning 就跳过，不会把发版拖红。
-
-  补发历史版本：Actions → `Sync to CNB` → Run workflow，填 `tag`（如 `v0.2.5`）；
-  或者在任何有网络的机器上本地跑同一条链路——把该 tag 的包和 CNB 版 `latest.json` 放进 `dist/`，然后
-
-  ```
-  CNB_TOKEN=<令牌> CNB_REPOSITORY=absln/markdocs node .github/scripts/sync-cnb-release.mjs \
-    --tag v0.2.5 --name "..." --assets-dir dist
-  ```
-
-  CNB 的两个坑：新建仓库的默认分支是 `main`，而镜像推的是 `master`，开放 API 里没有改默认分支的字段，
-  首次接完要去仓库设置把默认分支换成 `master`；根组织下的仓库不能用开放 API 删除，建错了只能去页面删。
+- **CNB**（`cnb.cool/absln/markdocs`）：只镜像仓库，不镜像 release 资产。分支与 tag 由 CNB 侧
+  自己从 GitHub 同步，GitHub Actions 里没有任何推 CNB 的作业，也不需要 `CNB_TOKEN`。
+- 客户端读 CNB 默认分支根上的清单：
+  `https://cnb.cool/absln/markdocs/-/git/raw/master/latest.json`（匿名可读）。
+  别换成 `api.cnb.cool/.../-/git/raw/...`，那个域对匿名请求返回 401。
+- 清单本身由 `publish` 提交回默认分支（见上一节），CNB 同步过去即可，内容与 GitHub 那份一致。
+- 二进制只在 GitHub Releases 上：安装包候选里没有 CNB 那条，CNB 源只负责更快读到版本号与摘要。
 
 ## 客户端更新源
 
@@ -168,7 +145,7 @@ pwsh -File .\scripts\release.ps1 -Push
 - 选中某一条只是把它排到最前，连不上仍然按顺序换下一条。
 - 选源规则是「取问到的最新的那一份」：某个源说不比本地新时不会就此收工，会继续问后面的源，
   落后的镜像只能把版本抬高、不能把版本拽回去（CNB 镜像滞后时靠 GitHub 那几条兜住）。
-- 安装包候选同样 CNB → GitHub 依次试，清单里给的地址永远排第一。
+- 安装包候选 = 清单里给的地址 + 同版本同名的 GitHub 模板；两者同源，CNB 清单里的地址就是 GitHub。
 - 偏好存在 `ui.txt` 的 `source=`，不认识的值一律当「自动」。
 
 ## 本地与 CI 必须同构
@@ -190,18 +167,6 @@ pwsh -File .\scripts\release.ps1 -Push
 - 老客户端（≤0.2.2）还能从 `Cargo.toml` 的 `[workspace.package] version` 取版本，
   所以**先确认能打包，再改版本号推上去**，否则 master 一改就等于对外宣布有新版本。
 - `package.ps1` 现在只是 `scripts/release.ps1` 的兼容入口（`-SkipBuild` / `-Register` 照旧可用）。
-## 本地镜像 CNB（Secret 没配好时的补救）
-
-CI 的 sync-cnb.yml 需要仓库 Secret CNB_TOKEN。发布机上另有一条不依赖 Secret 的路径：
-
-``powershell
-.\scripts\mirror-cnb.ps1 -Tag v0.2.12
-``
-
-它推分支与 tag、从 GitHub release 补齐 dist/ 里缺的资产、生成 CNB 版 latest.json 并上传。令牌取 -Token → CNB_TOKEN 环境变量 → %USERPROFILE%\.cnb\token。
-
-只能当补救：四平台产物只有 CI 造得出来（本机 elease.ps1 只出 win64），所以资产下载要绕回 GitHub，网络不好时会缺件。真正的解仍是仓库 Secret。
-
 ## macOS 包
 
 - runner 只能用 **`macos-15`**（Apple Silicon）和 **`macos-15-intel`**（Intel）：

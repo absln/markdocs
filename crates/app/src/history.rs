@@ -249,7 +249,10 @@ mod tests {
         assert!(left.len() <= KEEP_MAX);
         assert!(left.len() >= 30, "30 天内的每日快照应保留下来");
         for at in &ats[..KEEP_RECENT] {
-            assert!(left.iter().any(|s| s.at == *at), "最近 {KEEP_RECENT} 份应逐份保留");
+            assert!(
+                left.iter().any(|s| s.at == *at),
+                "最近 {KEEP_RECENT} 份应逐份保留"
+            );
         }
         assert!(
             !left.iter().any(|s| s.at <= now - 31 * 86400),

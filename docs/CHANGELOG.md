@@ -2,6 +2,15 @@
 
 版本号跟着 `Cargo.toml` 走，按 [SemVer](https://semver.org/lang/zh-CN/)：`0.x` 阶段认为「已能日常使用」才发 `1.0`。
 
+## 0.3.14（2026-12-28）
+
+- **表格列宽**：拖列边界改相邻两列的宽度（最小 40px，其余列与表宽不动），鼠标掠过的边界点亮；
+  双击边界回到按内容自适应。只在显示层生效，不写进 `.md`，换文档/重启即复原。
+- **CNB 镜像改为轻量模型**：分支与 tag 由 CNB 侧自己同步，GitHub Actions 不再推 CNB、
+  不再传 release 资产，也不再需要 `CNB_TOKEN`；客户端改成读 CNB 默认分支根上的 `latest.json`
+  （`cnb.cool/absln/markdocs/-/git/raw/master/latest.json`，与 GitHub 那份同内容）。
+  安装包只在 GitHub Releases 上，下载候选去掉已不存在的 CNB 资产地址。
+
 ## 0.3.13（2026-12-28）
 
 - **自动保存**：停手 1.5 秒就把改动写回 `.md`，状态栏随之报「即将自动保存 / 已自动保存」；

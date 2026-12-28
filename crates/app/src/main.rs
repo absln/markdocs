@@ -309,6 +309,18 @@ impl AutoSave {
     }
 }
 
+/// 表格列宽最小像素：再窄就只剩一条竖线，没法点回去
+const COL_MIN: f32 = 40.0;
+
+/// 正在拖的表格列边界：基准列宽和按下的 x 定住，后续全按增量算，
+/// 这样中途卡一下也不会累积漂移。
+struct ColDrag {
+    block: usize,
+    col: usize,
+    base: Vec<f32>,
+    x: f32,
+}
+
 struct MarkDocs {
     editor: Editor,
     focus_handle: FocusHandle,
@@ -354,6 +366,12 @@ struct MarkDocs {
     replace_focus: u8,
     projfind: projfind::ProjFind,
     task_boxes: Vec<(usize, Bounds<Pixels>)>,
+    /// 表格列边界（块下标, 左边列号, 矩形）：躲鼠标上去变宽窄、双击回自适应
+    col_grips: Vec<(usize, usize, Bounds<Pixels>)>,
+    col_hover: Option<(usize, usize)>,
+    col_drag: Option<ColDrag>,
+    /// 上一次按下的列边界，用来认双击（GPUI 不在事件里给 click_count）
+    col_dbl: Option<(std::time::Instant, usize, usize)>,
     /// 代码块头部条，整条 = 折叠/展开
     fold_boxes: Vec<(usize, Bounds<Pixels>)>,
     lang_boxes: Vec<(usize, Bounds<Pixels>)>,
@@ -943,6 +961,7 @@ impl MarkDocs {
         self.task_boxes.clear();
         self.fold_boxes.clear();
         self.lang_boxes.clear();
+        self.col_grips.clear();
         self.lang_menu = None;
         self.image_fail_boxes.clear();
         self.search_open = false;
@@ -3358,6 +3377,36 @@ impl MarkDocs {
             self.toggle_fold_at(idx, cx);
             return;
         }
+        // 表格列边界：按住拖列宽，双击回自适应（不挪光标、不清选区）
+        if let Some((idx, col)) = draw::grip_at(&self.col_grips, e.position) {
+            let now = std::time::Instant::now();
+            let dbl = matches!(self.col_dbl, Some((t, b, c))
+                if b == idx && c == col && now.duration_since(t) < std::time::Duration::from_millis(450));
+            self.col_dbl = if dbl { None } else { Some((now, idx, col)) };
+            if dbl {
+                let blocks = &self.editor.doc.blocks;
+                if self.editor.layout.clear_col_widths(idx, blocks) {
+                    self.status = Some("表格列宽已回到自适应".to_string());
+                    cx.notify();
+                }
+                return;
+            }
+            let base = self
+                .editor
+                .layout
+                .cache_peek(idx)
+                .and_then(|l| l.table.as_ref())
+                .map(|t| t.col_w.clone());
+            if let Some(base) = base {
+                self.col_drag = Some(ColDrag {
+                    block: idx,
+                    col,
+                    base,
+                    x: e.position.x.as_f32(),
+                });
+                return;
+            }
+        }
         self.selecting = true;
         if let Some((block, byte)) = self.hit_test(e.position.x, e.position.y) {
             self.editor.set_caret(block, byte);
@@ -3482,6 +3531,23 @@ impl MarkDocs {
     }
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // 拖表格列边界：相邻两列原地换宽，别的列与总宽都不动
+        if let Some(d) = self.col_drag.as_ref() {
+            let delta = e.position.x.as_f32() - d.x;
+            let (block, col) = (d.block, d.col);
+            let mut w = d.base.clone();
+            if col + 1 < w.len() {
+                let pair = d.base[col] + d.base[col + 1];
+                let left = (d.base[col] + delta).clamp(COL_MIN, pair - COL_MIN);
+                w[col] = left;
+                w[col + 1] = pair - left;
+                let blocks = &self.editor.doc.blocks;
+                if self.editor.layout.set_col_widths(block, w, blocks) {
+                    cx.notify();
+                }
+            }
+            return;
+        }
         // 拖分隔条：面板从窗口左边起算，鼠标 x 就是新宽度
         if self.nav_resizing {
             persist::set_nav_w(e.position.x.as_f32());
@@ -3489,6 +3555,12 @@ impl MarkDocs {
             return;
         }
         if !self.selecting {
+            // 掠过列边界时把这条线点亮，让人知道这里能拖
+            let h = draw::grip_at(&self.col_grips, e.position);
+            if h != self.col_hover {
+                self.col_hover = h;
+                cx.notify();
+            }
             return;
         }
         if let Some((block, byte)) = self.hit_test(e.position.x, e.position.y) {
@@ -3501,6 +3573,7 @@ impl MarkDocs {
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.selecting = false;
+        self.col_drag = None;
         // 拖完才落盘：拖动过程中每帧写文件没必要
         if self.nav_resizing {
             self.nav_resizing = false;
@@ -3522,10 +3595,12 @@ impl MarkDocs {
             .cache_peek(idx)
             .cloned()
             .unwrap_or_else(|| {
-                Arc::new(markdocs_core::layout::layout_block(
+                Arc::new(markdocs_core::layout::layout_block_cols(
                     block,
                     self.editor.layout.metrics(),
                     &[],
+                    true,
+                    self.editor.layout.col_widths(block),
                 ))
             });
         let rel_y = doc_y.as_f32() - block_top;
@@ -4238,6 +4313,10 @@ fn main() {
                         replace_focus: 0,
                         projfind: projfind::ProjFind::default(),
                         task_boxes: Vec::new(),
+                        col_grips: Vec::new(),
+                        col_hover: None,
+                        col_drag: None,
+                        col_dbl: None,
                         fold_boxes: Vec::new(),
                         lang_boxes: Vec::new(),
                         lang_menu: None,
@@ -4632,6 +4711,39 @@ fn main() {
                             }
                             cx.notify();
                         });
+                    }
+                    // 调试入口：MARKDOCS_COLW="1.8" 把第一张表首列拉宽 1.8 倍、末列补差
+                    // （鼠标拖动注入不进来，覆盖后的绘制只能这样截）
+                    if let Ok(spec) = std::env::var("MARKDOCS_COLW") {
+                        if let Ok(f) = spec.trim().parse::<f32>() {
+                            view.update(cx, |v, cx| {
+                                let idx = v
+                                    .editor
+                                    .doc
+                                    .blocks
+                                    .iter()
+                                    .position(|b| b.kind == BlockKind::Table);
+                                let Some(idx) = idx else {
+                                    return;
+                                };
+                                let block = &v.editor.doc.blocks[idx];
+                                let base = v
+                                    .editor
+                                    .layout
+                                    .get(idx, block)
+                                    .table
+                                    .as_ref()
+                                    .map(|t| t.col_w.clone());
+                                if let Some(mut w) = base {
+                                    let pair = w[0] + w[w.len() - 1];
+                                    w[0] = (w[0] * f).min(pair - COL_MIN);
+                                    let last = w.len() - 1;
+                                    w[last] = pair - w[0];
+                                    v.editor.layout.set_col_widths(idx, w, &v.editor.doc.blocks);
+                                    cx.notify();
+                                }
+                            });
+                        }
                     }
                     // 调试入口：MARKDOCS_LANG_MENU="4" 直接把语言菜单摆在某块上（鼠标点不出来）
                     if let Ok(spec) = std::env::var("MARKDOCS_LANG_MENU") {
