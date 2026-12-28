@@ -1,7 +1,6 @@
-//! 时序图：`participant` / `actor` 声明，`A->>B: 文本` 消息，`Note right of A: 文本` 备注。
-//!
-//! 块语法（`loop`/`alt`/`opt`/`end`、`activate`/`deactivate`、`autonumber`）只跳过不建模：
-//! 画出来是「参与者 + 生命线 + 平铺消息」，块边界省略不影响读图。
+//! 时序图：`participant` / `actor` 声明，`A->>B: 文本` 消息，`Note right of A: 文本` 备注，
+//! `loop` / `alt` / `opt` / `par` / `critical` / `break` 块画成带标签的分区框
+//! （`else` 分支用虚线隔开）。`activate` / `deactivate` / `autonumber` 仍只跳过不建模。
 
 use crate::layout::Metrics;
 
@@ -35,12 +34,25 @@ pub enum Item {
 pub struct Seq {
     pub actors: Vec<Actor>,
     pub items: Vec<Item>,
+    /// `loop` / `alt` 这类块：`start`/`end` 是 `items` 的行号区间
+    pub blocks: Vec<Block>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    pub start: usize,
+    pub end: usize,
+    /// 原样的块头（`loop 每天`），画在分区标签页里
+    pub label: String,
+    /// `alt` 的分支分界：行号 + `else 条件`
+    pub else_marks: Vec<(usize, String)>,
 }
 
 const ARROWS: [&str; 6] = ["-->>", "->>", "--x", "-->", "-x", "->"];
 
 pub fn parse(src: &str) -> Option<Seq> {
     let mut s = Seq::default();
+    let mut open: Vec<Block> = Vec::new();
     for (k, line) in src
         .lines()
         .map(str::trim)
@@ -51,22 +63,32 @@ pub fn parse(src: &str) -> Option<Seq> {
             continue;
         }
         let low = line.to_ascii_lowercase();
-        if [
-            "loop ",
-            "alt ",
-            "opt ",
-            "par ",
-            "critical ",
-            "break ",
-            "activate ",
-            "deactivate ",
-            "autonumber",
-            "title ",
-            "rect ",
-            "end",
-        ]
-        .iter()
-        .any(|p| low.starts_with(p))
+        let head = low.split_whitespace().next().unwrap_or("");
+        if matches!(head, "loop" | "alt" | "opt" | "par" | "critical" | "break") {
+            open.push(Block {
+                start: s.items.len(),
+                end: 0,
+                label: line.to_string(),
+                else_marks: Vec::new(),
+            });
+            continue;
+        }
+        if head == "else" {
+            if let Some(top) = open.last_mut() {
+                top.else_marks.push((s.items.len(), line.to_string()));
+            }
+            continue;
+        }
+        if head == "end" {
+            if let Some(mut b) = open.pop() {
+                b.end = s.items.len();
+                s.blocks.push(b);
+            }
+            continue;
+        }
+        if ["activate ", "deactivate ", "autonumber", "title ", "rect "]
+            .iter()
+            .any(|p| low.starts_with(p))
         {
             continue;
         }
@@ -195,6 +217,54 @@ pub fn layout_seq(s: &Seq, metrics: &Metrics, size: f32) -> DBox {
             thick: false,
             fill: false,
         });
+    }
+
+    // 块分区：从块首行上沿包到块尾行下沿，左上角一个标签页；`else` 用虚线隔开
+    let tab_h = line_h * 0.85;
+    let bx0 = (cx
+        .iter()
+        .enumerate()
+        .map(|(i, x)| x - col_w[i] * 0.5)
+        .fold(f32::MAX, f32::min)
+        - size * 0.2)
+        .max(pad * 0.1);
+    let bx1 = (cx
+        .iter()
+        .enumerate()
+        .map(|(i, x)| x + col_w[i] * 0.5)
+        .fold(f32::MIN, f32::max)
+        + size * 0.2)
+        .min(w - pad * 0.1);
+    for blk in &s.blocks {
+        let top = head_h + blk.start as f32 * row_h - tab_h * 0.5;
+        let bot = head_h + blk.end as f32 * row_h + size * 0.15;
+        out.shapes.push(box_shape(bx0, top, bx1 - bx0, bot - top));
+        let lw = (measure(metrics, size * 0.86, &blk.label) + pad * 1.2).min(bx1 - bx0);
+        out.shapes.push(box_shape(bx0, top, lw, tab_h));
+        out.glyphs.push(DGlyph {
+            x: bx0 + pad * 0.5,
+            y: top + tab_h * 0.5 + size * 0.3,
+            text: blk.label.clone(),
+            size: size * 0.86,
+            bold: false,
+        });
+        for (row, label) in &blk.else_marks {
+            let y = head_h + *row as f32 * row_h;
+            out.shapes.push(DShape {
+                pts: vec![(bx0, y), (bx1, y)],
+                closed: false,
+                dashed: true,
+                thick: false,
+                fill: false,
+            });
+            out.glyphs.push(DGlyph {
+                x: bx0 + pad * 0.5,
+                y: y - size * 0.2,
+                text: label.clone(),
+                size: size * 0.82,
+                bold: false,
+            });
+        }
     }
 
     let mut y = head_h;
@@ -348,12 +418,29 @@ mod tests {
     }
 
     #[test]
-    fn blocks_are_skipped_but_notes_kept() {
+    fn blocks_become_partitions_over_the_message_range() {
         let s =
             parse("sequenceDiagram\n loop 每天\n A->>B: 心跳\n end\n Note right of A: 重试三次")
                 .unwrap();
         assert_eq!(s.items.len(), 2);
+        assert_eq!(s.blocks.len(), 1);
+        assert_eq!(s.blocks[0].label, "loop 每天");
+        assert_eq!((s.blocks[0].start, s.blocks[0].end), (0, 1));
         assert!(matches!(s.items[1], Item::Note { .. }));
+    }
+
+    #[test]
+    fn alt_records_else_marks() {
+        let s = parse(
+            "sequenceDiagram\n alt 成功\n A->>B: 200\n else 失败\n A->>B: 500\n end",
+        )
+        .unwrap();
+        assert_eq!(s.blocks.len(), 1);
+        assert_eq!(s.blocks[0].else_marks.len(), 1);
+        assert_eq!(s.blocks[0].else_marks[0].0, 1);
+        let b = layout_seq(&s, &m(), 16.0);
+        assert!(b.glyphs.iter().any(|g| g.text == "alt 成功"));
+        assert!(b.glyphs.iter().any(|g| g.text == "else 失败"));
     }
 
     #[test]

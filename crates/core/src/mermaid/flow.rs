@@ -384,6 +384,42 @@ pub fn layout(src: &str, metrics: &Metrics, size: f32) -> Option<DBox> {
     Some(layout_graph(&g, metrics, size))
 }
 
+/// DFS 找回边（回到递归栈里的节点）：分层时跳过它们，图里有环也能收敛
+fn back_edges(n: usize, edges: &[Edge]) -> Vec<bool> {
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, e) in edges.iter().enumerate() {
+        adj[e.from].push(i);
+    }
+    let mut state = vec![0u8; n]; // 0 未访 1 在栈上 2 已完成
+    let mut back = vec![false; edges.len()];
+    for s in 0..n {
+        if state[s] != 0 {
+            continue;
+        }
+        let mut stack: Vec<(usize, usize)> = vec![(s, 0)];
+        state[s] = 1;
+        while let Some(&(u, k)) = stack.last() {
+            if k < adj[u].len() {
+                stack.last_mut().unwrap().1 = k + 1;
+                let ei = adj[u][k];
+                let v = edges[ei].to;
+                match state[v] {
+                    0 => {
+                        state[v] = 1;
+                        stack.push((v, 0));
+                    }
+                    1 => back[ei] = true,
+                    _ => {}
+                }
+            } else {
+                state[u] = 2;
+                stack.pop();
+            }
+        }
+    }
+    back
+}
+
 pub fn layout_graph(g: &Graph, metrics: &Metrics, size: f32) -> DBox {
     let scale = size / metrics.font_size.max(1.0);
     let measure = |s: &str| -> f32 {
@@ -423,12 +459,17 @@ pub fn layout_graph(g: &Graph, metrics: &Metrics, size: f32) -> DBox {
         })
         .collect();
 
-    // 2. 分层：最长路径（环形图靠迭代上限收敛）
+    // 2. 分层：先剔掉回边（状态图常有环，环上直推最长路径会把层号抬到 n 层，
+    //    节点全挤到最后几层），剩下的 DAG 上跑最长路径
     let n = g.nodes.len();
+    let back = back_edges(n, &g.edges);
     let mut layer = vec![0usize; n];
     for _ in 0..n {
         let mut changed = false;
-        for e in &g.edges {
+        for (i, e) in g.edges.iter().enumerate() {
+            if back[i] {
+                continue;
+            }
             if layer[e.to] < layer[e.from] + 1 {
                 layer[e.to] = layer[e.from] + 1;
                 changed = true;

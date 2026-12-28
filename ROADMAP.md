@@ -24,9 +24,9 @@ kit 下拉、两个是 / 否项是 kit 开关），对话框已全部由 `Root` 
 
 ## 四、写作能力
 
-5. **Mermaid 新图种**：`sequenceDiagram` / `classDiagram` / `gantt` / `pie` 与 `subgraph` 分组
-   已做（0.3.17，`crates/core/src/mermaid/` 按图种分模块）；状态图 / ER 图 / 时序图的
-   `loop`/`alt` 分块框仍缺。
+5. **Mermaid 图种**：`sequenceDiagram` / `classDiagram` / `gantt` / `pie` / `subgraph`、
+   状态图、ER 图与时序图的 `loop`/`alt` 分块框都已做（0.3.17，`crates/core/src/mermaid/`
+   按图种分模块）；剩 `journey`、`mindmap` 这类长尾图种按需再补。
 6. **公式扩展**：重音符号与横线、`\begin{aligned}` / `cases` / `matrix` 系列环境、
    `\left(...\right)` 括号自动长高都已做（0.3.17）；剩 `\substack`、上下标自动错位这类细节。
 7. **导出增强**：导出 HTML 里带上 Mermaid 图与公式渲染（0.3.17 已做，单篇 / 打印 / 站点页

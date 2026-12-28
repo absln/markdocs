@@ -5,10 +5,12 @@
 //! 不认图种。
 
 mod class;
+mod er;
 mod flow;
 mod gantt;
 mod pie;
 mod seq;
+mod state;
 
 use crate::layout::Metrics;
 
@@ -61,6 +63,8 @@ pub fn layout(src: &str, metrics: &Metrics, size: f32) -> Option<DBox> {
     {
         "sequencediagram" => seq::layout(src, metrics, size),
         "classdiagram" => class::layout(src, metrics, size),
+        "statediagram" | "statediagram-v2" => state::layout(src, metrics, size),
+        "erdiagram" => er::layout(src, metrics, size),
         "gantt" => gantt::layout(src, metrics, size),
         "pie" => pie::layout(src, metrics, size),
         _ => flow::layout(src, metrics, size),
@@ -87,6 +91,8 @@ mod tests {
             "gantt\n 甲 : 2024-01-01, 2d",
             "sequenceDiagram\n A->>B: hi",
             "classDiagram\n A <|-- B",
+            "stateDiagram-v2\n A --> B",
+            "erDiagram\n A ||--o{ B : has",
             "graph TD\n A --> B",
             "flowchart LR\n A --> B",
         ];
