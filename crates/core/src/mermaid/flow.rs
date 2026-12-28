@@ -1,23 +1,11 @@
-//! Mermaid flowchart 的一个子集：解析 + 分层布局。
-//!
-//! 和 `math.rs` 一样，这里不引任何外部渲染器——不跑 Node、不调 `mmdc`、不拼 SVG 字符串。
-//! Mermaid 的图谱结构本来就简单（节点 + 有向边），画图只要两件事：
-//! 分层（谁在谁下面）和摆位（同层怎么排、边怎么绕）。这两件事都能纯函数算完，
-//! 于是排版进核心库、可以单测，视图层只管把矩形/折线/字画出去。
-//!
-//! 支持的语法（够覆盖日常笔记）：
-//! - 图头：`graph TD` / `graph TB` / `graph BT` / `graph LR` / `graph RL`，`flowchart` 同义；
-//! - 节点：`A[文字]` 矩形、`A(文字)` 圆角、`A{文字}` 菱形、`A((文字))` 圆、`A>文字]` 尖角；
-//! - 边：`-->`、`---`、`-.->`、`-.-`、`==>`、`===`，以及 `A -- 文字 --> B` / `A -->|文字| B`；
-//! - 文本换行：`<br/>`。
-//!
-//! 明确不做：`subgraph`、`classDef`/`style`/`click`、`sequenceDiagram` 等其它图种
-//! （这些行会被跳过，不影响其它语句）。认不出的语法就当图表画不出来，退回显示源码。
+//! Mermaid flowchart：解析 + 分层布局。
 
 use std::collections::HashMap;
 
 use crate::layout::Metrics;
 use crate::model::Style;
+
+use super::{DBox, DGlyph, DShape};
 
 // ---------- 语法树 ----------
 
@@ -67,6 +55,14 @@ pub struct Graph {
     pub dir: Dir,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    /// `subgraph 名字 … end` 的成员（节点下标），画成虚线框
+    pub groups: Vec<Group>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub name: String,
+    pub members: Vec<usize>,
 }
 
 // ---------- 解析 ----------
@@ -83,13 +79,25 @@ pub fn parse(src: &str) -> Option<Graph> {
         dir,
         nodes: Vec::new(),
         edges: Vec::new(),
+        groups: Vec::new(),
     };
     let mut named: HashMap<String, usize> = HashMap::new();
+    let mut open: Vec<usize> = Vec::new();
     for line in lines {
+        if let Some(rest) = line.strip_prefix("subgraph") {
+            g.groups.push(Group {
+                name: group_name(rest),
+                members: Vec::new(),
+            });
+            open.push(g.groups.len() - 1);
+            continue;
+        }
+        if line == "end" {
+            open.pop();
+            continue;
+        }
         // 这些是 Mermaid 的装饰性语句，跳过即可
         if [
-            "subgraph",
-            "end",
             "classDef",
             "class ",
             "style ",
@@ -105,7 +113,7 @@ pub fn parse(src: &str) -> Option<Graph> {
         for stmt in line.split(';') {
             let stmt = stmt.trim();
             if !stmt.is_empty() {
-                parse_statement(stmt, &mut g, &mut named);
+                parse_statement(stmt, &mut g, &mut named, open.last().copied());
             }
         }
     }
@@ -132,7 +140,12 @@ fn parse_head(line: &str) -> Option<Dir> {
 }
 
 /// 一条语句：`A[文字] --> B(文字) -->|标签| C`
-fn parse_statement(stmt: &str, g: &mut Graph, named: &mut HashMap<String, usize>) {
+fn parse_statement(
+    stmt: &str,
+    g: &mut Graph,
+    named: &mut HashMap<String, usize>,
+    group: Option<usize>,
+) {
     let c: Vec<char> = stmt.chars().collect();
     let mut i = 0usize;
     let mut last: Option<usize> = None;
@@ -154,7 +167,7 @@ fn parse_statement(stmt: &str, g: &mut Graph, named: &mut HashMap<String, usize>
                 None => eat_label(&c, &mut i),
             };
             i = skip_ws(&c, i);
-            match eat_node(&c, &mut i, g, named) {
+            match eat_node(&c, &mut i, g, named, group) {
                 Some(to) => {
                     g.edges.push(Edge {
                         from,
@@ -168,7 +181,7 @@ fn parse_statement(stmt: &str, g: &mut Graph, named: &mut HashMap<String, usize>
                 }
                 None => return,
             }
-        } else if let Some(idx) = eat_node(&c, &mut i, g, named) {
+        } else if let Some(idx) = eat_node(&c, &mut i, g, named, group) {
             last = Some(idx);
         } else {
             // 认不出的东西：跳过这个 token，别把整段语句丢掉
@@ -195,6 +208,7 @@ fn eat_node(
     i: &mut usize,
     g: &mut Graph,
     named: &mut HashMap<String, usize>,
+    group: Option<usize>,
 ) -> Option<usize> {
     let start = *i;
     let mut id = String::new();
@@ -277,7 +291,26 @@ fn eat_node(
         }
         n.shape = shape;
     }
+    if let Some(gi) = group {
+        let m = &mut g.groups[gi].members;
+        if !m.contains(&idx) {
+            m.push(idx);
+        }
+    }
     Some(idx)
+}
+
+/// `subgraph 名字` / `subgraph id["名字"]`
+fn group_name(rest: &str) -> String {
+    let t = rest.trim();
+    match t.find('[') {
+        Some(p) => t[p + 1..]
+            .trim_end_matches(']')
+            .trim()
+            .trim_matches('"')
+            .to_string(),
+        None => t.to_string(),
+    }
 }
 
 fn unquote(s: &str) -> String {
@@ -339,42 +372,6 @@ fn eat_label(c: &[char], i: &mut usize) -> Option<String> {
     }
     None
 }
-
-// ---------- 布局结果 ----------
-
-/// 一段折线；`closed` 为真时首尾相连（矩形、菱形、箭头的三角）
-#[derive(Clone, Debug, PartialEq)]
-pub struct DShape {
-    pub pts: Vec<(f32, f32)>,
-    pub closed: bool,
-    pub dashed: bool,
-    /// 粗线（`==>` 用）
-    pub thick: bool,
-    /// 实心填充（只有箭头三角用；节点和边都是描边）
-    pub fill: bool,
-}
-
-/// 一段文字，`y` 是基线
-#[derive(Clone, Debug, PartialEq)]
-pub struct DGlyph {
-    pub x: f32,
-    pub y: f32,
-    pub text: String,
-    pub size: f32,
-    pub bold: bool,
-}
-
-/// 整张图的排版结果。坐标系是「块内左上角为原点、y 向下」，
-/// 和 `math.rs` 的基线坐标系不同——图里全是矩形和折线，顶部坐标更顺手。
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct DBox {
-    pub w: f32,
-    pub h: f32,
-    pub shapes: Vec<DShape>,
-    pub glyphs: Vec<DGlyph>,
-}
-
-// ---------- 布局 ----------
 
 const PAD_X: f32 = 14.0;
 const PAD_Y: f32 = 9.0;
@@ -502,6 +499,28 @@ pub fn layout_graph(g: &Graph, metrics: &Metrics, size: f32) -> DBox {
         shapes: Vec::new(),
         glyphs: Vec::new(),
     };
+
+    // 3.5 分组框：按成员包围盒外扩；嵌套组按声明顺序逐层再外扩一圈。
+    // 框会伸到画布左上外面，所以先记下来，等整张图画完统一平移
+    let mut group_rects: Vec<(f32, f32, f32, f32, String)> = Vec::new();
+    for (k, grp) in g.groups.iter().enumerate() {
+        if grp.members.is_empty() {
+            continue;
+        }
+        let pad = 12.0 + 8.0 * k as f32;
+        let (mut a0, mut a1) = (f32::MAX, f32::MIN);
+        let (mut b0, mut b1) = (f32::MAX, f32::MIN);
+        for &i in &grp.members {
+            a0 = a0.min(a_of[i]);
+            a1 = a1.max(a_of[i] + dims[i].0);
+            b0 = b0.min(b_of[i]);
+            b1 = b1.max(b_of[i] + dims[i].1);
+        }
+        let (x0, y0) = coord(a0 - pad, b0 - pad);
+        let (x1, y1) = coord(a1 + pad, b1 + pad + line_h * 1.2);
+        let (x, y) = (x0.min(x1), y0.min(y1));
+        group_rects.push((x, y, (x1 - x0).abs(), (y1 - y0).abs(), grp.name.clone()));
+    }
 
     // 4. 节点轮廓 + 文字
     for (i, node) in g.nodes.iter().enumerate() {
@@ -647,6 +666,51 @@ pub fn layout_graph(g: &Graph, metrics: &Metrics, size: f32) -> DBox {
                 y: mp.1 - size * 0.25,
                 text: lab.clone(),
                 size: s,
+                bold: false,
+            });
+        }
+    }
+
+    // 6. 分组框：整幅图先按框向外平移（框可能伸到左上外面），再补画框与组名
+    if let Some((min_x, min_y)) = group_rects
+        .iter()
+        .map(|(x, y, _, _, _)| (*x, *y))
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))
+    {
+        let (dx, dy) = (min_x.min(0.0), min_y.min(0.0));
+        if dx < 0.0 || dy < 0.0 {
+            for s in &mut out.shapes {
+                for p in &mut s.pts {
+                    p.0 -= dx;
+                    p.1 -= dy;
+                }
+            }
+            for g in &mut out.glyphs {
+                g.x -= dx;
+                g.y -= dy;
+            }
+            out.w -= dx;
+            out.h -= dy;
+            for r in &mut group_rects {
+                r.0 -= dx;
+                r.1 -= dy;
+            }
+        }
+    }
+    for (x, y, bw, bh, name) in group_rects {
+        out.shapes.push(DShape {
+            pts: vec![(x, y), (x + bw, y), (x + bw, y + bh), (x, y + bh)],
+            closed: true,
+            dashed: true,
+            thick: false,
+            fill: false,
+        });
+        if !name.is_empty() {
+            out.glyphs.push(DGlyph {
+                x: x + 6.0,
+                y: y + line_h * 0.85,
+                text: name,
+                size: size * 0.88,
                 bold: false,
             });
         }
@@ -816,6 +880,27 @@ mod tests {
         let (fail, pass) = (find("失败"), find("通过"));
         // 两个标签不能挤在同一点（之前就是都用了「整条折线中点」）
         assert!((fail.y - pass.y).abs() > 1.0 || (fail.x - pass.x).abs() > 1.0);
+    }
+
+    #[test]
+    fn subgraph_members_are_boxed() {
+        let g = parse("graph TD\n subgraph 后端\n  A --> B\n end\n C --> A").unwrap();
+        assert_eq!(g.groups.len(), 1);
+        assert_eq!(g.groups[0].name, "后端");
+        assert_eq!(g.groups[0].members.len(), 2);
+        // C 在 subgraph 之外，不该进组
+        assert_eq!(g.nodes.len(), 3);
+        let b = layout_graph(&g, &m(), 16.0);
+        let dashed = b.shapes.iter().filter(|s| s.closed && s.dashed).count();
+        assert_eq!(dashed, 1);
+        // 组框不能伸到画布外面
+        let min = b
+            .shapes
+            .iter()
+            .flat_map(|s| s.pts.iter())
+            .map(|p| p.0.min(p.1))
+            .fold(f32::MAX, f32::min);
+        assert!(min >= -0.01, "有坐标落在画布外：{min}");
     }
 
     #[test]

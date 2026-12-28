@@ -292,13 +292,23 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
             }
             out
         };
-        let zip_url = urls
+        let pick = urls
             .iter()
             .find(|u| asset_is_for_this_platform(u))
             .or_else(|| urls.iter().find(|u| is_archive(u)))
-            .or_else(|| urls.first())
-            .cloned();
-        let digest = json_str(text, "digest").filter(|d| d.starts_with("sha256:"));
+            .or_else(|| urls.first());
+        let zip_url = pick.cloned();
+        // 摘要是每个 asset 自带的那份，必须和挑中的 url 出自同一块：
+        // 直接取全文第一个 `digest` 会拿到 assets[0]（linux-arm64）的哈希，
+        // 和本平台的包对不上，升级就永远卡在「校验不通过」
+        let digest = pick
+            .and_then(|u| {
+                let at = text.find(u.as_str())?;
+                let tail = &text[at..];
+                let end = tail.find("\"name\"").unwrap_or(tail.len());
+                json_str(&tail[..end], "digest")
+            })
+            .filter(|d| d.starts_with("sha256:"));
         return Ok(Manifest {
             version,
             zip_url,
@@ -1150,6 +1160,20 @@ mod tests {
         assert!(m.zip_url.unwrap().ends_with("MarkDocs-0.3.0-win64.zip"));
         assert_eq!(m.sha_url, None);
         assert_eq!(m.digest.as_deref(), Some("sha256:3f1c0d"));
+    }
+
+    #[test]
+    fn schema1_digest_belongs_to_the_picked_asset() {
+        // 真清单里 assets 按平台排，第一个是 linux-arm64：摘要必须跟着挑中的那份走
+        let text = format!(
+            r#"{{"schema":1,"releases":[{{"version":"0.3.16","assets":[
+  {{"name":"MarkDocs-0.3.16-linux-arm64.tar.gz","url":"https://e.test/MarkDocs-0.3.16-linux-arm64.tar.gz","digest":"sha256:aaaa"}},
+  {{"name":"MarkDocs-0.3.16-{PLATFORM}.zip","url":"https://e.test/MarkDocs-0.3.16-{PLATFORM}.zip","digest":"sha256:bbbb"}}]}}]}}"#
+        );
+        let m = parse_manifest(&text).unwrap();
+        let url = m.zip_url.as_deref().unwrap();
+        assert!(url.contains(PLATFORM) && url.ends_with(".zip"), "{url}");
+        assert_eq!(m.digest.as_deref(), Some("sha256:bbbb"));
     }
 
     #[test]
