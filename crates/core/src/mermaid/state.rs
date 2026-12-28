@@ -36,7 +36,7 @@ pub fn parse(src: &str) -> Option<Graph> {
         if let Some(rest) = line.strip_prefix("state ") {
             // `state 名字`、`state 名字 {`、`state 名字 : 描述`
             let name = rest
-                .split(|c: char| c == '{' || c == ':')
+                .split(['{', ':'])
                 .next()
                 .unwrap_or("")
                 .trim();

@@ -2778,6 +2778,18 @@ mod tests {
     }
 
     #[test]
+    fn zero_delay_settle_reveals_on_the_editing_version() {
+        // 同帧揭示：不拨时间，编辑完立刻就能收标记
+        let mut e = Editor::from_markdown("前缀\n\n后段\n");
+        e.set_caret(0, 6);
+        e.insert_text("**加粗**");
+        e.settle_idle(std::time::Duration::ZERO);
+        let b = &e.doc.blocks[0];
+        assert_eq!(b.text, "前缀加粗");
+        assert_eq!(e.caret.byte, 12);
+    }
+
+    #[test]
     fn caret_remap_walks_markers_out_of_the_way() {
         assert_eq!(remap_caret("a**b**c", "abc", 0), Some(0));
         assert_eq!(remap_caret("a**b**c", "abc", 3), Some(1)); // 在 b 前面

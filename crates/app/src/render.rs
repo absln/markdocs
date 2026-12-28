@@ -72,10 +72,9 @@ impl Render for MarkDocs {
         // 光标换块了：把刚离开的那一块重新解析一遍（`**粗体**` 变加粗、
         // 段首 `# ` 变标题）。放在绘制之前，本帧画出来的就是渲染后的样子
         self.editor.settle_active();
-        // 停手 400ms 就把光标这块也重新解析一遍（打一半不算，等收尾）：
-        // 这样打完 `**粗体**` 不用点别处，当场就变成加粗
-        self.editor
-            .settle_idle(std::time::Duration::from_millis(400));
+        // 光标这块每次编辑后立即重新解析（同帧揭示，对齐 Typora）：
+        // 未闭合的 `**粗` 解析器仍当字面，不会提前显形，只是闭合那一刻当场生效
+        self.editor.settle_idle(std::time::Duration::ZERO);
         // 打字机模式：光标换段就把那一段滚到视口正中（同一段内不反复拉扯，
         // 手动滚轮也照常能滚走，只有真的换段才回中）
         if crate::persist::typewriter() {

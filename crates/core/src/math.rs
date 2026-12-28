@@ -903,8 +903,10 @@ fn layout_inner(e: &MExpr, ctx: &Ctx, size: f32) -> MBox {
                     col_w[j] = col_w[j].max(c.w);
                 }
             }
-            let mut out = MBox::default();
-            out.w = col_w.iter().sum::<f32>() + gap * ncols.saturating_sub(1) as f32;
+            let mut out = MBox {
+                w: col_w.iter().sum::<f32>() + gap * ncols.saturating_sub(1) as f32,
+                ..MBox::default()
+            };
             let mut baseline = 0.0f32;
             let mut prev_desc = 0.0f32;
             for (ri, r) in laid.iter().enumerate() {

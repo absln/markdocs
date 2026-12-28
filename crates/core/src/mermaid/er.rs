@@ -171,7 +171,7 @@ pub fn layout(src: &str, metrics: &Metrics, size: f32) -> Option<DBox> {
 
     let n = ents.len();
     let cols = (n as f32).sqrt().ceil().max(1.0) as usize;
-    let rows = (n + cols - 1) / cols;
+    let rows = n.div_ceil(cols);
     let mut col_w = vec![0.0f32; cols];
     for (i, d) in dims.iter().enumerate() {
         let c = i % cols;
