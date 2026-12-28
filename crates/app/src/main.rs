@@ -4785,6 +4785,25 @@ fn main() {
                             });
                         }
                     }
+                    // 调试入口：MARKDOCS_SEL="1:0:40" 设置一段选区（块:起字节:止字节）。
+                    // 物理拖选进不来，选区高亮只能这样看
+                    if let Ok(spec) = std::env::var("MARKDOCS_SEL") {
+                        let parts: Vec<&str> = spec.split(':').collect();
+                        if parts.len() == 3 {
+                            if let (Ok(b), Ok(f), Ok(t)) = (
+                                parts[0].parse::<usize>(),
+                                parts[1].parse::<usize>(),
+                                parts[2].parse::<usize>(),
+                            ) {
+                                view.update(cx, |v, cx| {
+                                    v.editor.anchor =
+                                        Some(markdocs_core::Caret { block: b, byte: f });
+                                    v.editor.caret = markdocs_core::Caret { block: b, byte: t };
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    }
                     // 调试入口：MARKDOCS_FOLD="0,3" 启动即折叠这些代码块（鼠标点击注入不进来，
                     // 折叠态只能这样截图）；MARKDOCS_LANG="0=rust,2=sql" 启动即给这些块换语言
                     if let Ok(spec) = std::env::var("MARKDOCS_FOLD") {

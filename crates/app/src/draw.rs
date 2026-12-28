@@ -888,23 +888,31 @@ impl Element for DocElement {
                 if let Some(sel) = plan.selection.iter().find(|s| s.block == br.idx) {
                     let start = sel.range.start.min(br.text.len());
                     let end = sel.range.end.min(br.text.len());
-                    let (r0, c0, o0) = markdocs_core::layout::TableLayout::cell_at(&br.text, start);
-                    let (r1, c1, o1) = markdocs_core::layout::TableLayout::cell_at(&br.text, end);
-                    let (dy0, x0) =
-                        t.geo
-                            .caret_in_cell(r0, c0, o0, &layout_metrics, t.grid.align_of(c0));
-                    let (dy1, x1) =
-                        t.geo
-                            .caret_in_cell(r1, c1, o1, &layout_metrics, t.grid.align_of(c1));
-                    let top = br.top + dy0;
-                    let bottom = br.top + dy1 + t.geo.cell_lh;
-                    bgs.push(fill(
-                        Bounds::new(
-                            point(content_x + px(x0.min(x1)), bounds.top() + px(top)),
-                            size(px((x1 - x0).abs().max(2.0)), px((bottom - top).max(2.0))),
-                        ),
-                        rgb(th().selection),
-                    ));
+                    let (r0, c0, _) = markdocs_core::layout::TableLayout::cell_at(&br.text, start);
+                    let (r1, c1, _) = markdocs_core::layout::TableLayout::cell_at(&br.text, end);
+                    // 一格一块底色、逐行铺：跨行拖选时看到的是整行连成的带，
+                    // 而不是从起点斜切到终点的一块。
+                    for r in r0..=r1.min(t.geo.rows.saturating_sub(1)) {
+                        let y = br.top + t.geo.row_top(r);
+                        let h = t.geo.row_hs.get(r).copied().unwrap_or(t.geo.row_h);
+                        let lo = if r == r0 { c0 } else { 0 };
+                        let hi = if r == r1 {
+                            c1.min(t.geo.col_w.len().saturating_sub(1))
+                        } else {
+                            t.geo.col_w.len().saturating_sub(1)
+                        };
+                        for c in lo..=hi {
+                            let x = t.geo.col_x.get(c).copied().unwrap_or(0.0);
+                            let w = t.geo.col_w.get(c).copied().unwrap_or(0.0);
+                            bgs.push(fill(
+                                Bounds::new(
+                                    point(content_x + px(x), bounds.top() + px(y)),
+                                    size(px(w.max(2.0)), px(h.max(2.0))),
+                                ),
+                                rgb(th().selection),
+                            ));
+                        }
+                    }
                 }
                 continue;
             }
