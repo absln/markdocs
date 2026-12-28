@@ -50,13 +50,16 @@ impl Render for MarkDocs {
             update::Phase::Downloading { .. } => {
                 let (got, total) = update::progress();
                 let label = match total {
-                    Some(t) if t > 0 => format!("⤓ {}%", got * 100 / t),
-                    _ => "⤓ 下载中".to_string(),
+                    Some(t) if t > 0 => format!("更新中 {}%", got * 100 / t),
+                    _ => "更新中".to_string(),
                 };
-                (Some(label), th().muted, 84.0, false)
+                (Some(label), th().muted, 96.0, false)
             }
             update::Phase::Failed { .. } => (Some("⚠ 重试".to_string()), th().muted, 68.0, true),
-            _ => (None, th().muted, 0.0, false),
+            update::Phase::Checking => (Some("⤓ 检查中".to_string()), th().muted, 84.0, false),
+            // 没有更新也留一个常驻入口（只一个图标，不挤标签区）：点一下即检查
+            update::Phase::UpToDate { .. } => (Some("⤓".to_string()), th().muted, 40.0, true),
+            update::Phase::Idle => (Some("⤓".to_string()), th().muted, 40.0, true),
         };
         let right_w = window_chrome::BUTTONS_W + window_chrome::ICON_BTN_W * 2.0 + upd_w;
         let f32_w = f32::from(bar_w);
@@ -491,7 +494,9 @@ impl Render for MarkDocs {
                                                         update::Phase::Ready { .. } => {
                                                             this.install_update(cx)
                                                         }
-                                                        update::Phase::Failed { .. } => {
+                                                        update::Phase::Failed { .. }
+                                                        | update::Phase::UpToDate { .. }
+                                                        | update::Phase::Idle => {
                                                             this.check_update(cx)
                                                         }
                                                         _ => {}
