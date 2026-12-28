@@ -59,6 +59,8 @@ pub(crate) struct RenderCtx<'a> {
     pub wiki: Option<(&'a WikiTable, &'a dyn Fn(usize) -> String)>,
     /// 严格 XHTML（空洞元素自闭合）
     pub xhtml: bool,
+    /// mermaid 代码块是否交给前端脚本画图（EPUB 包内没有脚本，只能留源码）
+    pub mermaid: bool,
     /// 相对 `.md` 链接怎么落
     pub md_links: MdLink<'a>,
 }
@@ -70,6 +72,7 @@ impl RenderCtx<'static> {
             drop_missing_images: false,
             wiki: None,
             xhtml: false,
+            mermaid: false,
             md_links: MdLink::Keep,
         }
     }
@@ -97,15 +100,35 @@ pub(crate) fn link_file_name(href: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// 单页 HTML 打开就有的渲染脚本：公式（KaTeX）与 mermaid 图。
+/// 走 CDN 而不是内联，是因为两者加起来几 MB，塞进每份产物不划算；
+/// 没网时公式与图退化成原文，正文照样能读。
+pub(crate) const HEAD_SCRIPTS: &str = "\
+<link rel=\"stylesheet\" href=\"https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.9/katex.min.css\">\n\
+<script defer src=\"https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.9/katex.min.js\"></script>\n\
+<script defer src=\"https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js\"></script>\n\
+<script defer src=\"https://cdn.bootcdn.net/ajax/libs/mermaid/10.9.0/mermaid.min.js\"></script>\n\
+<script>document.addEventListener(\"DOMContentLoaded\",function(){\
+if(window.renderMathInElement)renderMathInElement(document.body,{delimiters:[\
+{left:\"\\\\[\",right:\"\\\\]\",display:true},{left:\"\\\\(\",right:\"\\\\)\",display:false}]});\
+if(window.mermaid)mermaid.initialize({startOnLoad:true});});</script>\n";
+
 /// 生成完整 HTML 文件（带 `<head>` 和内联样式）。
 pub fn to_html(doc: &Document, title: &str) -> String {
-    let body = body_html(doc);
+    let body = body_html_ctx(
+        doc,
+        &RenderCtx {
+            mermaid: true,
+            ..RenderCtx::plain()
+        },
+    );
     format!(
         "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-<title>{title}</title>\n<style>\n{style}</style>\n</head>\n<body>\n<main>\n{body}</main>\n</body>\n</html>\n",
+<title>{title}</title>\n<style>\n{style}</style>\n{scripts}</head>\n<body>\n<main>\n{body}</main>\n</body>\n</html>\n",
         title = escape(title),
         style = CSS,
+        scripts = HEAD_SCRIPTS,
         body = body
     )
 }
@@ -221,8 +244,19 @@ fn block_html(b: &Block, kind: &BlockKind, ctx: &RenderCtx) -> String {
             escape(&crate::inline::callout_title(b))
         ),
         BlockKind::CodeFence(lang) => {
-            let cls = match lang {
-                Some(l) => format!(" class=\"language-{}\"", escape(l.as_str())),
+            // 语言名以 fence 原文为准：`Lang` 只归了高亮档位，认不出的语言名字会丢
+            let name = b
+                .fence_info
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| lang.map(|l| l.as_str()).filter(|s| !s.is_empty()));
+            // mermaid 块交给前端画图：源码放进 `<pre class="mermaid">`，脚本按类名接管
+            if ctx.mermaid && name.is_some_and(|n| n.eq_ignore_ascii_case("mermaid")) {
+                return format!("<pre class=\"mermaid\">{}</pre>\n", escape(&b.text));
+            }
+            let cls = match name {
+                Some(l) => format!(" class=\"language-{}\"", escape(l)),
                 None => String::new(),
             };
             format!("<pre><code{cls}>{}</code></pre>\n", escape(&b.text))
@@ -794,5 +828,17 @@ mod tests {
         // `Block` 在上面 block_html 用到，这条只是提醒别把 import 删了
         let b = Block::new(1, BlockKind::Paragraph, "x");
         assert!(block_html(&b, &b.kind, &RenderCtx::plain()).contains("<p>x</p>"));
+    }
+
+    #[test]
+    fn html_export_hands_mermaid_and_math_to_frontend() {
+        let d = doc("```mermaid\ngraph TD\nA-->B\n```\n\n$$x^2$$\n");
+        let html = to_html(&d, "t");
+        assert!(html.contains("<pre class=\"mermaid\">graph TD"), "{html}");
+        assert!(html.contains("katex.min.js"), "{html}");
+        assert!(html.contains("mermaid.min.js"), "{html}");
+        // 没脚本的产物里 mermaid 还是普通代码块
+        let plain = body_html(&d);
+        assert!(plain.contains("language-mermaid"), "{plain}");
     }
 }

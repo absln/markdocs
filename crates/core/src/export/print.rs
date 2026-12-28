@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use super::book::{WikiTable, bundle_images};
-use super::{Book, CSS, Chapter, MdLink, RenderCtx, body_html_ctx, escape};
+use super::{Book, CSS, Chapter, HEAD_SCRIPTS, MdLink, RenderCtx, body_html_ctx, escape};
 use crate::model::BlockKind;
 
 fn lang_of(book: &Book) -> &str {
@@ -91,6 +91,7 @@ pub(crate) fn print_html(book: &Book) -> String {
         xhtml: false,
         // 单文件里没有对应页，相对 .md 链接降级成纯文本
         md_links: MdLink::Drop,
+        mermaid: true,
     };
 
     let mut sections = String::new();
@@ -126,12 +127,13 @@ pub(crate) fn print_html(book: &Book) -> String {
     format!(
         "<!DOCTYPE html>\n<html lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-<title>{title}</title>\n<style>\n{css}\n{extra}</style>\n</head>\n<body>\n<main>\n\
+<title>{title}</title>\n<style>\n{css}\n{extra}</style>\n{scripts}</head>\n<body>\n<main>\n\
 <h1 class=\"book-title\">{title}</h1>\n{byline}{sections}</main>\n</body>\n</html>\n",
         lang = escape(lang_of(book)),
         title = escape(&title),
         css = CSS,
         extra = PRINT_EXTRA,
+        scripts = HEAD_SCRIPTS,
         byline = byline,
         sections = sections
     )

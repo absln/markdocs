@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use super::CSS;
 use super::book::{WikiTable, bundle_images};
-use super::{Book, Chapter, ExportBundle, MdLink, RenderCtx, body_html_ctx, escape};
+use super::{Book, Chapter, ExportBundle, HEAD_SCRIPTS, MdLink, RenderCtx, body_html_ctx, escape};
 
 fn lang_of(book: &Book) -> &str {
     let l = book.language.trim();
@@ -79,6 +79,7 @@ pub(crate) fn build(book: &Book) -> ExportBundle {
         wiki: Some((&wiki, &href_of)),
         xhtml: false,
         md_links: MdLink::Remap(&md_href),
+        mermaid: true,
     };
 
     for (i, ch) in chapters.iter().enumerate() {
@@ -174,10 +175,11 @@ fn chapter_page(book: &Book, titles: &[String], idx: usize, body: &str) -> Strin
     format!(
         "<!DOCTYPE html>\n<html lang=\"{lang}\">\n<head>\n<meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-<title>{chapter} · {book}</title>\n<link rel=\"stylesheet\" href=\"../style.css\">\n</head>\n<body>\n<main>\n{nav}<article>\n{body}</article>\n{nav}</main>\n</body>\n</html>\n",
+<title>{chapter} · {book}</title>\n<link rel=\"stylesheet\" href=\"../style.css\">\n{scripts}</head>\n<body>\n<main>\n{nav}<article>\n{body}</article>\n{nav}</main>\n</body>\n</html>\n",
         lang = escape(lang_of(book)),
         chapter = escape(&titles[idx]),
         book = escape(&book_title),
+        scripts = HEAD_SCRIPTS,
         nav = nav_top,
         body = body
     )

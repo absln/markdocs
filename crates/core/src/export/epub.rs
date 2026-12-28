@@ -80,6 +80,8 @@ pub(crate) fn build(book: &Book) -> ExportBundle {
             wiki: Some((&wiki, &href_of)),
             xhtml: true,
             md_links: MdLink::Remap(&md_href),
+            // 包内没有前端脚本，mermaid 只能按代码块输出
+            mermaid: false,
         };
         let body = body_html_ctx(&ch.doc, &ctx);
         let page = xhtml_page(&titles[i], &body, "../style.css", book.language.trim());
