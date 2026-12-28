@@ -808,29 +808,7 @@ impl Render for MarkDocs {
                                                 },
                                             )),
                                     )
-                                    .child(div().flex_1())
-                                    .child(
-                                        div()
-                                            .id("md-nav-collapse")
-                                            .occlude()
-                                            .mb_1()
-                                            .px_1()
-                                            .rounded(px(4.0))
-                                            .cursor_pointer()
-                                            .text_xs()
-                                            .text_color(rgb(th().muted))
-                                            .hover(|s| s.bg(rgb(th().code_bg)))
-                                            .child("收起")
-                                            .on_click(cx.listener(
-                                                |this, _: &gpui::ClickEvent, _, cx| {
-                                                    this.nav_open = false;
-                                                    // 收起也是布局选择，和 Ctrl+Shift+B 一样记下来
-                                                    crate::persist::set_nav_open(false);
-                                                    crate::persist::ui_save();
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    ),
+                                    .child(div().flex_1()),
                             );
                         // 大纲页：标题层级列表，点一行跳到那一块
                         if self.nav_pane == 1 {
@@ -1044,6 +1022,33 @@ impl Render for MarkDocs {
                             .bg(rgb(th().page))
                             .border_t_1()
                             .border_color(rgb(th().status_sep))
+                            // 左栏开关（照 DbGlass：状态栏最左一个小图标，开着时高亮）
+                            .child(
+                                div()
+                                    .id("md-status-nav")
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .px_1()
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .text_color(rgb(if self.nav_open {
+                                        th().accent
+                                    } else {
+                                        th().muted
+                                    }))
+                                    .hover(|s| {
+                                        s.bg(rgb(th().code_bg)).text_color(rgb(th().text))
+                                    })
+                                    .child("▤")
+                                    .on_click(cx.listener(
+                                        |this, _: &gpui::ClickEvent, _, cx| {
+                                            this.toggle_nav(cx);
+                                        },
+                                    )),
+                            )
                             .child(
                                 div()
                                     .flex_1()
