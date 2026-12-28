@@ -40,6 +40,7 @@ mod ctxmenu;
 mod dialogs;
 mod drafts;
 mod draw;
+mod folds;
 mod fonts;
 mod history;
 mod i18n;
@@ -3484,6 +3485,13 @@ impl MarkDocs {
         }
     }
 
+    /// 折叠集落盘（只在代码块折叠态变化时调）。
+    fn save_folds(&self) {
+        if let Some(p) = &self.path {
+            folds::save(p, &folds::collect(&self.editor));
+        }
+    }
+
     /// 折叠/展开一块代码块。光标在块里时不让折（字会打进看不见的地方），
     /// 和 `Editor::set_caret` 的自动展开是同一个理由。
     fn toggle_fold_at(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -3494,6 +3502,7 @@ impl MarkDocs {
         }
         match self.editor.toggle_fold(idx) {
             Some(on) => {
+                self.save_folds();
                 let n = self.editor.doc.blocks[idx].text.lines().count();
                 self.status = Some(if on {
                     format!("已折叠代码块（{n} 行）")
@@ -4075,7 +4084,12 @@ fn build_editor(
             doc
         }
     };
-    Editor::new(doc, metrics)
+    let mut editor = Editor::new(doc, metrics);
+    // 折叠集按文档记盘：重开同一份文件时把代码块折叠回原样
+    if let Some(p) = cache_key {
+        folds::restore(&mut editor, p);
+    }
+    editor
 }
 
 /// 把 Markdown 源文切成块树。
@@ -4776,10 +4790,17 @@ fn main() {
                     if let Ok(spec) = std::env::var("MARKDOCS_FOLD") {
                         view.update(cx, |v, cx| {
                             for part in spec.split(',') {
-                                if let Ok(idx) = part.trim().parse::<usize>() {
+                                let part = part.trim();
+                                if part == "code" {
+                                    // 所有代码块都折：不用猜块序号
+                                    for i in 0..v.editor.doc.blocks.len() {
+                                        v.editor.toggle_fold(i);
+                                    }
+                                } else if let Ok(idx) = part.parse::<usize>() {
                                     v.editor.toggle_fold(idx);
                                 }
                             }
+                            v.save_folds();
                             cx.notify();
                         });
                     }

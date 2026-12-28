@@ -28,7 +28,7 @@
 | 块级格式切换（`Ctrl+Shift+Q` 引用、`Ctrl+Shift+U` 无序、`Ctrl+Shift+O` 有序、`Ctrl+Shift+X` 任务、`Ctrl+Shift+K` 代码块、`Ctrl+Shift+D` 分隔线，同类型再按回正文） | 已有 | `editor.rs::set_kind` / `insert_code_block` / `insert_divider` |
 | 行间数学公式、行内公式 `$…$`、Mermaid flowchart 子集 | 已有 | `math.rs` / `mermaid.rs` |
 | 提示块 `> [!note]` / `[!tip]` / `[!warning]` / `[!caution]` / `[!important]`（正文写后续引用块） | 已有 | `model.rs::CalloutKind`、`inline.rs` 解析、`draw.rs` 渲染 |
-| 块级图片、行内图片、代码块折叠与语法着色 | 已有 | 17 种语言，`highlight.rs` |
+| 块级图片、行内图片、代码块折叠与语法着色（折叠集按文档落盘，重开保持） | 已有 | 17 种语言，`highlight.rs`；`folds.rs` |
 | 中文行首禁则、UTF-8/UTF-16/字素簇三套偏移量、IME 组合 | 已有 | `offsets.rs`，输入不跳光标 |
 | 中文行尾禁则、标点挤压、中西文自动间距（盘古之白） | 已有 | `layout.rs`：`PUNCT_SQUEEZE = 0.25`、行尾禁字表、`cjk_space` |
 | 撤销输入合并（同块 + 落点相接 + 600ms 窗口），撤销栈上限 512 | 已有 | `editor.rs::push_text_undo_merged` |

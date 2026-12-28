@@ -538,6 +538,17 @@ impl Editor {
         }
     }
 
+    /// 按块下标设定折叠态（只对代码块生效）。恢复记盘的折叠集时用，避免误折叠非代码块。
+    pub fn set_fold(&mut self, idx: usize, on: bool) {
+        let is_code = matches!(
+            self.doc.blocks.get(idx).map(|b| &b.kind),
+            Some(&BlockKind::CodeFence(_))
+        );
+        if is_code && self.is_folded(idx) != on {
+            self.layout.toggle_fold(idx, &self.doc.blocks);
+        }
+    }
+
     pub fn is_folded(&self, idx: usize) -> bool {
         self.doc
             .blocks
