@@ -203,13 +203,23 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ),
     (
         "history.hint",
-        "选中一份载入编辑器；要不要写回磁盘由你 Ctrl+S 决定",
-        "A snapshot loads into the editor; Ctrl+S decides whether it goes back to disk",
+        "选中一份载入编辑器；Ctrl+S 写回磁盘，Esc 放弃预览",
+        "Load a snapshot into the editor; Ctrl+S writes it back, Esc discards the preview",
+    ),
+    (
+        "history.preview",
+        "历史版本预览 · 自动保存已暂停 · Ctrl+S 写回磁盘，Esc 放弃",
+        "History preview · autosave paused · Ctrl+S to write back, Esc to discard",
     ),
     (
         "history.restored",
         "已载入历史版本 · Ctrl+S 写回磁盘",
         "Snapshot loaded · Ctrl+S to write back",
+    ),
+    (
+        "history.cancelled",
+        "已放弃历史预览，恢复磁盘上的当前版本",
+        "History preview discarded; current disk version restored",
     ),
     ("common.close", "关闭", "Close"),
     ("lang.title", "代码块语言", "Code Block Language"),

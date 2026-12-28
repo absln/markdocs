@@ -267,6 +267,8 @@ enum AutoState {
     Saved,
     /// 磁盘被外部改过：自动保存停手，等人工决定覆盖
     Conflict,
+    /// 写盘失败（只读 / 磁盘满 / 路径失效）：不能混报成「磁盘已变更」
+    Error,
 }
 
 struct AutoSave {
@@ -274,6 +276,7 @@ struct AutoSave {
     /// (最后一次看到的 revision, 看到它的时刻)
     seen: Option<(u64, std::time::Instant)>,
     at: Option<std::time::Instant>,
+    error: Option<String>,
 }
 
 impl Default for AutoSave {
@@ -282,18 +285,26 @@ impl Default for AutoSave {
             state: AutoState::Clean,
             seen: None,
             at: None,
+            error: None,
         }
     }
 }
 
 impl AutoSave {
     /// 状态栏文案：(文字, 是否告警)。`Clean` 时不占位，留给原来的提示。
-    fn hint(&self) -> Option<(&'static str, bool)> {
+    fn hint(&self) -> Option<(String, bool)> {
         match self.state {
             AutoState::Clean => None,
-            AutoState::Waiting => Some(("● 未保存 · 即将自动保存", true)),
-            AutoState::Saved => Some(("✓ 已自动保存", false)),
-            AutoState::Conflict => Some(("⚠ 磁盘已变更 · Ctrl+S 覆盖", true)),
+            AutoState::Waiting => Some(("● 未保存 · 即将自动保存".to_string(), true)),
+            AutoState::Saved => Some(("✓ 已自动保存".to_string(), false)),
+            AutoState::Conflict => Some(("⚠ 磁盘已变更 · Ctrl+S 覆盖".to_string(), true)),
+            AutoState::Error => Some((
+                format!(
+                    "⚠ 自动保存失败{} · Ctrl+S 重试",
+                    self.error.as_deref().unwrap_or("")
+                ),
+                true,
+            )),
         }
     }
 }
@@ -385,6 +396,9 @@ struct MarkDocs {
     export_panel_open: bool,
     /// 历史版本对话框：打开时取一次快照列表（时间文案, 文件）
     history_open: bool,
+    /// 已载入一份历史快照但还没决定写回：此时暂停自动保存与崩溃草稿，
+    /// 否则停手 1.5 秒就会把旧版本静默覆盖到当前 `.md`
+    history_preview: bool,
     history_rows: Vec<(String, std::path::PathBuf)>,
     nav_open: bool,
     /// 0 = 项目，1 = 内容大纲
@@ -417,6 +431,14 @@ fn mtime_of(path: &std::path::Path) -> Option<u64> {
         .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
+}
+
+/// 写盘失败的可读原因，手动保存和自动保存共用。
+fn io_error_detail(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::PermissionDenied => format!("（只读或没有权限）：{e}"),
+        _ => format!("：{e}"),
+    }
 }
 
 impl Focusable for MarkDocs {
@@ -766,7 +788,7 @@ impl MarkDocs {
         self.projfind.close();
     }
 
-    fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+    fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         // 输入法组合中按 Esc：先只取消这一串拼音（不能顺手把查找面板也关了）
         if self.editor.composition.is_some() {
             self.editor.composition = None;
@@ -809,6 +831,11 @@ impl MarkDocs {
         if self.palette.open {
             self.palette.close();
             cx.notify();
+            return;
+        }
+        // 历史版本预览：Esc 放弃回退，把磁盘上的当前版本读回来
+        if self.history_preview {
+            self.cancel_history_preview(window, cx);
             return;
         }
         self.close_find();
@@ -1075,10 +1102,11 @@ impl MarkDocs {
         self.history_rows = history::list(&p)
             .into_iter()
             .map(|s| {
-                let lines = history::load(&s.path)
-                    .map(|t| t.lines().count())
-                    .unwrap_or(0);
-                (format!("{} 行 · {}", lines, history::ago(s.at)), s.path)
+                // 只读元数据，不把 40 份大文档全文读进来数行
+                let kb = std::fs::metadata(&s.path)
+                    .map(|m| m.len() as f32 / 1024.0)
+                    .unwrap_or(0.0);
+                (format!("{kb:.1} KB · {}", history::ago(s.at)), s.path)
             })
             .collect();
         self.history_open = true;
@@ -1098,6 +1126,7 @@ impl MarkDocs {
             return;
         };
         self.history_open = false;
+        self.history_preview = true;
         let (base, path) = (self.base_dir.clone(), self.path.clone());
         self.editor = build_editor(window, &md, base.as_deref(), path.as_deref());
         self.saved_rev = self.editor.revision;
@@ -1106,7 +1135,26 @@ impl MarkDocs {
         self.image_pending.clear();
         self.last_caret = None;
         self.auto = AutoSave::default();
-        self.status = Some(i18n::t("history.restored").to_string());
+        self.status = Some(i18n::t("history.preview").to_string());
+        cx.notify();
+    }
+
+    /// Esc 放弃历史预览：重新从磁盘读回当前文档，磁盘内容一字不动。
+    fn cancel_history_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_preview = false;
+        if let Some(p) = self.path.clone() {
+            if let Ok(src) = std::fs::read_to_string(&p) {
+                let base = self.base_dir.clone();
+                self.editor = build_editor(window, &src, base.as_deref(), Some(&p));
+                self.saved_rev = self.editor.revision;
+                self.disk_seen = mtime_of(&p).map(|m| (p.clone(), m));
+                self.images.clear();
+                self.image_pending.clear();
+                self.last_caret = None;
+            }
+        }
+        self.auto = AutoSave::default();
+        self.status = Some(i18n::t("history.cancelled").to_string());
         cx.notify();
     }
 
@@ -2260,6 +2308,32 @@ impl MarkDocs {
         cx.notify();
     }
 
+    /// 序列化并写盘的唯一出口：手动保存、自动保存、另存为共用，避免两条路径分叉。
+    /// `sync_tree` 只给手动保存开——自动保存每 1.5 秒跑一次，不该每帧重扫项目树。
+    fn write_disk(
+        &mut self,
+        path: &std::path::Path,
+        md: &str,
+        sync_tree: bool,
+    ) -> std::io::Result<()> {
+        std::fs::write(path, md)?;
+        self.saved_rev = self.editor.revision;
+        history::snapshot(path, md);
+        self.base_dir = path.parent().map(|d| d.to_path_buf());
+        self.images.clear();
+        self.image_pending.clear();
+        self.confirm_overwrite = false;
+        self.disk_seen = mtime_of(path).map(|m| (path.to_path_buf(), m));
+        drafts::clear(path);
+        self.draft_last = None;
+        recent_touch(&mut self.recent, path);
+        self.path = Some(path.to_path_buf());
+        if sync_tree {
+            self.sync_project();
+        }
+        Ok(())
+    }
+
     /// 序列化并写盘。成功时把 `saved_rev` 追上当前版本，脏标记自己就消失了。
     ///
     /// 写之前先比一次 mtime：文件被外部编辑器/网盘改过就只提示、不写，
@@ -2278,34 +2352,20 @@ impl MarkDocs {
             }
         }
         let md = self.editor.document_text();
-        match std::fs::write(&path, &md) {
+        match self.write_disk(&path, &md, true) {
             Ok(_) => {
-                self.saved_rev = self.editor.revision;
-                history::snapshot(&path, &md);
                 self.auto = AutoSave {
                     state: AutoState::Saved,
                     seen: None,
                     at: Some(std::time::Instant::now()),
+                    error: None,
                 };
-                self.base_dir = path.parent().map(|d| d.to_path_buf());
-                self.images.clear();
-                self.image_pending.clear();
-                self.confirm_overwrite = false;
-                self.disk_seen = mtime_of(&path).map(|m| (path.clone(), m));
-                drafts::clear(&path);
-                self.draft_last = None;
+                self.history_preview = false;
                 self.status = Some(format!("已保存 → {}", path.display()));
-                recent_touch(&mut self.recent, &path);
-                self.path = Some(path);
-                self.sync_project();
                 true
             }
             Err(e) => {
-                let hint = match e.kind() {
-                    std::io::ErrorKind::PermissionDenied => "（只读或没有权限）",
-                    _ => "",
-                };
-                self.status = Some(format!("保存失败{hint}：{e} · Ctrl+S 重试"));
+                self.status = Some(format!("保存失败{} · Ctrl+S 重试", io_error_detail(&e)));
                 false
             }
         }
@@ -2315,6 +2375,9 @@ impl MarkDocs {
     ///
     /// 放在每帧的入口调用：只在真的改过之后才会走到序列化，正常浏览零开销。
     fn maybe_write_draft(&mut self) {
+        if self.history_preview {
+            return;
+        }
         let Some(path) = self.path.clone() else {
             return;
         };
@@ -2334,13 +2397,20 @@ impl MarkDocs {
 
     /// 自动保存：脏了且停手 [`AUTO_IDLE`] 就写回磁盘，顺手留一份历史快照。
     ///
-    /// 磁盘被外部改过就停在 `Conflict` 不动手——自动覆盖才是真会毁数据的做法。
+    /// 磁盘被外部改过就停在 `Conflict` 不动手；历史预览态整段跳过，
+    /// 避免把用户还没决定恢复的旧快照自动写回当前文档。
     fn maybe_autosave(&mut self) {
+        if self.history_preview {
+            return;
+        }
         let Some(path) = self.path.clone() else {
             return;
         };
         if self.editor.revision == self.saved_rev {
-            if !matches!(self.auto.state, AutoState::Clean | AutoState::Conflict) {
+            if !matches!(
+                self.auto.state,
+                AutoState::Clean | AutoState::Conflict | AutoState::Error
+            ) {
                 self.auto.state = AutoState::Clean;
             }
             return;
@@ -2368,16 +2438,13 @@ impl MarkDocs {
             }
         }
         let md = self.editor.document_text();
-        if std::fs::write(&path, &md).is_err() {
-            self.auto.state = AutoState::Conflict;
+        if let Err(e) = self.write_disk(&path, &md, false) {
+            self.auto.state = AutoState::Error;
+            self.auto.error = Some(io_error_detail(&e));
             return;
         }
-        history::snapshot(&path, &md);
-        self.saved_rev = rev;
-        self.disk_seen = mtime_of(&path).map(|m| (path.clone(), m));
-        drafts::clear(&path);
-        self.draft_last = None;
         self.auto.state = AutoState::Saved;
+        self.auto.error = None;
         self.auto.at = Some(now);
         self.auto.seen = None;
     }
@@ -2502,6 +2569,8 @@ impl MarkDocs {
         };
         self.disk_seen = mtime_of(&picked).map(|m| (picked.clone(), m));
         self.confirm_overwrite = false;
+        self.history_preview = false;
+        self.auto = AutoSave::default();
         self.title_cache.clear();
         self.status = if note.is_empty() {
             None
@@ -2661,6 +2730,8 @@ impl MarkDocs {
         self.replace_with.clear();
         self.replace_focus = 0;
         self.last_caret = None;
+        self.history_preview = false;
+        self.auto = AutoSave::default();
         self.sync_project();
         self.save_session();
     }
@@ -4213,6 +4284,7 @@ fn main() {
                             .map(|v| v == "1")
                             .unwrap_or(false),
                         history_open: false,
+                        history_preview: false,
                         history_rows: Vec::new(),
                         nav_open: std::env::var("MARKDOCS_NAV")
                             .map(|v| v != "0")

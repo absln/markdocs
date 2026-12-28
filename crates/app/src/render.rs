@@ -167,13 +167,15 @@ impl Render for MarkDocs {
                     n
                 )
             }
+        } else if self.history_preview {
+            i18n::t("history.preview").to_string()
         } else if self.is_dirty() {
             self.auto
                 .hint()
-                .map(|(t, _)| t.to_string())
+                .map(|(t, _)| t)
                 .unwrap_or_else(|| "● 未保存 · Ctrl+S 保存".to_string())
         } else if let Some((text, _)) = self.auto.hint() {
-            text.to_string()
+            text
         } else if let Some(h) = link_hint {
             h
         } else {
