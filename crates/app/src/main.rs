@@ -2642,6 +2642,28 @@ impl MarkDocs {
         }
         use markdocs_core::import::SourceKind;
         let kind = SourceKind::of_path(path);
+        // 打开门限：几十 MB 的 .md 进来就是几秒白屏，先按大小分档
+        if kind == SourceKind::Markdown {
+            let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            match markdocs_core::limits::open_gate(bytes) {
+                markdocs_core::limits::OpenGate::Refuse => {
+                    self.status = Some(format!(
+                        "{} MB 超过可编辑上限（{} MB），没有打开；请拆分后再编辑",
+                        bytes / (1024 * 1024),
+                        markdocs_core::limits::REFUSE_BYTES / (1024 * 1024)
+                    ));
+                    cx.notify();
+                    return;
+                }
+                markdocs_core::limits::OpenGate::Warn => {
+                    self.status = Some(format!(
+                        "文档 {} MB，打开与保存都会慢，建议拆分",
+                        bytes / (1024 * 1024)
+                    ));
+                }
+                markdocs_core::limits::OpenGate::Ok => {}
+            }
+        }
         // Word / PDF / HTML 先转成 Markdown 再进编辑器；落盘目标换成同名的 .md
         let (source, picked, note, assets) = match load_source(path) {
             Ok(v) => v,

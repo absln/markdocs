@@ -45,6 +45,19 @@ pub enum MExpr {
     Text(String),
     /// 水平间距（em）
     Space(f32),
+    /// 重音：`\hat{x}` 这类，标记画在内容正上方（`\underline` 在下方）
+    Accent { mark: AccentMark, body: Box<MExpr> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccentMark {
+    Hat,
+    Bar,
+    Tilde,
+    Vec,
+    Dot,
+    Ddot,
+    Underline,
 }
 
 // ---------- 解析 ----------
@@ -277,6 +290,35 @@ impl P {
             }
             "quad" => MExpr::Space(1.0),
             "qquad" => MExpr::Space(2.0),
+            // 重音：标记与内容分开摆，高度由内容决定
+            "hat" | "widehat" => MExpr::Accent {
+                mark: AccentMark::Hat,
+                body: Box::new(self.arg()),
+            },
+            "bar" | "overline" => MExpr::Accent {
+                mark: AccentMark::Bar,
+                body: Box::new(self.arg()),
+            },
+            "tilde" | "widetilde" => MExpr::Accent {
+                mark: AccentMark::Tilde,
+                body: Box::new(self.arg()),
+            },
+            "vec" | "overrightarrow" => MExpr::Accent {
+                mark: AccentMark::Vec,
+                body: Box::new(self.arg()),
+            },
+            "dot" => MExpr::Accent {
+                mark: AccentMark::Dot,
+                body: Box::new(self.arg()),
+            },
+            "ddot" => MExpr::Accent {
+                mark: AccentMark::Ddot,
+                body: Box::new(self.arg()),
+            },
+            "underline" => MExpr::Accent {
+                mark: AccentMark::Underline,
+                body: Box::new(self.arg()),
+            },
             "left" | "right" => {
                 // `\left(` / `\right)`：括号本身就当普通字符，只是要吃掉命令名
                 self.skip_ws();
@@ -571,6 +613,57 @@ fn layout_inner(e: &MExpr, ctx: &Ctx, size: f32) -> MBox {
             acc.unwrap_or_default()
         }
         MExpr::Sym { text, italic } => ctx.glyph(text, size, *italic),
+        MExpr::Accent { mark, body } => {
+            let mut b = layout_inner(body, ctx, size);
+            let gap = 0.06 * size;
+            match mark {
+                // 横线类标记直接画线：宽度跟着内容走，长短不一才像手写公式
+                AccentMark::Bar | AccentMark::Underline => {
+                    let t = (size * 0.055).max(1.0);
+                    let pad = 0.04 * size;
+                    if *mark == AccentMark::Bar {
+                        let y = -(b.asc + gap + t);
+                        b.asc = b.asc.max(-y);
+                        b.items.push(MItem {
+                            x: pad,
+                            y,
+                            w: (b.w - 2.0 * pad).max(1.0),
+                            h: t,
+                            asc: t,
+                            glyph: None,
+                        });
+                    } else {
+                        let y = b.desc + gap;
+                        b.desc = b.desc.max(y + t);
+                        b.items.push(MItem {
+                            x: pad,
+                            y,
+                            w: (b.w - 2.0 * pad).max(1.0),
+                            h: t,
+                            asc: t,
+                            glyph: None,
+                        });
+                    }
+                }
+                _ => {
+                    let (ch, k) = match mark {
+                        AccentMark::Hat => ("ˆ", 0.95),
+                        AccentMark::Tilde => ("˜", 0.95),
+                        AccentMark::Vec => ("→", 0.62),
+                        AccentMark::Ddot => ("¨", 0.8),
+                        _ => ("˙", 0.8),
+                    };
+                    let mut m = ctx.glyph(ch, size * k, false);
+                    let dx = (b.w - m.w) / 2.0;
+                    let y = -(b.asc + gap + m.desc);
+                    m.shift(dx, y);
+                    b.asc = b.asc.max(-y + m.asc);
+                    b.items.extend(m.items);
+                }
+            }
+            b
+        }
+
         MExpr::Text(s) => ctx.glyph(s, size * 0.94, false),
         MExpr::Space(em) => MBox {
             w: em * size,
@@ -726,6 +819,25 @@ mod tests {
     fn m() -> Metrics {
         // 每个字符固定 10 宽，尺寸好算
         Metrics::default().with_measure(|_| 10.0)
+    }
+
+    #[test]
+    fn accents_sit_above_or_below_the_body() {
+        let m = Metrics::default();
+        for src in [
+            r"\hat{x}",
+            r"\bar{x+y}",
+            r"\vec{v}",
+            r"\dot{a}",
+            r"\ddot{a}",
+        ] {
+            let e = parse(src);
+            let b = layout(&e, &m, 16.0);
+            assert!(b.asc > 0.0 && b.items.len() >= 2, "{src}: {b:?}");
+        }
+        // 下划线往下长，上界不该被它撑高
+        let b = layout(&parse(r"\underline{ab}"), &m, 16.0);
+        assert!(b.desc > 0.0, "{b:?}");
     }
 
     #[test]

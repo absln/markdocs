@@ -22,6 +22,7 @@ pub mod import;
 pub mod index;
 pub mod inline;
 pub mod layout;
+pub mod limits;
 pub mod math;
 pub mod mermaid;
 pub mod model;
