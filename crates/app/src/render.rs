@@ -332,6 +332,7 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::toggle_palette))
+            .on_action(cx.listener(Self::toggle_commands))
             .on_action(cx.listener(Self::toggle_export_panel))
             .on_action(cx.listener(Self::toggle_backlinks))
             .on_action(cx.listener(Self::open_rename))
@@ -1058,6 +1059,16 @@ impl Render for MarkDocs {
                                     .flex_row()
                                     .items_center()
                                     .gap_3()
+                                    // 当前章节与阅读时长：光标在哪一节、这一篇要读多久
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(th().muted))
+                                            .child(status::location(
+                                                self.editor.heading_at().as_deref(),
+                                                words,
+                                            )),
+                                    )
                                     // 字数与保存状态：本篇 / 项目 / 存没存
                                     .child(
                                         div()
@@ -1631,6 +1642,106 @@ impl Render for MarkDocs {
                     div()
                 },
             )
+            // 命令面板（Ctrl+Shift+P）：keymap 全表一行一个动作，输入即筛，回车执行
+            .child(if self.cmd.open && !self.pending_close {
+                let panel = div()
+                    .w(px(620.0))
+                    .p_3()
+                    .rounded(px(10.0))
+                    .bg(rgb(th().on_accent))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_sm().text_color(rgb(th().muted)).child("命令"))
+                            .child(div().text_base().text_color(rgb(th().text)).child(
+                                if self.cmd.query.is_empty() {
+                                    "输入命令名 / 快捷键".to_string()
+                                } else {
+                                    format!("{}▏", self.cmd.query)
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(th().muted))
+                                    .child("↑↓ 选择 · Enter 执行 · Esc 关闭"),
+                            ),
+                    );
+                // 列表限高滚动：BINDS 有几十行，不限高会把标题顶出窗口
+                let mut list = div()
+                    .id("md-cmd-list")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .min_h_0()
+                    .max_h(px(440.0))
+                    .overflow_y_scroll();
+                let hits = self.cmd.hits();
+                if hits.is_empty() {
+                    list = list.child(
+                        div()
+                            .py_2()
+                            .text_sm()
+                            .text_color(rgb(th().muted))
+                            .child("没有匹配的命令"),
+                    );
+                }
+                for (id, (label, group, keys, sel)) in hits.into_iter().zip(self.cmd.rows()) {
+                    let mut row = div()
+                        .id(format!("md-cmd-{id}"))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(th().code_bg)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(div().text_base().text_color(rgb(th().text)).child(label))
+                                .child(div().text_xs().text_color(rgb(th().muted)).child(group)),
+                        )
+                        .child(div().text_xs().text_color(rgb(th().muted)).child(keys));
+                    if sel {
+                        row = row.bg(rgb(th().code_bg));
+                    }
+                    list = list.child(row.on_click(cx.listener(
+                        move |this, _: &gpui::ClickEvent, window, cx| {
+                            this.run_command(id, window, cx);
+                        },
+                    )));
+                }
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgba(th().mask))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            this.cmd.close();
+                            cx.notify();
+                        }),
+                    )
+                    .child(panel.child(list))
+            } else {
+                div()
+            })
             // 反链面板（Ctrl+Shift+I）：列出引用本文的每一处，↑↓ 选、Enter 打开
             .child(if self.palette.backlinks_open && !self.pending_close {
                 let mut panel = div()

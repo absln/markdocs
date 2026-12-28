@@ -26,6 +26,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("menu.new_tab", "新建标签", "New Tab"),
     ("menu.open", "打开…", "Open…"),
     ("menu.open_recent", "打开最近", "Recent Files"),
+    ("menu.commands", "命令面板", "Command Palette"),
     (
         "menu.import",
         "导入 Word / PDF / HTML…",
@@ -161,6 +162,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("status.saved", "已保存", "Saved"),
     ("status.dirty", "未保存", "Unsaved"),
     ("status.words", "本篇 {n} 字", "{n} words"),
+    ("status.read_time", "约 {n} 分钟", "{n} min read"),
     (
         "status.words_project",
         "本篇 {n} 字 · 项目 {m} 字",
@@ -347,7 +349,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("cfg.sc.source", "整篇源码 / 渲染互切", "Toggle source mode"),
     ("cfg.sc.export", "导出面板", "Export panel"),
     ("cfg.sc.next_tab", "下一个标签", "Next tab"),
-    ("cfg.sc.palette", "命令面板", "Command palette"),
+    ("cfg.sc.palette", "快速打开", "Quick Open"),
     ("cfg.sc.zoom_in", "放大字号", "Zoom in"),
     ("cfg.sc.zoom_out", "缩小字号", "Zoom out"),
     ("cfg.sc.zoom_reset", "字号复位", "Reset zoom"),

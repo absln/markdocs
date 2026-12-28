@@ -34,6 +34,7 @@ mod book_export;
 mod changelog;
 mod clipboard;
 mod combo;
+mod command;
 mod console;
 mod ctxmenu;
 mod dialogs;
@@ -123,6 +124,7 @@ actions!(
         NextTab,
         PrevTab,
         TogglePalette,
+        ToggleCommands,
         ToggleExportPanel,
         ToggleBacklinks,
         RenameFile,
@@ -392,6 +394,7 @@ struct MarkDocs {
     settings_window: Option<gpui::WindowHandle<gpui_kit::component::Root>>,
     settings_tab: settings::SettingsTab,
     palette: palette::Palette,
+    cmd: command::CommandPalette,
     /// 活动标签那一格是 `None`：它的状态就在 `self.editor` 等字段里，
     /// 这样既有编辑代码不必改成「先取活动 Doc」。
     tabs: Vec<Option<Doc>>,
@@ -538,6 +541,12 @@ impl MarkDocs {
         if self.outline_filter_on {
             self.outline_filter.pop();
             self.outline_scroll_rows = 0.0;
+            cx.notify();
+            return;
+        }
+        // 命令面板开着时，退格删的是过滤串
+        if self.cmd.open {
+            self.cmd.pop();
             cx.notify();
             return;
         }
@@ -845,6 +854,12 @@ impl MarkDocs {
             cx.notify();
             return;
         }
+        // 命令面板：Esc 只收面板
+        if self.cmd.open {
+            self.cmd.close();
+            cx.notify();
+            return;
+        }
         // 快速打开面板：Esc 只收面板
         if self.palette.open {
             self.palette.close();
@@ -867,8 +882,8 @@ impl MarkDocs {
             cx.notify();
             return;
         }
-        // 表格里 Tab 是「下一格」
-        if !self.editor.table_tab(false) {
+        // 表格里 Tab 是「下一格」；在一对定界符中间是「跳出配对」；其余才缩进
+        if !self.editor.table_tab(false) && !self.editor.smart_tab() {
             self.editor.indent();
         }
         self.editor.reveal_caret();
@@ -1037,6 +1052,34 @@ impl MarkDocs {
     /// 面板里没有索引数据时（无路径文档）给个提示
     fn palette_hint_needed(&self) -> bool {
         self.path.is_none()
+    }
+
+    /// 命令面板（`Ctrl+Shift+P`）：`keymap::BINDS` 全表，输入即筛，回车即执行
+    fn toggle_commands(&mut self, _: &ToggleCommands, _: &mut Window, cx: &mut Context<Self>) {
+        self.cmd.toggle();
+        cx.notify();
+    }
+
+    /// 斜杠命令的起手条件：空段落、看完渲染、不在表格/代码块里。
+    /// `/` 在正文中间是普通字符，不能抢。
+    fn slash_ready(&self) -> bool {
+        if self.editor.source_mode {
+            return false;
+        }
+        let Some(b) = self.editor.doc.blocks.get(self.editor.caret.block) else {
+            return false;
+        };
+        matches!(b.kind, BlockKind::Paragraph) && b.text.trim().is_empty()
+    }
+
+    /// 执行命令面板里选中的动作。面板先关，再派发——不然浮层还挡着。
+    fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = keymap::action_of(id) else {
+            return;
+        };
+        self.cmd.close();
+        cx.notify();
+        window.dispatch_action(action, &mut *cx);
     }
 
     /// 反链面板（`Ctrl+Shift+I`）：哪些笔记用 `[[本文]]` 指过来
@@ -1817,6 +1860,15 @@ impl MarkDocs {
             self.open_backlink(window, cx);
             return;
         }
+        if self.cmd.open {
+            if let Some(id) = self.cmd.selected() {
+                self.run_command(id, window, cx);
+            } else {
+                self.cmd.close();
+                cx.notify();
+            }
+            return;
+        }
         if self.palette.open {
             if let Some(p) = self.palette.cur_path() {
                 self.palette.close();
@@ -1868,6 +1920,11 @@ impl MarkDocs {
             cx.notify();
             return;
         }
+        if self.cmd.open {
+            self.cmd.prev();
+            cx.notify();
+            return;
+        }
         if self.palette.open {
             self.palette.prev();
             cx.notify();
@@ -1884,6 +1941,11 @@ impl MarkDocs {
     fn down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
         if self.projfind.project && self.projfind.plan.is_some() {
             self.projfind.move_by(1);
+            cx.notify();
+            return;
+        }
+        if self.cmd.open {
+            self.cmd.next();
             cx.notify();
             return;
         }
@@ -2039,6 +2101,14 @@ impl MarkDocs {
             let t: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
             self.outline_filter.push_str(&t);
             self.outline_scroll_rows = 0.0;
+            cx.notify();
+            return;
+        }
+        if self.cmd.open {
+            let t: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            if !t.is_empty() {
+                self.cmd.push(&t);
+            }
             cx.notify();
             return;
         }
@@ -3801,6 +3871,24 @@ impl EntityInputHandler for MarkDocs {
             }
             return;
         }
+        // 斜杠命令：空段落起手敲 `/` 就开命令面板（`/` 不落进文档）
+        if new_text == "/" && range_utf16.is_none() && self.slash_ready() {
+            self.cmd.toggle();
+            cx.notify();
+            return;
+        }
+        // 命令面板开着：所有文本输入进过滤串
+        if self.cmd.open {
+            let t: String = new_text
+                .chars()
+                .filter(|c| *c != '\n' && *c != '\r')
+                .collect();
+            if !t.is_empty() {
+                self.cmd.push(&t);
+            }
+            cx.notify();
+            return;
+        }
         // 快速打开面板开着：所有文本输入进过滤串
         if self.palette.open {
             let t: String = new_text
@@ -4300,6 +4388,7 @@ fn main() {
                         force_close: false,
                         search_open: false,
                         palette: palette::Palette::default(),
+                        cmd: command::CommandPalette::default(),
                         search_query: String::new(),
                         search_hits: Vec::new(),
                         search_cur: 0,
@@ -4744,6 +4833,16 @@ fn main() {
                                 }
                             });
                         }
+                    }
+                    // 调试入口：MARKDOCS_CMD="表格" 启动即开命令面板并预填过滤词
+                    if let Ok(q) = std::env::var("MARKDOCS_CMD") {
+                        view.update(cx, |v, cx| {
+                            v.cmd.toggle();
+                            if !q.is_empty() {
+                                v.cmd.push(&q);
+                            }
+                            cx.notify();
+                        });
                     }
                     // 调试入口：MARKDOCS_LANG_MENU="4" 直接把语言菜单摆在某块上（鼠标点不出来）
                     if let Ok(spec) = std::env::var("MARKDOCS_LANG_MENU") {

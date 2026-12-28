@@ -374,6 +374,14 @@ pub(crate) const BINDS: &[Bind] = &[
     ),
     // ── 视图 ──────────────────────────────────────────────
     b(
+        "commands",
+        "cfg.sc.view",
+        "menu.commands",
+        "ctrl-shift-p",
+        true,
+        || Box::new(ToggleCommands) as Box<dyn Action>,
+    ),
+    b(
         "source",
         "cfg.sc.view",
         "menu.source",
@@ -592,6 +600,11 @@ fn file() -> Option<PathBuf> {
 /// 表里查定义
 pub(crate) fn def_of(id: &str) -> Option<&'static Bind> {
     BINDS.iter().find(|b| b.id == id)
+}
+
+/// 按 id 造动作，命令面板派发用（和 `bind_all` 共用同一份表）
+pub(crate) fn action_of(id: &str) -> Option<Box<dyn Action>> {
+    def_of(id).map(|b| (b.action)())
 }
 
 /// 某个动作现在用的键串（用户改过就用用户的）

@@ -29,6 +29,18 @@ pub fn word_summary(words: usize, project_words: Option<usize>, dirty: bool) -> 
     }
 }
 
+/// 状态栏的「在哪 / 还要读多久」段：当前章节标题 + 预计阅读时长。
+///
+/// 300 字/分钟是中文默读的常见口径；不足一分钟按一分钟算，免得一直显示「0 分钟」。
+pub fn location(heading: Option<&str>, words: usize) -> String {
+    let mins = words.div_ceil(300).max(1);
+    let time = crate::i18n::fill(crate::i18n::t("status.read_time"), "n", &mins.to_string());
+    match heading {
+        Some(h) => format!("{} · {time}", clip_hint(h, 18)),
+        None => time,
+    }
+}
+
 /// 状态栏左侧（编辑提示 / 查找替换提示）的容错截断：按字符数截，
 /// 避免长路径/长查询把右侧字数挤出窗口。
 pub fn clip_hint(text: &str, max_chars: usize) -> String {
@@ -114,6 +126,12 @@ mod tests {
         assert_eq!(clip_hint("已保存", 10), "已保存");
         assert_eq!(clip_hint("一二三四五六", 4), "一二三…");
         assert_eq!(clip_hint("abc", 0), "");
+    }
+
+    #[test]
+    fn location_shows_heading_and_minutes() {
+        assert_eq!(location(None, 0), "约 1 分钟");
+        assert_eq!(location(Some("第一章"), 900), "第一章 · 约 3 分钟");
     }
 
     #[test]

@@ -1048,6 +1048,29 @@ impl Editor {
     /// 全篇字数：中文按字、拉丁按词，表格单元格也算。
     ///
     /// 只依赖块模型，不依赖排版——所以没滚动到的段落也算进去，状态栏不会随视口跳数字。
+    /// 光标所在章节的标题（从光标块往上找最近的标题块，含光标所在块）。
+    pub fn heading_at(&self) -> Option<String> {
+        if self.doc.blocks.is_empty() {
+            return None;
+        }
+        let mut i = self.caret.block.min(self.doc.blocks.len() - 1);
+        loop {
+            let b = &self.doc.blocks[i];
+            if let BlockKind::Heading(_) = b.kind {
+                let t = b.text.trim();
+                return if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                };
+            }
+            if i == 0 {
+                return None;
+            }
+            i -= 1;
+        }
+    }
+
     pub fn word_count(&self) -> usize {
         let mut n = 0;
         for b in &self.doc.blocks {
@@ -2482,6 +2505,60 @@ impl Editor {
         matches!(self.selection_range(), Some((a, b)) if a.block == b.block)
     }
 
+    /// Smart Tab（Typora 口径）：光标正好在一对定界符中间时，Tab 是「跳出配对」，
+    /// 不是缩进。返回 `true` 表示这次 Tab 已被消化，调用方不要再缩进。
+    ///
+    /// 只看紧邻的左右字符，不做整行配对推导——`*` 出现在乘号、下划线出现在
+    /// 标识符里时误跳一次也没关系，比「按 Tab 却多插了四个空格」更容易撤回。
+    pub fn smart_tab(&mut self) -> bool {
+        if self.selection_range().is_some() {
+            return false;
+        }
+        let Some(jump) = self.pair_jump() else {
+            return false;
+        };
+        let idx = self.caret.block;
+        self.caret.byte = jump;
+        self.anchor = None;
+        self.touch(idx);
+        true
+    }
+
+    /// 光标右边紧跟着闭合符、且同一块里在它前面能找到对应开符时，返回闭合之后的位置。
+    ///
+    /// 只认括号类：`**`、`` ` ``、`$` 在渲染模式下已经被吃掉（块里存的是纯文本
+    /// `粗体`，没有星号可跳），加进去只会白白吞掉 Tab。
+    fn pair_jump(&self) -> Option<usize> {
+        let b = self.doc.blocks.get(self.caret.block)?;
+        if matches!(b.kind, BlockKind::CodeFence(_)) {
+            return None;
+        }
+        let mut pos = self.caret.byte.min(b.text.len());
+        while !b.text.is_char_boundary(pos) {
+            pos -= 1;
+        }
+        let left = &b.text[..pos];
+        let right = &b.text[pos..];
+        for (open, close) in [
+            ("(", ")"),
+            ("（", "）"),
+            ("[", "]"),
+            ("「", "」"),
+            ("{", "}"),
+            ("“", "”"),
+            ("‘", "’"),
+            ("\"", "\""),
+            ("'", "'"),
+        ] {
+            // 左侧开符多于闭合符才算「还没闭上」：纯计数，不做整块配对推导
+            let unclosed = left.matches(open).count() > left.matches(close).count();
+            if right.starts_with(close) && unclosed {
+                return Some(pos + close.len());
+            }
+        }
+        None
+    }
+
     /// 退格删空的一对括号/引号：`(|)` 一次删掉两个。
     pub fn pair_backspace(&mut self) -> bool {
         if self.source_mode || self.selection_range().is_some() {
@@ -3608,6 +3685,43 @@ mod tests {
     }
 
     /// 自动配对：敲左括号补右括号并把光标夹在中间；停在右括号前只挪光标
+    #[test]
+    fn heading_at_walks_up_to_the_owning_section() {
+        let mut e = Editor::from_markdown("# 第一章\n\n正文一\n\n## 小节\n\n正文二\n");
+        e.set_caret(2, 0);
+        assert_eq!(e.heading_at().as_deref(), Some("第一章"));
+        e.set_caret(6, 0);
+        assert_eq!(e.heading_at().as_deref(), Some("小节"));
+        e.set_caret(0, 0);
+        assert_eq!(e.heading_at().as_deref(), Some("第一章"));
+    }
+
+    #[test]
+    fn smart_tab_jumps_out_of_an_inline_pair() {
+        // `(a|)`：Tab 跳到右括号之后，不插空格
+        let mut e = Editor::from_markdown("(a)\n");
+        e.set_caret(0, 2);
+        assert!(e.smart_tab());
+        assert_eq!(e.caret.byte, 3);
+        assert_eq!(e.doc.blocks[0].text, "(a)", "文本一个字节都不该动");
+
+        // 中文括号同理
+        let mut e = Editor::from_markdown("见（上图）说明\n");
+        e.set_caret(0, "见（上图".len());
+        assert!(e.smart_tab());
+        assert_eq!(e.caret.byte, "见（上图）".len());
+
+        // 光标后面没有闭合符：不吞 Tab，交给缩进
+        let mut e = Editor::from_markdown("正文\n");
+        e.set_caret(0, 2);
+        assert!(!e.smart_tab());
+
+        // 代码块里不跳：那里 Tab 就是缩进
+        let mut e = Editor::from_markdown("```\n(a)\n```\n");
+        e.set_caret(1, 2);
+        assert!(!e.smart_tab());
+    }
+
     #[test]
     fn typed_pairs_and_skips_closer() {
         let mut e = Editor::from_markdown("x\n");

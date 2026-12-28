@@ -34,6 +34,10 @@
 | 撤销输入合并（同块 + 落点相接 + 600ms 窗口），撤销栈上限 512 | 已有 | `editor.rs::push_text_undo_merged` |
 | 查找 / 查找替换（单篇，`Ctrl+F` / `Ctrl+H`，Tab 切换、`Ctrl+Enter` 全部替换，面板 `Aa` 切大小写、↑↓ 前后跳） | 已有 | `editor.rs::find_hits` / `replace_all_with` + `render.rs` 浮层 |
 | 字数统计（本篇 / 项目总字数） | 已有 | `status.rs::word_summary`，项目口径向下扫全库 md |
+| 状态栏章节与阅读时长 | 已有 | `Editor::heading_at` + `status::location`（300 字/分钟） |
+| 命令面板（`Ctrl+Shift+P`） | 已有 | `command.rs` 直接读 `keymap::BINDS`，输入即筛、↑↓ 选、回车派发 |
+| 斜杠命令 | 已有 | 空段落敲 `/` 打开同一个命令面板，`/` 不落进文档 |
+| Smart Tab | 已有 | 光标在一对括号/引号中间时 Tab 跳出，不插四个空格（`Editor::smart_tab`） |
 | 多标签（可拖拽重排、中键关闭、标签条贴标题栏右侧） | 已有 | `tab.rs`、`main.rs::move_tab`、`render.rs` |
 | 整篇源码模式（`Ctrl+/`，回车续列表/引用前缀） | 已有 | `Editor::from_source` + `source_continue_prefix` |
 | 编辑即渲染：停手 400ms 或换块时重解析光标块（`**粗体**`、段首 `# ` 当场生效） | 已有 | `editor.rs::settle_idle` / `settle_block` |
