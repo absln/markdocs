@@ -32,6 +32,9 @@ pub mod project;
 pub mod project_replace;
 pub mod store;
 pub mod table;
+pub mod assets;
+pub mod diff;
+pub mod transform;
 
 pub use editor::{Caret, Editor};
 pub use highlight::{CodeToken, code_tokens};

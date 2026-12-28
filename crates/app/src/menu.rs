@@ -67,6 +67,15 @@ pub enum MenuAction {
     SelectAll,
     Bold,
     UploadImages,
+    TransformUpper,
+    BookCheck,
+    DiskDiff,
+    AssetGc,
+    TransformLower,
+    TransformToFullWidth,
+    TransformToHalfWidth,
+    TransformTrimSpaces,
+    TransformSortLines,
     InsertTable,
     TableRowAbove,
     TableRowBelow,
@@ -127,6 +136,15 @@ pub fn label_key(action: MenuAction) -> &'static str {
         MenuAction::SelectAll => "menu.select_all",
         MenuAction::Bold => "menu.bold",
         MenuAction::UploadImages => "menu.upload_images",
+        MenuAction::TransformUpper => "menu.tf_upper",
+        MenuAction::BookCheck => "menu.book_check",
+        MenuAction::DiskDiff => "menu.disk_diff",
+        MenuAction::AssetGc => "menu.asset_gc",
+        MenuAction::TransformLower => "menu.tf_lower",
+        MenuAction::TransformToFullWidth => "menu.tf_full",
+        MenuAction::TransformToHalfWidth => "menu.tf_half",
+        MenuAction::TransformTrimSpaces => "menu.tf_trim",
+        MenuAction::TransformSortLines => "menu.tf_sort",
         MenuAction::InsertTable => "menu.table_insert",
         MenuAction::TableRowAbove => "menu.table_row_above",
         MenuAction::TableRowBelow => "menu.table_row_below",
@@ -231,6 +249,15 @@ const ALL_ACTIONS: &[MenuAction] = &[
     MenuAction::SelectAll,
     MenuAction::Bold,
     MenuAction::UploadImages,
+    MenuAction::BookCheck,
+    MenuAction::DiskDiff,
+    MenuAction::AssetGc,
+    MenuAction::TransformUpper,
+    MenuAction::TransformLower,
+    MenuAction::TransformToFullWidth,
+    MenuAction::TransformToHalfWidth,
+    MenuAction::TransformTrimSpaces,
+    MenuAction::TransformSortLines,
     MenuAction::InsertTable,
     MenuAction::TableRowAbove,
     MenuAction::TableRowBelow,
@@ -410,6 +437,21 @@ const TABLE_ITEMS: &[MenuItem] = &[
     item("", MenuAction::TableColDelete),
 ];
 
+const TRANSFORM_ITEMS: &[MenuItem] = &[
+    item("", MenuAction::TransformUpper),
+    item("", MenuAction::TransformLower),
+    sep("", MenuAction::TransformToFullWidth),
+    item("", MenuAction::TransformToHalfWidth),
+    item("", MenuAction::TransformTrimSpaces),
+    sep("", MenuAction::TransformSortLines),
+];
+
+const TRANSFORM_SUB: SubMenu = SubMenu {
+    key: "menu.transform",
+    sep_before: true,
+    items: TRANSFORM_ITEMS,
+};
+
 const TABLE_SUB: SubMenu = SubMenu {
     key: "menu.table",
     sep_before: true,
@@ -443,7 +485,12 @@ const FILE_ENTRIES: &[Entry] = &[
     act("Ctrl+Shift+S", MenuAction::SaveAs),
     act("", MenuAction::History),
     act("Ctrl+Shift+M", MenuAction::RenameFile),
+    // 文件被外部改过时并排对一眼：磁盘 / 内存
+    act("", MenuAction::DiskDiff),
+    act("", MenuAction::AssetGc),
     act_sep("Ctrl+W", MenuAction::CloseTab),
+    // 发布前先扫一遍断链与缺图（面板点行能跳到章节）
+    act_sep("", MenuAction::BookCheck),
     // 导出一分为二：当前文档 / 整个项目
     Entry::Sub(EXPORT_DOC_SUB),
     Entry::Sub(EXPORT_BOOK_SUB),
@@ -477,6 +524,7 @@ const EDIT_ENTRIES: &[Entry] = &[
     edit_sep("Ctrl+B", MenuAction::Bold),
     // 本地图 → 图床（PicGo）。放在编辑组尾部：它改的是文档内容
     edit("", MenuAction::UploadImages),
+    Entry::Sub(TRANSFORM_SUB),
     Entry::Sub(TABLE_SUB),
 ];
 
@@ -539,7 +587,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 52, "菜单动作总数变化时同步更新这里");
+        assert_eq!(seen.len(), 61, "菜单动作总数变化时同步更新这里");
         assert_eq!(
             seen.len(),
             ALL_ACTIONS.len(),

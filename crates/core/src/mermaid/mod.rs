@@ -8,6 +8,8 @@ mod class;
 mod er;
 mod flow;
 mod gantt;
+mod journey;
+mod mindmap;
 mod pie;
 mod seq;
 mod state;
@@ -66,6 +68,8 @@ pub fn layout(src: &str, metrics: &Metrics, size: f32) -> Option<DBox> {
         "statediagram" | "statediagram-v2" => state::layout(src, metrics, size),
         "erdiagram" => er::layout(src, metrics, size),
         "gantt" => gantt::layout(src, metrics, size),
+        "mindmap" => mindmap::layout(src, metrics, size),
+        "journey" => journey::layout(src, metrics, size),
         "pie" => pie::layout(src, metrics, size),
         _ => flow::layout(src, metrics, size),
     }

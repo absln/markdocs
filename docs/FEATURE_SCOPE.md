@@ -49,6 +49,12 @@
 | 自动配对（括号与引号补右符、跳过闭合、包裹选区、退格删空对；IME 组合中不触发） | 已有 | `editor.rs::typed`、`pair_backspace` |
 | 专注 / 打字机 / 禅模式 + 全屏（状态写 `ui.txt`） | 已有 | `draw.rs` 淡化层、`main.rs::center_caret`、`render.rs` 收 chrome |
 | 只读模式（`Ctrl+Shift+Y`，改内容入口在模型层统一拒，光标/选择/复制照常，状态栏挂锁角标） | 已有 | `Editor::read_only`，三十多个编辑入口统一守卫；不跨标签、不落盘 |
+| 转换 ▸（全半角 / 大小写 / 去多余空格 / 行排序 / 行倒序） | 已有 | `core::transform` 纯函数，`Editor::transform_selection` 逐块替换，菜单「转换 ▸」 |
+| 与磁盘对照（外部改过文件时两栏看差异，可一键按磁盘重载，重载前存历史快照） | 已有 | `core::diff::side_by_side` + `app/disk_diff.rs`，菜单「文件 ▸ 与磁盘对照」 |
+| 发布前检查（断链 / 缺图 / 空章节，点行跳到对应章节） | 已有 | `export/check.rs` + `app/book_check.rs` |
+| 未引用图片回收（只移到 `.trash/` 并记 `index.tsv`，撤销上一批跨会话可回放） | 已有 | `core::assets` + `app/assets_gc.rs` |
+| 链接预览（光标停在链接上，状态栏给目标 + 摘要：域名 / md 前两行 / 目录项数 / 图片尺寸） | 已有 | `app/link_preview.rs`，按 href 缓存 |
+| Mermaid `mindmap` / `journey`、公式 `\substack` 与上下标错位 | 已有 | `mermaid/mindmap.rs`、`mermaid/journey.rs`、`math.rs` |
 | 标题自动编号（`Ctrl+Shift+J`，`1` / `1.1` / `1.1.1`，跳级补 0） | 已有 | `numbering.rs` 纯显示层，`Metrics::heading_gutter` 占位，`.md` 不动 |
 
 ### B. 项目组织与关联

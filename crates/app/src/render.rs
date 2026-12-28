@@ -98,28 +98,37 @@ impl Render for MarkDocs {
             self.title_cache = title.clone();
             window.set_window_title(&title);
         }
-        // 光标落在链接里时，状态栏直接报出目标地址（地址不在正文里，只能这样看到）
-        let link_hint = self
-            .editor
-            .doc
-            .blocks
-            .get(self.editor.caret.block)
-            .and_then(|b| {
-                b.links
-                    .iter()
-                    .find(|l| self.editor.caret.byte >= l.start && self.editor.caret.byte <= l.end)
-                    .map(|l| {
-                        if matches!(l.kind, markdocs_core::model::LinkKind::Wiki) {
-                            return format!("双链 → {}（Ctrl+点击跳转）", l.href);
-                        }
-                        // 长地址截一下，状态栏不该被一条 URL 撑满
-                        let mut h: String = l.href.chars().take(52).collect();
-                        if h.len() < l.href.len() {
-                            h.push('…');
-                        }
-                        format!("链接 → {h}")
-                    })
-            });
+        // 光标落在链接里时，状态栏直接报出目标地址（地址不在正文里，只能这样看到），
+        // 末尾再补一句目标预览：网页给域名、本地 md 给前两行、文件夹给项数、图片给尺寸
+        let link_hint = {
+            let hit = self
+                .editor
+                .doc
+                .blocks
+                .get(self.editor.caret.block)
+                .and_then(|b| {
+                    b.links
+                        .iter()
+                        .find(|l| {
+                            self.editor.caret.byte >= l.start && self.editor.caret.byte <= l.end
+                        })
+                        .cloned()
+                });
+            hit.map(|l| {
+                if matches!(l.kind, markdocs_core::model::LinkKind::Wiki) {
+                    return format!("双链 → {}（Ctrl+点击跳转）", l.href);
+                }
+                // 长地址截一下，状态栏不该被一条 URL 撑满
+                let mut h: String = l.href.chars().take(52).collect();
+                if h.len() < l.href.len() {
+                    h.push('…');
+                }
+                match self.link_target_info_cached(&l.href) {
+                    Some(extra) => format!("链接 → {h} · {extra}"),
+                    None => format!("链接 → {h}"),
+                }
+            })
+        };
         // 字数缓存：只在 revision 变化时重算。100 万字每帧全量数一遍足以把输入延迟拉起来。
         let words = if self.word_cache.0 == self.editor.revision {
             self.word_cache.1

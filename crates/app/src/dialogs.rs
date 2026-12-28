@@ -35,6 +35,12 @@ pub(crate) enum DialogKind {
     Export,
     /// 历史版本：点一行把那版内容载入编辑器。
     History,
+    /// 发布前检查：断链 / 缺图 / 空章节清单，点行跳到出问题的章节。
+    BookCheck,
+    /// 磁盘 / 内存两栏对照：文件被外部改过时看差异。
+    DiskDiff,
+    /// 未引用图片回收。
+    AssetGc,
 }
 
 impl MarkDocs {
@@ -56,6 +62,12 @@ impl MarkDocs {
             Some(DialogKind::Export)
         } else if self.history_open {
             Some(DialogKind::History)
+        } else if self.book_check_open {
+            Some(DialogKind::BookCheck)
+        } else if self.asset_gc_open {
+            Some(DialogKind::AssetGc)
+        } else if self.disk_diff_open {
+            Some(DialogKind::DiskDiff)
         } else if self.show_recent {
             Some(DialogKind::Recent)
         } else if self.lang_menu.is_some() {
@@ -76,6 +88,9 @@ impl MarkDocs {
             Some(DialogKind::Lang) => self.open_lang_dialog(window, cx),
             Some(DialogKind::Export) => self.open_export_dialog(window, cx),
             Some(DialogKind::History) => self.open_history_dialog(window, cx),
+            Some(DialogKind::BookCheck) => self.open_book_check_dialog(window, cx),
+            Some(DialogKind::AssetGc) => self.open_asset_gc_dialog(window, cx),
+            Some(DialogKind::DiskDiff) => self.open_disk_diff_dialog(window, cx),
             None => {}
         }
     }

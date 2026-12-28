@@ -30,6 +30,8 @@ use markdocs_core::model::{Block, BlockKind, Document, Style as MdStyle};
 use markdocs_core::offsets;
 
 mod assoc;
+mod assets_gc;
+mod book_check;
 mod book_export;
 mod changelog;
 mod clipboard;
@@ -38,6 +40,7 @@ mod command;
 mod console;
 mod ctxmenu;
 mod dialogs;
+mod disk_diff;
 mod drafts;
 mod draw;
 mod folds;
@@ -46,6 +49,7 @@ mod history;
 mod i18n;
 mod image;
 mod keymap;
+mod link_preview;
 mod menu;
 mod nav;
 mod net;
@@ -378,6 +382,13 @@ struct MarkDocs {
     /// 表格列边界（块下标, 左边列号, 矩形）：躲鼠标上去变宽窄、双击回自适应
     col_grips: Vec<(usize, usize, Bounds<Pixels>)>,
     col_hover: Option<(usize, usize)>,
+    /// 发布前检查面板是否打开（面板本体在 `book_check.rs`）
+    book_check_open: bool,
+    /// 链接预览的一句话摘要，按 href 缓存（`link_preview.rs`）
+    link_info_cache: Option<(String, String)>,
+    /// 磁盘 / 内存对照面板是否打开
+    disk_diff_open: bool,
+    asset_gc_open: bool,
     /// 鼠标停在哪一块：左侧「抓手 / +」按它显隐
     hover_block: Option<usize>,
     /// 左侧入口的命中框（块下标, 0 上+ / 1 下+ / 2 抓手, 矩形）
@@ -914,6 +925,13 @@ impl MarkDocs {
     fn insert_table(&mut self, _: &InsertTable, _: &mut Window, cx: &mut Context<Self>) {
         self.editor.insert_table(3);
         self.editor.reveal_caret();
+        cx.notify();
+    }
+
+    fn transform_text(&mut self, t: markdocs_core::transform::Transform, cx: &mut Context<Self>) {
+        if self.editor.transform_selection(t) {
+            self.editor.reveal_caret();
+        }
         cx.notify();
     }
 
@@ -1634,6 +1652,23 @@ impl MarkDocs {
             menu::MenuAction::SelectAll => self.select_all(&SelectAll, window, cx),
             menu::MenuAction::Bold => self.toggle_bold(&ToggleBold, window, cx),
             menu::MenuAction::UploadImages => self.upload_images(cx),
+            menu::MenuAction::AssetGc => {
+                self.asset_gc_open = true;
+            }
+            menu::MenuAction::DiskDiff => {
+                self.disk_diff_open = true;
+                cx.notify();
+            }
+            menu::MenuAction::BookCheck => {
+                self.book_check_open = true;
+                cx.notify();
+            }
+            menu::MenuAction::TransformUpper => self.transform_text(markdocs_core::transform::Transform::Upper, cx),
+            menu::MenuAction::TransformLower => self.transform_text(markdocs_core::transform::Transform::Lower, cx),
+            menu::MenuAction::TransformToFullWidth => self.transform_text(markdocs_core::transform::Transform::FullWidth, cx),
+            menu::MenuAction::TransformToHalfWidth => self.transform_text(markdocs_core::transform::Transform::HalfWidth, cx),
+            menu::MenuAction::TransformTrimSpaces => self.transform_text(markdocs_core::transform::Transform::TrimSpaces, cx),
+            menu::MenuAction::TransformSortLines => self.transform_text(markdocs_core::transform::Transform::SortLines, cx),
             menu::MenuAction::InsertTable => self.insert_table(&InsertTable, window, cx),
             menu::MenuAction::TableRowAbove => self.table_row_above(&TableRowAbove, window, cx),
             menu::MenuAction::TableRowBelow => self.table_row_below(&TableRowBelow, window, cx),
@@ -4719,6 +4754,10 @@ fn main() {
                         task_boxes: Vec::new(),
                         col_grips: Vec::new(),
                         col_hover: None,
+        book_check_open: false,
+        link_info_cache: None,
+        disk_diff_open: false,
+        asset_gc_open: false,
                         hover_block: None,
                         gutter_boxes: Vec::new(),
                         col_drag: None,

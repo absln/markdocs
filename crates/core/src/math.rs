@@ -407,6 +407,19 @@ impl P {
                 let b = self.arg();
                 MExpr::Frac(Box::new(a), Box::new(b))
             }
+            // 下标堆叠：`\substack{a \\ b}` 是「一列多行」，渲染按 Aligned 的单列走，
+            // 只是字号随上下标缩小（缩小在排版侧按上下文处理）
+            "substack" => {
+                self.skip_ws();
+                let body = self.braces();
+                let rows: Vec<Vec<MExpr>> = body
+                    .split("\\\\")
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty())
+                    .map(|l| vec![parse(l)])
+                    .collect();
+                MExpr::Aligned(rows)
+            }
             "sqrt" => {
                 self.skip_ws();
                 let mut deg = None;
@@ -1019,13 +1032,18 @@ fn layout_inner(e: &MExpr, ctx: &Ctx, size: f32) -> MBox {
             let s = sup.as_ref().map(|e| layout_inner(e, ctx, script));
             let sb = sub.as_ref().map(|e| layout_inner(e, ctx, script));
             let base_w = b.w;
-            let extra = s
-                .as_ref()
-                .map(|x| x.w)
-                .unwrap_or(0.0)
-                .max(sb.as_ref().map(|x| x.w).unwrap_or(0.0));
+            let sup_w = s.as_ref().map(|x| x.w).unwrap_or(0.0);
+            let sub_w = sb.as_ref().map(|x| x.w).unwrap_or(0.0);
+            // 上下标同时挂在同一个基上时下标要往右让位，否则 x²₂ 的两个角标会叠成一坨
+            let both = sup.is_some() && sub.is_some();
+            let sup_dx = base_w + 0.04 * size;
+            let sub_dx = if both {
+                sup_dx + sup_w * 0.55
+            } else {
+                sup_dx
+            };
             let mut out = MBox {
-                w: base_w + extra * 0.95,
+                w: (sup_dx + sup_w).max(sub_dx + sub_w),
                 asc: b.asc,
                 desc: b.desc,
                 items: Vec::new(),
@@ -1034,13 +1052,13 @@ fn layout_inner(e: &MExpr, ctx: &Ctx, size: f32) -> MBox {
             if let Some(mut s) = s {
                 // 上标基线抬到大约 0.44 个字号，且不低于底数的顶部
                 let up = (b.asc * 0.72).max(0.36 * size);
-                s.shift(base_w + 0.04 * size, -up);
+                s.shift(sup_dx, -up);
                 out.asc = out.asc.max(up + s.asc);
                 out.items.extend(s.items);
             }
             if let Some(mut sb) = sb {
                 let down = (b.desc * 0.6).max(0.16 * size);
-                sb.shift(base_w + 0.04 * size, down);
+                sb.shift(sub_dx, down);
                 out.desc = out.desc.max(down + sb.desc);
                 out.items.extend(sb.items);
             }
@@ -1151,6 +1169,25 @@ mod tests {
     }
 
     #[test]
+    fn stacked_scripts_are_offset_horizontally() {
+        // x²₂：上下标同时挂在一个基上时，下标要往右让位，不能与上标上下对齐成一坨
+        let e = parse("x_2^2");
+        let b = layout(&e, &m(), 20.0);
+        let twos: Vec<_> = b
+            .items
+            .iter()
+            .filter(|i| i.glyph.as_ref().map(|g| g.text == "2") == Some(true))
+            .collect();
+        assert_eq!(twos.len(), 2);
+        let (sup, sub) = if twos[0].y < twos[1].y {
+            (twos[0], twos[1])
+        } else {
+            (twos[1], twos[0])
+        };
+        assert!(sub.x > sup.x + 1.0, "下标应错位到上标右侧：{} vs {}", sub.x, sup.x);
+    }
+
+    #[test]
     fn superscript_sits_above_the_base() {
         let e = parse("x^2");
         let b = layout(&e, &m(), 20.0);
@@ -1211,6 +1248,28 @@ mod tests {
             .filter(|i| i.glyph.as_ref().map(|g| g.text.as_str()) == Some(t))
             .map(|i| i.x)
             .collect()
+    }
+
+    #[test]
+    fn substack_stacks_one_column_of_rows() {
+        let e = parse(r"x_{\substack{a \\ b}}");
+        let b = layout(&e, &m(), 16.0);
+        let ys: Vec<f32> = b
+            .items
+            .iter()
+            .filter(|i| matches!(i.glyph.as_ref().map(|g| g.text.as_str()), Some("a") | Some("b")))
+            .map(|i| i.y)
+            .collect();
+        assert_eq!(ys.len(), 2, "两行的字形都要画：{ys:?}");
+        assert!((ys[0] - ys[1]).abs() > 4.0, "两行要错开成上下：{ys:?}");
+        // 堆叠在下标位置：两行都不该跟主字「x」挤在同一高度
+        let x0 = b
+            .items
+            .iter()
+            .find(|i| i.glyph.as_ref().is_some_and(|g| g.text == "x"))
+            .map(|i| i.y)
+            .unwrap_or(0.0);
+        assert!(ys.iter().all(|y| *y > x0), "下标行要低于主字：{ys:?} vs {x0}");
     }
 
     #[test]

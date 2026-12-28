@@ -1725,6 +1725,50 @@ impl Editor {
     }
 
     /// 给选区套样式（Cmd/Ctrl+B 等）。
+    /// 文本变换（大小写 / 全半角 / 空白 / 行序）。作用在选区上；没有选区就整块。
+    /// 选区跨块时逐块处理，块顺序不动——跨块重排属于「移动整节」，不在这里做。
+    pub fn transform_selection(&mut self, t: crate::transform::Transform) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let (a, b) = match self.selection_range() {
+            Some(r) => r,
+            None => {
+                let idx = self.caret.block.min(self.doc.blocks.len().saturating_sub(1));
+                let len = self.doc.blocks.get(idx).map(|x| x.text.len()).unwrap_or(0);
+                (Caret { block: idx, byte: 0 }, Caret { block: idx, byte: len })
+            }
+        };
+        let mut changed = false;
+        // 从后往前改：后面块的字节偏移不会被前面的替换扰动
+        for idx in (a.block..=b.block.min(self.doc.blocks.len().saturating_sub(1))).rev() {
+            let Some(block) = self.doc.blocks.get(idx) else {
+                continue;
+            };
+            let len = block.text.len();
+            let text = block.text.clone();
+            let (s, e) = if a.block == b.block {
+                (a.byte, b.byte)
+            } else if idx == a.block {
+                (a.byte, len)
+            } else if idx == b.block {
+                (0, b.byte)
+            } else {
+                (0, len)
+            };
+            let s = s.min(len);
+            let e = e.min(len).max(s);
+            if s == e {
+                continue;
+            }
+            let new = crate::transform::apply(&text[s..e], t);
+            if new != text[s..e] {
+                changed |= self.replace_range(idx, s, e, &new);
+            }
+        }
+        changed
+    }
+
     pub fn toggle_style(&mut self, f: impl Fn(Style) -> Style) {
         if self.read_only { return; }
         let (from, to) = self.selection_range().unwrap_or((self.caret, self.caret));

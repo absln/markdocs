@@ -8,7 +8,7 @@
 //! 直接映射到 HTML 元素是纯翻译，不需要第二次解析，也不会因为重新解析而丢细节。
 
 pub mod book;
-pub(crate) mod check;
+pub mod check;
 pub(crate) mod docx;
 pub(crate) mod epub;
 pub(crate) mod print;

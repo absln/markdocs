@@ -774,7 +774,7 @@ fn label_point(pts: &[(f32, f32)]) -> (f32, f32) {
 }
 
 /// 各形状的外轮廓（顺时针一圈）
-fn outline(shape: Shape, x: f32, y: f32, w: f32, h: f32) -> Vec<(f32, f32)> {
+pub(crate) fn outline(shape: Shape, x: f32, y: f32, w: f32, h: f32) -> Vec<(f32, f32)> {
     match shape {
         Shape::Rect => vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
         Shape::Round => {

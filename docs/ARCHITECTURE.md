@@ -64,6 +64,8 @@ crates/
 | `clipboard.rs` | 剪贴板语义（同时写 Markdown 与 `CF_HTML`） |
 | `nav.rs` / `outline.rs` / `palette.rs` / `projfind.rs` | 项目树、大纲、快速打开、项目级查找替换 |
 | `import.rs` / `export/` / `book_export.rs` | 导入与多形态导出 |
+| `book_check.rs` / `disk_diff.rs` / `assets_gc.rs` | 面向 kit 对话框的三个面板：发布前检查、与磁盘对照、未引用图片回收 |
+| `link_preview.rs` | 链接目标的一句话摘要（只读本地文件，不联网） |
 | `book_export.rs` / `drafts.rs` / `assoc.rs` / `picgo.rs` / `pdf.rs` / `fonts.rs` / `status.rs` / `tab.rs` / `util.rs` / `single.rs` | 其余单一职责模块 |
 
 ## 五、与 DbGlass 的差异（有意保留）
