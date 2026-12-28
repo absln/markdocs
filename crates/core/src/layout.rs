@@ -814,6 +814,12 @@ fn layout_block_table(block: &Block, metrics: &Metrics, lh: f32) -> ParaLayout {
                 *w = (*w * k2).max(48.0);
             }
         }
+    } else if total < metrics.max_width {
+        // 不满版心时按列均分铺满：表格默认满宽（和 Typora 一致）
+        let extra = (metrics.max_width - total) / cols as f32;
+        for w in &mut widths {
+            *w += extra;
+        }
     }
     let mut col_x = Vec::with_capacity(cols);
     let mut acc = 0.0f32;

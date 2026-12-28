@@ -676,6 +676,14 @@ impl Element for DocElement {
             if let Some(t) = &br.table {
                 let table_w = t.geo.width;
                 let table_h: f32 = t.geo.row_hs.iter().sum();
+                // 光标在同一格时，记下它所在那行真正 shape 出来的结果：
+                // 字形宽度才是光标该贴的位置，逐字 advance 累加会差出几像素
+                let caret_cell = plan
+                    .caret
+                    .as_ref()
+                    .filter(|cb| cb.block == br.idx)
+                    .map(|cb| markdocs_core::layout::TableLayout::cell_at(&br.text, cb.byte));
+                let mut caret_line: Option<(ShapedLine, usize, f32)> = None;
                 // 表头底色
                 bgs.push(fill(
                     Bounds::new(
@@ -791,6 +799,18 @@ impl Element for DocElement {
                             let x = t.geo.text_x(c, align, line.w);
                             let y =
                                 br.top + t.geo.row_top(r) + t.geo.vpad + li as f32 * t.geo.cell_lh;
+                            if caret_line.is_none()
+                                && matches!(caret_cell, Some((cr, cc, _)) if (cr, cc) == (r, c))
+                            {
+                                let Some((_, _, off)) = caret_cell else {
+                                    unreachable!()
+                                };
+                                let plain = cell.plain_of(off);
+                                let len: usize = line.spans.iter().map(|s| s.text.len()).sum();
+                                if plain >= line.start && plain <= line.start + len {
+                                    caret_line = Some((shaped.clone(), line.start, line.w));
+                                }
+                            }
                             cells.push((
                                 bounds.top() + px(y),
                                 content_x + px(x),
@@ -814,6 +834,14 @@ impl Element for DocElement {
                             &layout_metrics,
                             t.grid.align_of(col),
                         );
+                        let cx = match (&caret_line, t.geo.cell(row, col)) {
+                            (Some((shaped, start, lw)), Some(cell)) => {
+                                let plain = cell.plain_of(off);
+                                t.geo.text_x(col, t.grid.align_of(col), *lw)
+                                    + f32::from(shaped.x_for_index(plain.saturating_sub(*start)))
+                            }
+                            _ => cx,
+                        };
                         let cb_bounds = Bounds::new(
                             point(content_x + px(cx) - px(1.0), bounds.top() + px(br.top + dy)),
                             size(px(2.0), px(t.geo.cell_lh)),
