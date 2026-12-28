@@ -75,6 +75,8 @@ impl Render for MarkDocs {
         // 光标这块每次编辑后立即重新解析（同帧揭示，对齐 Typora）：
         // 未闭合的 `**粗` 解析器仍当字面，不会提前显形，只是闭合那一刻当场生效
         self.editor.settle_idle(std::time::Duration::ZERO);
+        // 编号栏宽度跟着最长编号走（增删标题、改层级都会变），变了才重排
+        self.apply_heading_numbers();
         // 打字机模式：光标换段就把那一段滚到视口正中（同一段内不反复拉扯，
         // 手动滚轮也照常能滚走，只有真的换段才回中）
         if crate::persist::typewriter() {
@@ -1098,6 +1100,18 @@ impl Render for MarkDocs {
                                     .flex_row()
                                     .items_center()
                                     .gap_3()
+                                    // 只读角标：内容改不了，状态栏得先说明白
+                                    .when_some(
+                                        status::read_only_badge(self.editor.read_only),
+                                        |c, text| {
+                                            c.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(th().accent))
+                                                    .child(text),
+                                            )
+                                        },
+                                    )
                                     // 当前章节与阅读时长：光标在哪一节、这一篇要读多久
                                     .child(
                                         div()

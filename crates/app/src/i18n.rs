@@ -149,6 +149,13 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("menu.outline", "内容大纲", "Outline"),
     ("menu.backlinks", "反向链接", "Backlinks"),
     ("menu.source", "源码模式", "Source Mode"),
+    ("menu.readonly", "只读模式", "Read Only"),
+    ("menu.headnum", "标题自动编号", "Heading Numbers"),
+    ("st.readonly_on", "已进入只读模式（Ctrl+Shift+Y 退出）", "Read-only mode on (Ctrl+Shift+Y to exit)"),
+    ("st.readonly_off", "已退出只读模式", "Read-only mode off"),
+    ("st.headnum_on", "标题自动编号：开", "Heading numbers: on"),
+    ("st.headnum_off", "标题自动编号：关", "Heading numbers: off"),
+    ("status.readonly", "只读", "Read-only"),
     ("menu.theme_toggle", "主题明暗", "Toggle Theme"),
     ("menu.zoom_in", "增大字号", "Larger Text"),
     ("menu.zoom_out", "减小字号", "Smaller Text"),
@@ -646,3 +653,4 @@ mod tests {
         assert_eq!(fill2("{n} / {m}", "3", "7"), "3 / 7");
     }
 }
+

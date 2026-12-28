@@ -126,6 +126,18 @@ pub(crate) fn set_zen(on: bool) {
     ZEN.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+static HEADING_NUMBERS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 标题自动编号（纯显示层，不写进 `.md`）
+pub(crate) fn heading_numbers() -> bool {
+    HEADING_NUMBERS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn set_heading_numbers(on: bool) {
+    HEADING_NUMBERS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn nav_open() -> bool {
     NAV_OPEN.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -336,6 +348,7 @@ pub(crate) fn ui_parse(text: &str) -> UiPrefs {
             "focus" => p.focus = Some(v == "1"),
             "typewriter" => p.typewriter = Some(v == "1"),
             "zen" => p.zen = Some(v == "1"),
+            "headnum" => p.heading_numbers = Some(v == "1"),
             _ => {}
         }
     }
@@ -371,6 +384,8 @@ pub(crate) struct UiPrefs {
     pub(crate) typewriter: Option<bool>,
     /// 禅模式；`None` = 关
     pub(crate) zen: Option<bool>,
+    /// 标题自动编号；`None` = 关
+    pub(crate) heading_numbers: Option<bool>,
     /// 主窗几何；`None` = 首启或老文件，居中开窗
     pub(crate) window: Option<WindowGeometry>,
 }
@@ -392,7 +407,7 @@ pub(crate) fn layout_line() -> String {
         .map(format_window_geometry)
         .unwrap_or_default();
     format!(
-        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\nnavw={:.0}\nnavpane={}\nfocus={}\ntypewriter={}\nzen={}\nwin={}\n",
+        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\nnavw={:.0}\nnavpane={}\nfocus={}\ntypewriter={}\nzen={}\nheadnum={}\nwin={}\n",
         u8::from(DARK_MODE.load(Ordering::Relaxed)),
         crate::theme::mode().as_str(),
         fs(),
@@ -408,6 +423,7 @@ pub(crate) fn layout_line() -> String {
         u8::from(focus_mode()),
         u8::from(typewriter()),
         u8::from(zen()),
+        u8::from(heading_numbers()),
         win,
     )
 }
@@ -656,3 +672,4 @@ mod tests {
         );
     }
 }
+

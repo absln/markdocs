@@ -131,6 +131,8 @@ actions!(
         RenameFile,
         ToggleSource,
         OpenSettings,
+        ToggleReadOnly,
+        ToggleHeadingNumbers,
         // 剪贴板（gpui 0.3.0 在 Windows 上不派发这四个键，得我们自己接）
         Copy,
         Cut,
@@ -1621,6 +1623,10 @@ impl MarkDocs {
             menu::MenuAction::FocusMode => self.focus_mode(&FocusMode, window, cx),
             menu::MenuAction::Typewriter => self.typewriter(&Typewriter, window, cx),
             menu::MenuAction::ZenMode => self.zen_mode(&ZenMode, window, cx),
+            menu::MenuAction::ReadOnly => self.toggle_read_only(&ToggleReadOnly, window, cx),
+            menu::MenuAction::HeadingNumbers => {
+                self.toggle_heading_numbers(&ToggleHeadingNumbers, window, cx)
+            }
             menu::MenuAction::Fullscreen => self.fullscreen(&Fullscreen, window, cx),
             menu::MenuAction::Find => self.find(&Find, window, cx),
             menu::MenuAction::Replace => self.replace(&Replace, window, cx),
@@ -2393,6 +2399,61 @@ impl MarkDocs {
         cx.notify();
     }
 
+    /// 标题自动编号：编号是显示层装饰，`.md` 一个字都不写。
+    /// 开关只调编号栏宽度，排版层按新宽度重排一次。
+    fn toggle_heading_numbers(
+        &mut self,
+        _: &ToggleHeadingNumbers,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = !persist::heading_numbers();
+        persist::set_heading_numbers(on);
+        persist::ui_save();
+        self.apply_heading_numbers();
+        self.status = Some(
+            i18n::t(if on {
+                "st.headnum_on"
+            } else {
+                "st.headnum_off"
+            })
+            .to_string(),
+        );
+        cx.notify();
+    }
+
+    /// 编号栏宽度跟着最长编号走：编号是 `1.2.3` 这样的短串，宽度变了就重排。
+    fn apply_heading_numbers(&mut self) {
+        let want = heading_gutter_of(&self.editor);
+        let mut m = self.editor.metrics().clone();
+        if (m.heading_gutter - want).abs() > 0.5 {
+            m.heading_gutter = want;
+            self.editor.set_metrics(m);
+        }
+    }
+
+    /// 只读：闸在 `Editor` 里（二十多个编辑入口一处不漏），这里只切标志。
+    /// 不落盘也不跨标签——换文档就是一扇新门，别让人忘了自己还在只读里。
+    fn toggle_read_only(&mut self, _: &ToggleReadOnly, _: &mut Window, cx: &mut Context<Self>) {
+        let on = !self.editor.read_only;
+        self.editor.read_only = on;
+        if on {
+            // 组合中的拼音丢掉，别让一串悬空输入留在只读文档上
+            self.editor.composition = None;
+            // 只读是「看成稿」：光标块的显形标记也收起来
+            self.editor.settle_idle(std::time::Duration::ZERO);
+        }
+        self.status = Some(
+            i18n::t(if on {
+                "st.readonly_on"
+            } else {
+                "st.readonly_off"
+            })
+            .to_string(),
+        );
+        cx.notify();
+    }
+
     fn fullscreen(&mut self, _: &Fullscreen, window: &mut Window, cx: &mut Context<Self>) {
         window.toggle_fullscreen();
         cx.notify();
@@ -2953,6 +3014,8 @@ impl MarkDocs {
     fn swap_active(&mut self, incoming: Doc) -> Doc {
         self.images.clear();
         self.image_pending.clear();
+        // 只读是当前这一份的心态，不跟着标签走
+        self.editor.read_only = false;
         Doc {
             editor: std::mem::replace(&mut self.editor, incoming.editor),
             path: std::mem::replace(&mut self.path, incoming.path),
@@ -4227,6 +4290,21 @@ fn write_assets(target: &std::path::Path, assets: &[(String, Vec<u8>)]) -> Strin
     String::new()
 }
 
+/// 标题编号栏宽度：最长编号 + 光标进标题时显形的 `### ` + 两侧留缝。
+fn gutter_for_blocks(blocks: &[markdocs_core::model::Block]) -> f32 {
+    if !persist::heading_numbers() {
+        return 0.0;
+    }
+    let cw = fs() * 0.56;
+    markdocs_core::numbering::gutter_width(&markdocs_core::numbering::headings(blocks), cw)
+        + cw * 2.0
+        + 8.0
+}
+
+fn heading_gutter_of(editor: &Editor) -> f32 {
+    gutter_for_blocks(&editor.doc.blocks)
+}
+
 /// 从 markdown 源文建一个 Editor：量字宽 → 解析块 → 填图片尺寸。
 fn build_editor(
     window: &mut Window,
@@ -4254,6 +4332,7 @@ fn build_editor(
             .map(|v| v != "0")
             .unwrap_or(true),
         bare_code: false,
+        heading_gutter: 0.0,
     }
     .with_measure(move |c| {
         // 字宽只在 FONT_SIZE 下量过一次，之后按当前字号线性缩放：
@@ -4282,6 +4361,15 @@ fn build_editor(
         }
     };
     let mut editor = Editor::new(doc, metrics);
+    // 编号栏宽度依赖全篇最长编号，得在解析之后才算得出来；重排一次比事后闪烁好
+    {
+        let gutter = heading_gutter_of(&editor);
+        if gutter > 0.0 {
+            let mut m = editor.metrics().clone();
+            m.heading_gutter = gutter;
+            editor.set_metrics(m);
+        }
+    }
     // 折叠集按文档记盘：重开同一份文件时把代码块折叠回原样
     if let Some(p) = cache_key {
         folds::restore(&mut editor, p);
@@ -4434,6 +4522,8 @@ fn main() {
     update::set_auto_check(saved.auto_update.unwrap_or(true));
     // 左侧两块面板：默认都展开，之后记住用户最后一次的样子
     persist::set_nav_open(saved.nav_open.unwrap_or(true));
+    // 标题自动编号：默认关（编号是装饰，不是默认观感）
+    persist::set_heading_numbers(saved.heading_numbers.unwrap_or(false));
     // 外置主题：先把目录和示例备好，再把上次选的那套装回去（都没有就用内置配色）
     theme_file::seed_example();
     if let Some(t) = &saved.theme {
@@ -4556,6 +4646,11 @@ fn main() {
                     // 用来验证关窗确认层（正常路径要真敲键盘才会变脏）。
                     if std::env::var("MARKDOCS_DIRTY").is_ok() {
                         editor.revision += 1;
+                    }
+                    // 调试入口：MARKDOCS_READONLY=1 启动即只读，配合 APPEND
+                    // 可以验「闸真的拦住了」——文件内容不变才是对的
+                    if std::env::var("MARKDOCS_READONLY").is_ok() {
+                        editor.read_only = true;
                     }
                     // 调试入口：MARKDOCS_APPEND="文本" 光标移到全文末尾再输入，
                     // 验证大文件「尾部追加只补新尾巴」的区间写

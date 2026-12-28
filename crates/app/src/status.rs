@@ -29,6 +29,11 @@ pub fn word_summary(words: usize, project_words: Option<usize>, dirty: bool) -> 
     }
 }
 
+/// 只读角标：读与复制照常，但内容不能改，状态栏得说清楚。
+pub fn read_only_badge(on: bool) -> Option<String> {
+    on.then(|| format!("🔒 {}", crate::i18n::t("status.readonly")))
+}
+
 /// 状态栏的「在哪 / 还要读多久」段：当前章节标题 + 预计阅读时长。
 ///
 /// 300 字/分钟是中文默读的常见口径；不足一分钟按一分钟算，免得一直显示「0 分钟」。

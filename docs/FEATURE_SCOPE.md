@@ -48,6 +48,8 @@
 | 选区语义（选词 / 选行 / 选同样式段 / 选整段 / 整段上下移动） | 已有 | `editor.rs::select_word`、`select_line`、`select_style_range`、`select_paragraph`、`move_block` |
 | 自动配对（括号与引号补右符、跳过闭合、包裹选区、退格删空对；IME 组合中不触发） | 已有 | `editor.rs::typed`、`pair_backspace` |
 | 专注 / 打字机 / 禅模式 + 全屏（状态写 `ui.txt`） | 已有 | `draw.rs` 淡化层、`main.rs::center_caret`、`render.rs` 收 chrome |
+| 只读模式（`Ctrl+Shift+Y`，改内容入口在模型层统一拒，光标/选择/复制照常，状态栏挂锁角标） | 已有 | `Editor::read_only`，三十多个编辑入口统一守卫；不跨标签、不落盘 |
+| 标题自动编号（`Ctrl+Shift+J`，`1` / `1.1` / `1.1.1`，跳级补 0） | 已有 | `numbering.rs` 纯显示层，`Metrics::heading_gutter` 占位，`.md` 不动 |
 
 ### B. 项目组织与关联
 

@@ -106,6 +106,8 @@ struct BlockRef {
     /// 块级前缀（`# ` 之类）单独拿出来：它不进排版，改在左边空白里画，
     /// 这样光标进出这一段时正文一个字都不会挪（列表/引用已经有符号，这里为空）
     lead: String,
+    /// 自动标题编号（`1.2.3`）：同样不进排版，画在标题左侧的编号栏里
+    number: Option<String>,
     /// 输入法还在组合中的串（源字节位置 → 拼音/候选字）。
     /// 它不在文档里，但要占宽度、要画出来，否则拼音会压在后面的文字上。
     ime: Option<(usize, String)>,
@@ -325,6 +327,18 @@ impl Element for DocElement {
                 }
             }
             let active = v.editor.caret.block;
+            // 自动标题编号：一次算全篇，块上按二分取（每块重算一次是 O(n²)）
+            let numbers = if crate::persist::heading_numbers() {
+                markdocs_core::numbering::headings(&v.editor.doc.blocks)
+            } else {
+                Vec::new()
+            };
+            let number_of = |idx: usize| {
+                numbers
+                    .binary_search_by_key(&idx, |n| n.0)
+                    .ok()
+                    .map(|i| numbers[i].1.clone())
+            };
             let mut refs = Vec::new();
             let mut images: Vec<(f32, f32, f32, f32, String)> = Vec::new();
             let mut inline_maths: Vec<(f32, f32, f32, f32, String)> = Vec::new();
@@ -477,6 +491,7 @@ impl Element for DocElement {
                     lines,
                     ghost,
                     lead,
+                    number: number_of(idx),
                     ime,
                     lh,
                     header: layout.header,
@@ -1295,6 +1310,28 @@ impl Element for DocElement {
                         };
                         markers.push((line_top, sm, shift));
                     }
+                    // 自动标题编号：画在标题左侧的编号栏里，右端给 `# ` 留出位置。
+                    // 编号是装饰，正文与光标靠 `Metrics::heading_gutter` 一起右移，
+                    // 所以开关它只是重排一次，不会牵连命中与选区。
+                    if let Some(num) = &br.number {
+                        let cw = fs() * 0.56;
+                        let w = cw * num.chars().count() as f32;
+                        let run = TextRun {
+                            len: num.len(),
+                            font: base_font.clone(),
+                            color: rgb(th().muted).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let sm = window.text_system().shape_line(
+                            SharedString::from(num.clone()),
+                            px(fs() * 0.92),
+                            &[run],
+                            None,
+                        );
+                        markers.push((line_top, sm, nest - w - cw * 2.0 - 8.0));
+                    }
                     // 标题前缀（`# `）：画在正文左侧的空白里，不占正文宽度。
                     // 右端贴着正文起点，所以「光标进出这一段」时正文纹丝不动。
                     if !br.lead.is_empty() {
@@ -2066,6 +2103,7 @@ mod tests {
             lines: Vec::new(),
             ghost: Vec::new(),
             lead: String::new(),
+            number: None,
             ime: None,
             lh: 29.75,
             header: 0.0,
@@ -2132,6 +2170,7 @@ mod tests {
             lines: Vec::new(),
             ghost: vec![(1, "**".to_string())],
             lead: String::new(),
+            number: None,
             ime: Some((1, "zh".to_string())),
             lh: 29.75,
             header: 0.0,
@@ -2167,3 +2206,4 @@ mod tests {
         assert_eq!(ime_run.color, rgb(th().accent).into());
     }
 }
+

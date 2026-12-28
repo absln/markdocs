@@ -26,6 +26,7 @@ pub mod limits;
 pub mod math;
 pub mod mermaid;
 pub mod model;
+pub mod numbering;
 pub mod offsets;
 pub mod project;
 pub mod project_replace;

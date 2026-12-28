@@ -49,6 +49,9 @@ pub struct Metrics {
     /// 源码模式把整份文档装成一个围栏块，要是不带这个开关，屏幕最上面会
     /// 平白多出一条写着「纯文本」的标签条。
     pub bare_code: bool,
+    /// 标题左侧留给自动编号的宽度（0 = 关）。编号是装饰、不写进 `.md`，
+    /// 但它占位：标题正文与光标都得跟着右移，宽度进 `Metrics` 才能一起重排。
+    pub heading_gutter: f32,
 }
 
 impl std::fmt::Debug for Metrics {
@@ -63,6 +66,7 @@ impl std::fmt::Debug for Metrics {
             .field("pangu", &self.pangu)
             .field("punct", &self.punct)
             .field("bare_code", &self.bare_code)
+            .field("heading_gutter", &self.heading_gutter)
             .finish()
     }
 }
@@ -79,6 +83,7 @@ impl Default for Metrics {
             pangu: true,
             punct: true,
             bare_code: false,
+            heading_gutter: 0.0,
         }
     }
 }
@@ -1043,7 +1048,10 @@ pub fn layout_block_cols(
     let lh = metrics.line_height() * scale;
     // 嵌套缩进：列表项、被列表包着的段落整体右移，可排宽度同步收窄。
     // 代码块和标题不缩进——代码缩进会破坏可读性，标题缩进看起来像正文续行。
-    let nest = if matches!(
+    let nest = if matches!(block.kind, BlockKind::Heading(_)) {
+        // 标题左侧留出自动编号的位置，正文与光标一起右移
+        metrics.heading_gutter
+    } else if matches!(
         block.kind,
         BlockKind::Bullet | BlockKind::Ordered(_) | BlockKind::Task(_) | BlockKind::Paragraph
     ) {
@@ -1073,8 +1081,11 @@ pub fn layout_block_cols(
     };
     // 续行缩进：代码块不缩进（缩进会破坏代码的可读性）；标题也不缩进——
     // 标题折行本来就短，缩进去反而像正文的续行，和 Typora 的观感不一致。
-    let cont = if is_code || matches!(block.kind, BlockKind::Heading(_)) {
+    // 有编号栏时标题的续行要跟着对齐到正文起点。
+    let cont = if is_code {
         0.0
+    } else if matches!(block.kind, BlockKind::Heading(_)) {
+        nest
     } else {
         metrics.continuation_indent * scale + nest
     };

@@ -81,6 +81,8 @@ pub enum MenuAction {
     FocusMode,
     Typewriter,
     ZenMode,
+    ReadOnly,
+    HeadingNumbers,
     Fullscreen,
     ToggleTheme,
     ZoomIn,
@@ -137,6 +139,8 @@ pub fn label_key(action: MenuAction) -> &'static str {
         MenuAction::FocusMode => "menu.focus",
         MenuAction::Typewriter => "menu.typewriter",
         MenuAction::ZenMode => "menu.zen",
+        MenuAction::ReadOnly => "menu.readonly",
+        MenuAction::HeadingNumbers => "menu.headnum",
         MenuAction::Fullscreen => "menu.fullscreen",
         MenuAction::ToggleBacklinks => "menu.backlinks",
         MenuAction::ToggleTheme => "menu.theme_toggle",
@@ -175,6 +179,8 @@ pub fn bind_id(action: MenuAction) -> Option<&'static str> {
         MenuAction::FocusMode => "focus_mode",
         MenuAction::Typewriter => "typewriter",
         MenuAction::ZenMode => "zen_mode",
+        MenuAction::ReadOnly => "read_only",
+        MenuAction::HeadingNumbers => "heading_numbers",
         MenuAction::Fullscreen => "fullscreen",
         MenuAction::Find => "find",
         MenuAction::Replace => "replace",
@@ -238,6 +244,8 @@ const ALL_ACTIONS: &[MenuAction] = &[
     MenuAction::FocusMode,
     MenuAction::Typewriter,
     MenuAction::ZenMode,
+    MenuAction::ReadOnly,
+    MenuAction::HeadingNumbers,
     MenuAction::Fullscreen,
     MenuAction::ToggleTheme,
     MenuAction::ZoomIn,
@@ -482,6 +490,10 @@ const VIEW_ENTRIES: &[Entry] = &[
     edit_sep("F8", MenuAction::FocusMode),
     edit("F9", MenuAction::Typewriter),
     edit("Ctrl+Shift+Enter", MenuAction::ZenMode),
+    // 只读：改内容一律拒（闸在 `Editor` 里），读与复制照常
+    edit("Ctrl+Shift+Y", MenuAction::ReadOnly),
+    // 标题自动编号：纯显示层，.md 一个字节都不动
+    edit("Ctrl+Shift+J", MenuAction::HeadingNumbers),
     edit("F11", MenuAction::Fullscreen),
     edit_sep("Ctrl+T", MenuAction::ToggleTheme),
     edit("Ctrl+=", MenuAction::ZoomIn),
@@ -527,7 +539,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 50, "菜单动作总数变化时同步更新这里");
+        assert_eq!(seen.len(), 52, "菜单动作总数变化时同步更新这里");
         assert_eq!(
             seen.len(),
             ALL_ACTIONS.len(),
@@ -594,3 +606,4 @@ mod tests {
         );
     }
 }
+

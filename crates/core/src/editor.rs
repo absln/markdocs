@@ -77,6 +77,10 @@ pub struct Editor {
     /// 整篇源码模式：文档被装成「一个不含语言名的围栏块」，
     /// 保存/草稿导出的都是块里的原始文本，而不是重新序列化的 markdown。
     pub source_mode: bool,
+    /// 只读：改内容的入口一律拒掉。放在模型层而不是视图层，
+    /// 是为了不漏——视图层有二十多个编辑入口，模型层只有这一道闸。
+    /// 光标移动、选择、复制、查找、折叠不受影响。
+    pub read_only: bool,
 }
 
 impl Editor {
@@ -97,6 +101,7 @@ impl Editor {
             active_seen: None,
             settle_tried: 0,
             source_mode: false,
+            read_only: false,
         };
         let n = e.doc.blocks.len();
         e.layout.sync_len(n);
@@ -222,9 +227,18 @@ impl Editor {
     /// 不带窗口量出来的真实字宽；不接过来的话，切回来那一屏会按近似字宽排版，
     /// 字形和光标对不上，中文标点还会互相压住。
     pub fn inherit_metrics(&mut self, from: &Metrics) {
-        let mut m = from.clone();
-        m.bare_code = self.layout.metrics().bare_code;
-        self.layout.set_metrics(m);
+        self.set_metrics(from.clone());
+    }
+
+    /// 换排版参数（字号、版心、标题编号栏宽度）：整篇按新参数重排。
+    /// `bare_code` 归源码模式这一侧管，外部传什么都不算。
+    pub fn set_metrics(&mut self, mut metrics: Metrics) {
+        metrics.bare_code = self.layout.metrics().bare_code;
+        self.layout.set_metrics(metrics);
+    }
+
+    pub fn metrics(&self) -> &Metrics {
+        self.layout.metrics()
     }
 
     /// 光标在整篇 markdown 里的字节偏移（两种模式互相切换时用来对位）
@@ -559,6 +573,7 @@ impl Editor {
 
     /// 换代码块语言：改 `kind` + `fence_info` + 原始围栏行，然后重排并标记改动。
     pub fn set_fence_lang(&mut self, idx: usize, name: Option<&str>) {
+        if self.read_only { return; }
         let Some(b) = self.doc.blocks.get_mut(idx) else {
             return;
         };
@@ -574,6 +589,7 @@ impl Editor {
 
     /// 在光标处插入文本。样式继承左邻字符（在加粗里打字保持加粗）。
     pub fn insert_text(&mut self, s: &str) {
+        if self.read_only { return; }
         if s.is_empty() {
             return;
         }
@@ -627,6 +643,7 @@ impl Editor {
 
     /// 退格：块首则与上一块合并。
     pub fn backspace(&mut self) {
+        if self.read_only { return; }
         // 表格块首不合并：把 TSV 并进上一段会当场把表格拆散
         if self.caret.byte == 0
             && self
@@ -754,6 +771,7 @@ impl Editor {
     /// 不续 `- ` / `1. ` / `> ` 前缀（粘进来的文本应当和原文逐行一致）。
     /// 表格、代码块和整篇源码模式里「换行」就是文本里的 `\n`，不拆块。
     pub fn paste_lines(&mut self, text: &str) {
+        if self.read_only { return; }
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let kind = self.doc.blocks.get(self.caret.block).map(|b| b.kind);
         if self.source_mode
@@ -795,12 +813,14 @@ impl Editor {
 
     /// 回车：按光标切分块，新块继承类型（列表/引用会续上）。
     pub fn enter(&mut self) {
+        if self.read_only { return; }
         self.enter_inner(false);
     }
 
     /// 只切块、不续任何前缀：粘多行纯文本时用（源文本里的每一行就是一个新段落，
     /// 不该被续成 `- ` / `1. ` / `> `）。
     pub fn enter_plain(&mut self) {
+        if self.read_only { return; }
         self.enter_inner(true);
     }
 
@@ -1189,6 +1209,7 @@ impl Editor {
 
     /// 替换一处命中（`start..end` 来自 `find_all`）。压一条文本撤销，光标停在新文本之后。
     pub fn replace_range(&mut self, idx: usize, start: usize, end: usize, with: &str) -> bool {
+        if self.read_only { return false; }
         if self.doc.blocks.get(idx).is_none() {
             return false;
         }
@@ -1212,11 +1233,13 @@ impl Editor {
     /// 整篇只压**一条**撤销：`Ctrl+Z` 一次退回替换前，不会让用户按 N 次。
     /// 自后向前改，同一块里多个命中不会让前面的偏移失效。
     pub fn replace_all(&mut self, query: &str, with: &str) -> usize {
+        if self.read_only { return 0; }
         self.replace_all_with(query, with, false)
     }
 
     /// 与 `find_hits` 同一套匹配规则；`case_sensitive` 决定大小写。
     pub fn replace_all_with(&mut self, query: &str, with: &str, case_sensitive: bool) -> usize {
+        if self.read_only { return 0; }
         let hits = self.find_hits(query, case_sensitive);
         if hits.is_empty() {
             return 0;
@@ -1254,6 +1277,7 @@ impl Editor {
     ///
     /// 和 `replace_all` 一样，整篇只压一条撤销。
     pub fn replace_image_url(&mut self, old: &str, new: &str) -> usize {
+        if self.read_only { return 0; }
         if old.is_empty() || old == new {
             return 0;
         }
@@ -1338,6 +1362,7 @@ impl Editor {
 
     /// 表格的行列增删。
     pub fn table_edit(&mut self, op: TableOp) -> bool {
+        if self.read_only { return false; }
         let Some(b) = self.table_block() else {
             return false;
         };
@@ -1367,6 +1392,7 @@ impl Editor {
 
     /// 光标所在块之后插一张 `cols` 列空表，光标落在表头首格。
     pub fn insert_table(&mut self, cols: usize) {
+        if self.read_only { return; }
         self.insert_block_after(BlockKind::Table, &crate::table::empty(cols));
     }
 
@@ -1425,6 +1451,7 @@ impl Editor {
 
     /// Tab：在光标处插 4 个空格。空格进的是文本，所以撤销、序列化都天然一致。
     pub fn indent(&mut self) {
+        if self.read_only { return; }
         // 列表项上的 Tab 是「降一级」而不是插 4 个空格：列表符号在渲染层被
         // 前缀吃掉，插进去的空格在界面上完全看不见，按下去像没反应。
         // 层级是排版属性，改它才是所见即所得。
@@ -1474,6 +1501,7 @@ impl Editor {
     /// 所以偏移量、行内样式、图片链接全都不用维护；撤销走 `Undo::Structure`
     /// （它本来就是「整块替换」的语义，正好装得下类型变化）。
     pub fn toggle_task(&mut self, idx: usize) {
+        if self.read_only { return; }
         let Some(b) = self.doc.blocks.get(idx) else {
             return;
         };
@@ -1498,6 +1526,7 @@ impl Editor {
 
     /// Shift+Tab：块首最多吃掉 4 个前导空格。
     pub fn outdent(&mut self) {
+        if self.read_only { return; }
         // 列表里降过级的项：Shift+Tab 先退一层，退到底了才去吃前导空格
         if let Some(level) = self.nestable() {
             if level > 0 {
@@ -1613,6 +1642,7 @@ impl Editor {
     }
 
     pub fn undo(&mut self) {
+        if self.read_only { return; }
         let Some(op) = self.undo_stack.pop() else {
             return;
         };
@@ -1654,6 +1684,7 @@ impl Editor {
     }
 
     pub fn redo(&mut self) {
+        if self.read_only { return; }
         let Some(op) = self.redo_stack.pop() else {
             return;
         };
@@ -1695,6 +1726,7 @@ impl Editor {
 
     /// 给选区套样式（Cmd/Ctrl+B 等）。
     pub fn toggle_style(&mut self, f: impl Fn(Style) -> Style) {
+        if self.read_only { return; }
         let (from, to) = self.selection_range().unwrap_or((self.caret, self.caret));
         if from.block != to.block {
             return;
@@ -2148,6 +2180,7 @@ impl Editor {
 
     /// `Alt+↑/↓`：把当前块（或选中的几块）整体上移/下移一行，光标跟着走。
     pub fn move_block(&mut self, dir: i32) {
+        if self.read_only { return; }
         let (a, b) = self.selection_range().unwrap_or((self.caret, self.caret));
         let (start, end) = (a.block, b.block);
         // 空块是段落之间的空行：移动时跳过它们，只跟「有字的那一段」换位置，
@@ -2214,6 +2247,7 @@ impl Editor {
 
     /// 在 `idx` 之前插一个空段落，光标落进去（左侧「+」入口用）。
     pub fn insert_para_before(&mut self, idx: usize) {
+        if self.read_only { return; }
         let idx = idx.min(self.doc.blocks.len());
         let caret_before = self.caret;
         let id = self.doc.alloc_id();
@@ -2239,6 +2273,7 @@ impl Editor {
     /// 上移 / 下移「本节」：节 = 光标所在标题（光标在正文里就取它上方最近的标题）
     /// 起到下一个同级或更高级标题之前；整个节与相邻的同级节交换。
     pub fn move_section(&mut self, dir: i32) -> bool {
+        if self.read_only { return false; }
         let blocks = &self.doc.blocks;
         let level = |i: usize| match blocks.get(i).map(|b| &b.kind) {
             Some(BlockKind::Heading(l)) => Some(*l),
@@ -2320,6 +2355,7 @@ impl Editor {
 
     /// `Ctrl+1..6` / `Ctrl+0`：把选中的段改成 N 级标题 / 普通段落。
     pub fn set_heading(&mut self, level: Option<u8>) {
+        if self.read_only { return; }
         let (a, b) = self.selection_range().unwrap_or((self.caret, self.caret));
         let (s, e) = (
             a.block,
@@ -2363,6 +2399,7 @@ impl Editor {
 
     /// 块级格式（引用 / 列表）：选中的块整体换过去，已经是这类就回正文。
     pub fn set_kind(&mut self, kind: BlockKind) {
+        if self.read_only { return; }
         let (a, b) = self.selection_range().unwrap_or((self.caret, self.caret));
         let (s, e) = (
             a.block,
@@ -2414,15 +2451,18 @@ impl Editor {
 
     /// 光标块之后插一个空代码块 / 一条分隔线。
     pub fn insert_code_block(&mut self) {
+        if self.read_only { return; }
         self.insert_block_after(BlockKind::CodeFence(None), "");
     }
 
     pub fn insert_divider(&mut self) {
+        if self.read_only { return; }
         self.insert_block_after(BlockKind::ThematicBreak, "");
     }
 
     /// `Ctrl+=` / `Ctrl+-`：标题升降一级（普通段落按 1 级起）。
     pub fn shift_heading(&mut self, delta: i32) {
+        if self.read_only { return; }
         let level = match self.doc.blocks.get(self.caret.block).map(|b| b.kind) {
             Some(BlockKind::Heading(n)) => (n as i32 + delta).clamp(1, 6) as u8,
             Some(_) if delta > 0 => 1,
@@ -2434,6 +2474,7 @@ impl Editor {
 
     /// `Ctrl+\`：清掉选区（或当前段）的行内样式与标题级别。
     pub fn clear_style(&mut self) {
+        if self.read_only { return; }
         let (a, b) = self.selection_range().unwrap_or((self.caret, self.caret));
         let (s, e) = (
             a.block,
@@ -2479,6 +2520,7 @@ impl Editor {
 
     /// 用前后缀包住选区（同块才包；跨块不动，避免造出半个标记）。
     pub fn wrap_with(&mut self, head: &str, tail: &str) -> bool {
+        if self.read_only { return false; }
         let (a, b) = self.selection_range().unwrap_or((self.caret, self.caret));
         if a.block != b.block {
             return false;
@@ -2506,6 +2548,7 @@ impl Editor {
 
     /// `Ctrl+K`：把选区包成 `[文字](url)`，并把 `url` 选中，直接打字就替换。
     pub fn link_selection(&mut self) -> bool {
+        if self.read_only { return false; }
         let (a, b) = self.selection_range().unwrap_or((self.caret, self.caret));
         if a.block != b.block {
             return false;
@@ -2536,6 +2579,7 @@ impl Editor {
     /// 只在渲染模式、没在输入法组合态、光标与选区同块时生效——这三条各自都能
     /// 把中文输入打乱，所以宁可少配也不误配。返回 `true` 表示这次按键已被消化。
     pub fn typed(&mut self, s: &str) -> bool {
+        if self.read_only { return false; }
         if self.source_mode || self.composition.is_some() || s.chars().count() != 1 {
             return false;
         }
@@ -2613,6 +2657,7 @@ impl Editor {
     /// 只看紧邻的左右字符，不做整行配对推导——`*` 出现在乘号、下划线出现在
     /// 标识符里时误跳一次也没关系，比「按 Tab 却多插了四个空格」更容易撤回。
     pub fn smart_tab(&mut self) -> bool {
+        if self.read_only { return false; }
         if self.selection_range().is_some() {
             return false;
         }
@@ -2663,6 +2708,7 @@ impl Editor {
 
     /// 退格删空的一对括号/引号：`(|)` 一次删掉两个。
     pub fn pair_backspace(&mut self) -> bool {
+        if self.read_only { return false; }
         if self.source_mode || self.selection_range().is_some() {
             return false;
         }
@@ -2728,6 +2774,37 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_only_refuses_every_edit_but_keeps_the_caret_moving() {
+        let src = "# 标题\n\n正文一段\n\n- 列表\n";
+        let mut e = Editor::from_markdown(src);
+        e.read_only = true;
+        let before = e.markdown();
+        e.set_caret(1, 0);
+        e.insert_text("加");
+        e.backspace();
+        e.enter();
+        e.paste_lines("粘贴\n");
+        e.indent();
+        e.outdent();
+        e.toggle_style(|s| Style { bold: true, ..s });
+        e.set_heading(Some(2));
+        e.insert_code_block();
+        e.insert_divider();
+        e.insert_table(2);
+        e.move_block(1);
+        e.move_section(1);
+        e.undo();
+        e.redo();
+        e.table_edit(TableOp::RowBelow);
+        assert_eq!(e.markdown(), before);
+        assert_eq!(e.revision, 0, "拒掉的编辑不该动 revision");
+        // 光标与选择照常可用
+        e.set_caret(2, 3);
+        e.move_right(true);
+        assert!(e.anchor.is_some());
+    }
     #[test]
     fn move_section_swaps_with_neighbour_of_same_level() {
         let mut e =

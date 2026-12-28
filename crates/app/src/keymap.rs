@@ -381,6 +381,22 @@ pub(crate) const BINDS: &[Bind] = &[
         || Box::new(Fullscreen) as Box<dyn Action>,
     ),
     b(
+        "read_only",
+        "cfg.sc.view",
+        "menu.readonly",
+        "ctrl-shift-y",
+        true,
+        || Box::new(ToggleReadOnly) as Box<dyn Action>,
+    ),
+    b(
+        "heading_numbers",
+        "cfg.sc.view",
+        "menu.headnum",
+        "ctrl-shift-j",
+        true,
+        || Box::new(ToggleHeadingNumbers) as Box<dyn Action>,
+    ),
+    b(
         "palette",
         "cfg.sc.edit",
         "cfg.sc.palette",
@@ -446,8 +462,7 @@ pub(crate) const BINDS: &[Bind] = &[
         || Box::new(ExportHtml) as Box<dyn Action>,
     ),
     b(
-        "theme_toggle",
-        "cfg.sc.view",
+        "theme_toggle",        "cfg.sc.view",
         "menu.theme_toggle",
         "ctrl-t",
         true,
@@ -978,3 +993,4 @@ open_recent=shift-r
         assert!(conflict("ctrl-s", Some("save")).is_none());
     }
 }
+
