@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use super::book::{WikiTable, bundle_images};
-use super::{Book, CSS, Chapter, RenderCtx, body_html_ctx, escape};
+use super::{Book, CSS, Chapter, MdLink, RenderCtx, body_html_ctx, escape};
 use crate::model::BlockKind;
 
 fn lang_of(book: &Book) -> &str {
@@ -53,6 +53,8 @@ a.wiki { border-bottom: 1px dotted #1a73e8; text-decoration: none; }
   pre, blockquote, table, figure, img { break-inside: avoid; page-break-inside: avoid; }
   /* 标题别孤零零留在页底 */
   h1, h2, h3, h4 { break-after: avoid; page-break-after: avoid; }
+  /* 段落翻页时至少留三行在页底、三行带过页首，避免单行孤悬 */
+  p, li { orphans: 3; widows: 3; }
 }
 "#;
 
@@ -87,6 +89,8 @@ pub(crate) fn print_html(book: &Book) -> String {
         drop_missing_images: false,
         wiki: Some((&wiki, &href_of)),
         xhtml: false,
+        // 单文件里没有对应页，相对 .md 链接降级成纯文本
+        md_links: MdLink::Drop,
     };
 
     let mut sections = String::new();
@@ -210,6 +214,16 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("@page"), "{html}");
+    }
+
+    #[test]
+    fn relative_md_link_degrades_to_text_in_single_file() {
+        let mut book = Book::new("仙坪谷");
+        book.push_chapter("一", "01-a.md", "# 一\n\n见 [旧桥](./02-b.md)。\n");
+        let html = print_html(&book);
+        // 单文件里没有章节页，留 href 只会点开 404
+        assert!(!html.contains("href=\"./02-b.md\""), "{html}");
+        assert!(html.contains("旧桥"), "{html}");
     }
 
     #[test]

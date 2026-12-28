@@ -75,6 +75,7 @@
 | 生成 EPUB 电子书 | 已有 | `export/epub.rs`：spine + manifest + 图片打包 + nav |
 | 生成静态网站（目录页 + 章节页 + 图片 + 站内互链） | 已有 | `export/site.rs`，`index.html + chapters/ + assets/` |
 | 导出菜单按「当前文档 / 整个项目」两套 | 已有 | 当前文档 HTML/Word/PDF，整书 HTML/Word/PDF/EPUB/静态网站 |
+| 相对 `.md` 链接随产物改写 | 已有 | `export/mod.rs::MdLink`：站点/EPUB 指到对应章节页，单文件降级为纯文字，非本书章节原样保留 |
 
 所有导出物共用同一批 `.md` 与项目清单，不改写源文件，可反复生成。
 
@@ -129,3 +130,5 @@
 3. 关键路径是否等待后台索引？—— 否。
 4. 索引是否可删可重建？—— 是（`%APPDATA%\MarkDocs\index\` 整目录删掉即重建）。
 5. 导出与发布物是否可重复生成且不改源？—— 是。
+6. 性能是否可复现、退化能否被发现？—— 是：`cargo run -p markdocs-core --release --example latency`，CI 跑 `--gate`（见 `docs/BENCHMARK.md`）。
+7. UI 层改动的验证口径？—— 按 `docs/UI_REGRESSION.md` 走：单测覆盖的部分不再手点，其余逐项手测。

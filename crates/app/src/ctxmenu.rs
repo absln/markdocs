@@ -247,4 +247,21 @@ mod tests {
         assert!(m.rows.iter().any(|r| r.key() == "menu.paragraph"));
         assert!(m.rows.iter().any(|r| r.key() == "menu.insert"));
     }
+
+    #[test]
+    fn every_context_menu_key_is_translated() {
+        // 新加菜单项忘配文案时，界面上会直接露出 key（menu.xxx），这条拦住它
+        for kind in [BlockKind::Paragraph, BlockKind::Table] {
+            let m = CtxMenu::new(0.0, 0.0, kind);
+            for row in &m.rows {
+                let mut keys = vec![row.key()];
+                if let Some(items) = row.children() {
+                    keys.extend(items.iter().map(|i| i.key));
+                }
+                for k in keys {
+                    assert_ne!(crate::i18n::t(k), k, "右键菜单缺少翻译：{k}");
+                }
+            }
+        }
+    }
 }

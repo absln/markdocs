@@ -37,6 +37,17 @@ pub(crate) struct Segment {
     pub kind: SegmentKind,
 }
 
+/// 相对 `.md` 链接（`[见](./02-旧桥.md)`）在导出产物里的落法。
+#[derive(Clone, Copy)]
+pub(crate) enum MdLink<'a> {
+    /// 原样保留：单篇 HTML 常与源文件同目录，相对路径仍可用
+    Keep,
+    /// 产物里没有对应页，降级成纯文本，免得点了 404
+    Drop,
+    /// 换成该章节在产物里的 href；返回 `None` 表示不是本书章节，按 `Drop` 处理
+    Remap(&'a dyn Fn(&str) -> Option<String>),
+}
+
 /// 渲染上下文：单篇 HTML 用 `plain()`；成书导出时注入图片重映射、wiki 解析与 XHTML 自闭合。
 #[derive(Clone, Copy)]
 pub(crate) struct RenderCtx<'a> {
@@ -48,6 +59,8 @@ pub(crate) struct RenderCtx<'a> {
     pub wiki: Option<(&'a WikiTable, &'a dyn Fn(usize) -> String)>,
     /// 严格 XHTML（空洞元素自闭合）
     pub xhtml: bool,
+    /// 相对 `.md` 链接怎么落
+    pub md_links: MdLink<'a>,
 }
 
 impl RenderCtx<'static> {
@@ -57,8 +70,31 @@ impl RenderCtx<'static> {
             drop_missing_images: false,
             wiki: None,
             xhtml: false,
+            md_links: MdLink::Keep,
         }
     }
+}
+
+/// 是否指向本地另一个 Markdown 文件（`#锚点`、`https://`、`mailto:` 都不算）
+pub(crate) fn is_relative_md(href: &str) -> bool {
+    let h = href.trim();
+    if h.is_empty() || h.starts_with('#') || h.starts_with("//") || h.contains("://") {
+        return false;
+    }
+    h.split(['#', '?'])
+        .next()
+        .unwrap_or(h)
+        .to_ascii_lowercase()
+        .ends_with(".md")
+}
+
+/// 相对链接的文件名部分（去目录、去锚点），用于和章节 path 比对
+pub(crate) fn link_file_name(href: &str) -> String {
+    let path = href.trim().split(['#', '?']).next().unwrap_or(href);
+    path.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase()
 }
 
 /// 生成完整 HTML 文件（带 `<head>` 和内联样式）。
@@ -393,6 +429,19 @@ fn inline_html(b: &Block, ctx: &RenderCtx) -> String {
                                 ),
                                 None => format!("[[{piece}]]"),
                             };
+                        } else if is_relative_md(&l.href) {
+                            piece = match ctx.md_links {
+                                MdLink::Keep => {
+                                    format!("<a href=\"{}\">{}</a>", escape(&l.href), piece)
+                                }
+                                MdLink::Drop => piece,
+                                MdLink::Remap(f) => match f(&l.href) {
+                                    Some(href) => {
+                                        format!("<a href=\"{}\">{}</a>", escape(&href), piece)
+                                    }
+                                    None => piece,
+                                },
+                            };
                         } else {
                             piece = format!("<a href=\"{}\">{}</a>", escape(&l.href), piece);
                         }
@@ -656,6 +705,16 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("<td>1</td>"), "{html}");
+    }
+
+    #[test]
+    fn relative_md_detection_ignores_anchors_and_urls() {
+        assert!(is_relative_md("./a.md"));
+        assert!(is_relative_md("docs/b.MD#sec"));
+        assert!(!is_relative_md("#anchor"));
+        assert!(!is_relative_md("https://example.com/a.md"));
+        assert!(!is_relative_md("imgs/a.png"));
+        assert_eq!(link_file_name("./docs/B.md#x"), "b.md");
     }
 
     #[test]

@@ -100,3 +100,65 @@ impl CommandPalette {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids() -> Vec<&'static str> {
+        keymap::BINDS.iter().map(|b| b.id).collect()
+    }
+
+    #[test]
+    fn empty_query_lists_every_binding_in_table_order() {
+        let p = CommandPalette::default();
+        assert_eq!(p.hits(), ids());
+    }
+
+    #[test]
+    fn query_prefers_label_prefix_over_substring() {
+        let mut p = CommandPalette::default();
+        p.push("表格");
+        let hits = p.hits();
+        assert!(!hits.is_empty(), "没命中任何命令");
+        // 第一行必须是文案含「表格」的命令，而不是分组里碰巧带这两个字的
+        let first = hits[0];
+        let label = keymap::def_of(first).map(|b| t(b.label)).unwrap_or("");
+        assert!(label.contains("表格"), "首行是 {label}");
+    }
+
+    #[test]
+    fn unmatched_query_yields_no_rows_and_no_selection() {
+        let mut p = CommandPalette::default();
+        p.push("绝不存在的命令名");
+        assert!(p.hits().is_empty());
+        assert_eq!(p.selected(), None);
+        assert!(p.rows().is_empty());
+    }
+
+    #[test]
+    fn cursor_wraps_and_falls_back_to_first_row() {
+        let mut p = CommandPalette::default();
+        let n = p.hits().len();
+        p.next();
+        assert_eq!(p.cur, 1 % n);
+        p.prev();
+        assert_eq!(p.cur, 0);
+        p.prev();
+        assert_eq!(p.cur, n - 1);
+        // 过滤后行数变少，cur 越界时要落到第一行而不是 None
+        p.push("表格");
+        p.cur = 999;
+        assert!(p.selected().is_some());
+    }
+
+    #[test]
+    fn toggle_and_close_clear_the_query() {
+        let mut p = CommandPalette::default();
+        p.toggle();
+        assert!(p.open);
+        p.push("x");
+        p.close();
+        assert!(!p.open && p.query.is_empty() && p.cur == 0);
+    }
+}

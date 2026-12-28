@@ -103,6 +103,12 @@ jobs:
             tail -n 40 test.log
             exit "$status"
           fi
+      # 延迟门禁：30 万字符档的打开 / 保存 / 导出 p50–p99 超阈值就红。
+      # 阈值留在 examples/latency.rs 的 GATE 里，比本机实测宽 3–8 倍，只拦数量级退化。
+      - name: latency gate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: cargo run -q -p markdocs-core --release --example latency -- --gate
       # 依赖安全核查：只做「报告」不阻断合并（continue-on-error），免得一条上游 advisory
       # 把所有人的 PR 卡死；发现高危再人工升级并补回归。
       - name: audit

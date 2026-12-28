@@ -12,7 +12,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use super::book::{WikiTable, bundle_images, safe_stem};
-use super::{Book, CSS, Chapter, ExportBundle, RenderCtx, body_html_ctx, escape};
+use super::{Book, CSS, Chapter, ExportBundle, MdLink, RenderCtx, body_html_ctx, escape};
 use crate::model::Document;
 
 pub(crate) fn build(book: &Book) -> ExportBundle {
@@ -60,12 +60,26 @@ pub(crate) fn build(book: &Book) -> ExportBundle {
     );
 
     // 3) 章节 XHTML
+    // 章节页同在 OEBPS/text/ 下：相对 .md 链接改指对应 xhtml，别留一个打不开的 .md
+    let md_href = |href: &str| -> Option<String> {
+        let name = super::link_file_name(href);
+        chapters
+            .iter()
+            .position(|c| {
+                c.source_path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_ascii_lowercase() == name)
+                    .unwrap_or(false)
+            })
+            .map(|i| format!("ch{:02}.xhtml", i + 1))
+    };
     for (i, ch) in chapters.iter().enumerate() {
         let ctx = RenderCtx {
             images: Some(&src_map),
             drop_missing_images: true,
             wiki: Some((&wiki, &href_of)),
             xhtml: true,
+            md_links: MdLink::Remap(&md_href),
         };
         let body = body_html_ctx(&ch.doc, &ctx);
         let page = xhtml_page(&titles[i], &body, "../style.css", book.language.trim());

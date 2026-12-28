@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use super::CSS;
 use super::book::{WikiTable, bundle_images};
-use super::{Book, Chapter, ExportBundle, RenderCtx, body_html_ctx, escape};
+use super::{Book, Chapter, ExportBundle, MdLink, RenderCtx, body_html_ctx, escape};
 
 fn lang_of(book: &Book) -> &str {
     let l = book.language.trim();
@@ -59,12 +59,26 @@ pub(crate) fn build(book: &Book) -> ExportBundle {
         );
     }
     let href_of = |i: usize| format!("ch-{:02}.html", i + 1);
+    // 章节页同在 chapters/ 下：把 `./02-旧桥.md` 这类相对链接指到对应页，别再指向 404 的 .md
+    let md_href = |href: &str| -> Option<String> {
+        let name = super::link_file_name(href);
+        chapters
+            .iter()
+            .position(|c| {
+                c.source_path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_ascii_lowercase() == name)
+                    .unwrap_or(false)
+            })
+            .map(href_of)
+    };
     let ctx = RenderCtx {
         images: Some(&src_map),
         // 站点保留原 src，让缺图在浏览器里可见；告警由 check 列
         drop_missing_images: false,
         wiki: Some((&wiki, &href_of)),
         xhtml: false,
+        md_links: MdLink::Remap(&md_href),
     };
 
     for (i, ch) in chapters.iter().enumerate() {
@@ -232,6 +246,23 @@ mod tests {
             "{:?}",
             bundle.warnings
         );
+    }
+
+    #[test]
+    fn relative_md_link_points_at_chapter_page() {
+        let mut book = Book::new("仙坪谷");
+        book.push_chapter(
+            "第一章 山雾",
+            "01-山雾.md",
+            "# 第一章 山雾\n\n见 [旧桥](./02-旧桥.md) 与 [书外](./别处.md)。\n",
+        );
+        book.push_chapter("第二章 旧桥", "02-旧桥.md", "# 第二章 旧桥\n\n正文。\n");
+        let bundle = build_bundle(Target::Site, &book);
+        let ch1 = bundle.get_text("chapters/ch-01.html").unwrap();
+        assert!(ch1.contains("href=\"ch-02.html\">旧桥</a>"), "{ch1}");
+        // 不是本书章节：不留打不开的 .md 链接，退成纯文本
+        assert!(!ch1.contains("别处.md"), "{ch1}");
+        assert!(ch1.contains("书外"), "{ch1}");
     }
 
     #[test]
