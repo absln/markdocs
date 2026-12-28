@@ -47,6 +47,14 @@ pub enum MExpr {
     Space(f32),
     /// 重音：`\hat{x}` 这类，标记画在内容正上方（`\underline` 在下方）
     Accent { mark: AccentMark, body: Box<MExpr> },
+    /// `\left( … \right)`：括号高度跟着内容长，`None` 是 `\left.` 那种不画的
+    Delim {
+        open: Option<char>,
+        close: Option<char>,
+        body: Box<MExpr>,
+    },
+    /// 多行环境（`aligned` / `cases` / 矩阵）：每行按 `&` 拆成若干列，逐列对齐
+    Aligned(Vec<Vec<MExpr>>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +73,8 @@ pub enum AccentMark {
 struct P {
     cs: Vec<char>,
     i: usize,
+    /// 正处在第几层 `\left … \right` 里：`row` 靠它知道该在 `\right` 处收手
+    in_left: usize,
 }
 
 /// 解析一段公式源码。语法错误尽量不失败：认不出的命令按字面输出，
@@ -73,6 +83,7 @@ pub fn parse(src: &str) -> MExpr {
     let mut p = P {
         cs: src.chars().collect(),
         i: 0,
+        in_left: 0,
     };
     p.row(false)
 }
@@ -101,6 +112,10 @@ impl P {
         let mut out: Vec<MExpr> = Vec::new();
         loop {
             self.skip_ws();
+            // `\left … \right` 的中间部分读到 `\right` 为止（它自己由 `\left` 分支吃）
+            if self.in_left > 0 && self.at_named("right") {
+                break;
+            }
             match self.peek() {
                 None => break,
                 Some('}') if in_group => {
@@ -196,6 +211,166 @@ impl P {
             '$' => return self.naked(), // `$` 由外层剥掉了，剩下的一律当分隔符
             c => sym_of_char(c),
         })
+    }
+
+    /// 当前位置是不是 `\name`（且后面不再是字母，免得 `\right` 吃掉 `\rightarrow`）
+    fn at_named(&self, name: &str) -> bool {
+        if self.peek() != Some('\\') {
+            return false;
+        }
+        let mut j = self.i + 1;
+        for want in name.chars() {
+            if self.cs.get(j) != Some(&want) {
+                return false;
+            }
+            j += 1;
+        }
+        !self.cs.get(j).map(|c| c.is_alphabetic()).unwrap_or(false)
+    }
+
+    /// `\left` / `\right` 后面那个定界符；`.` 表示这一侧不画
+    fn delim(&mut self) -> Option<char> {
+        self.skip_ws();
+        match self.peek() {
+            Some('\\') => {
+                self.bump();
+                self.bump()
+            }
+            Some('.') => {
+                self.bump();
+                None
+            }
+            Some(c) => {
+                self.bump();
+                Some(c)
+            }
+            None => None,
+        }
+    }
+
+    /// 读一个 `{...}` 里的原文（环境名用）
+    fn braces(&mut self) -> String {
+        self.skip_ws();
+        if self.peek() != Some('{') {
+            return String::new();
+        }
+        self.bump();
+        let mut s = String::new();
+        let mut depth = 1;
+        while let Some(c) = self.bump() {
+            match c {
+                '{' => {
+                    depth += 1;
+                    s.push(c);
+                }
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                    s.push(c);
+                }
+                _ => s.push(c),
+            }
+        }
+        s
+    }
+
+    /// 从当前位置一直读到配对的 `\end{env}`，返回中间的原文
+    fn env_body(&mut self, env: &str) -> String {
+        let mut out = String::new();
+        let mut depth = 1usize;
+        while self.peek().is_some() {
+            if self.peek() == Some('\\') {
+                self.bump();
+                let mut name = String::new();
+                while let Some(c) = self.peek() {
+                    if c.is_alphabetic() {
+                        name.push(c);
+                        self.i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if name.is_empty() {
+                    // 单字符命令（`\\`、`\,`）：原样保留
+                    out.push('\\');
+                    if let Some(c) = self.bump() {
+                        out.push(c);
+                    }
+                    continue;
+                }
+                if name == "begin" || name == "end" {
+                    let arg = self.braces();
+                    if name == "begin" {
+                        depth += 1;
+                    } else {
+                        depth -= 1;
+                    }
+                    if depth == 0 && name == "end" && arg == env {
+                        return out;
+                    }
+                    out.push('\\');
+                    out.push_str(&name);
+                    out.push('{');
+                    out.push_str(&arg);
+                    out.push('}');
+                    continue;
+                }
+                out.push('\\');
+                out.push_str(&name);
+                continue;
+            }
+            out.push(self.bump().unwrap());
+        }
+        out
+    }
+
+    /// 一个 `\begin{…}…\end{…}` 环境：按行、按 `&` 拆开再逐段递归解析
+    fn environment(&mut self) -> MExpr {
+        let env = self.braces();
+        let body = self.env_body(&env);
+        let mut rows: Vec<Vec<MExpr>> = Vec::new();
+        for line in body.split("\\\\") {
+            let mut line = line.trim();
+            // `\\[1ex]` 这种行距参数直接跳过
+            if let Some(rest) = line.strip_prefix('[') {
+                line = rest.split_once(']').map(|x| x.1).unwrap_or("").trim();
+            }
+            if line.is_empty() {
+                continue;
+            }
+            rows.push(line.split('&').map(parse).collect());
+        }
+        let aligned = MExpr::Aligned(rows);
+        match env.as_str() {
+            "cases" | "dcases" => MExpr::Delim {
+                open: Some('{'),
+                close: None,
+                body: Box::new(aligned),
+            },
+            "pmatrix" => MExpr::Delim {
+                open: Some('('),
+                close: Some(')'),
+                body: Box::new(aligned),
+            },
+            "bmatrix" => MExpr::Delim {
+                open: Some('['),
+                close: Some(']'),
+                body: Box::new(aligned),
+            },
+            "Bmatrix" => MExpr::Delim {
+                open: Some('{'),
+                close: Some('}'),
+                body: Box::new(aligned),
+            },
+            "vmatrix" => MExpr::Delim {
+                open: Some('|'),
+                close: Some('|'),
+                body: Box::new(aligned),
+            },
+            _ => aligned,
+        }
     }
 
     fn command(&mut self) -> MExpr {
@@ -319,8 +494,26 @@ impl P {
                 mark: AccentMark::Underline,
                 body: Box::new(self.arg()),
             },
-            "left" | "right" => {
-                // `\left(` / `\right)`：括号本身就当普通字符，只是要吃掉命令名
+            "left" => {
+                let open = self.delim();
+                self.in_left += 1;
+                let body = self.row(false);
+                self.in_left -= 1;
+                let close = if self.at_named("right") {
+                    self.i += 1 + "right".chars().count();
+                    self.delim()
+                } else {
+                    None
+                };
+                MExpr::Delim {
+                    open,
+                    close,
+                    body: Box::new(body),
+                }
+            }
+            "begin" => self.environment(),
+            "right" => {
+                // 落单的 `\right`（没配 `\left`）：当普通字符画出来
                 self.skip_ws();
                 match self.bump() {
                     Some('.') => MExpr::Row(Vec::new()),
@@ -664,6 +857,77 @@ fn layout_inner(e: &MExpr, ctx: &Ctx, size: f32) -> MBox {
             b
         }
 
+        MExpr::Delim { open, close, body } => {
+            let b = layout_inner(body, ctx, size);
+            let pad = 0.06 * size;
+            let gap = 0.06 * size;
+            let h = b.asc + b.desc + pad * 2.0;
+            // 括号按内容总高折算字号（字形可见高度约 1.12em），低于正常字号就不缩
+            let gsize = (h / 1.12).max(size);
+            let top = -(b.asc + pad);
+            let mut out = MBox::default();
+            let mut x = 0.0;
+            if let Some(c) = open {
+                let mut g = ctx.glyph(&c.to_string(), gsize, false);
+                x = g.w + gap;
+                g.shift(0.0, top);
+                out.items.extend(g.items);
+            }
+            let mut bb = b;
+            bb.shift(x, 0.0);
+            x += bb.w;
+            out.items.extend(bb.items);
+            if let Some(c) = close {
+                let mut g = ctx.glyph(&c.to_string(), gsize, false);
+                let gw = g.w;
+                g.shift(x + gap, top);
+                out.items.extend(g.items);
+                x += gw + gap;
+            }
+            out.w = x;
+            out.asc = -top;
+            out.desc = top + h;
+            out
+        }
+        MExpr::Aligned(rows) => {
+            let gap = 0.5 * size;
+            let line_gap = 0.4 * size;
+            let laid: Vec<Vec<MBox>> = rows
+                .iter()
+                .map(|r| r.iter().map(|c| layout_inner(c, ctx, size)).collect())
+                .collect();
+            let ncols = laid.iter().map(|r| r.len()).max().unwrap_or(0);
+            let mut col_w = vec![0.0f32; ncols];
+            for r in &laid {
+                for (j, c) in r.iter().enumerate() {
+                    col_w[j] = col_w[j].max(c.w);
+                }
+            }
+            let mut out = MBox::default();
+            out.w = col_w.iter().sum::<f32>() + gap * ncols.saturating_sub(1) as f32;
+            let mut baseline = 0.0f32;
+            let mut prev_desc = 0.0f32;
+            for (ri, r) in laid.iter().enumerate() {
+                let row_asc = r.iter().map(|c| c.asc).fold(0.0, f32::max);
+                let row_desc = r.iter().map(|c| c.desc).fold(0.0, f32::max);
+                if ri == 0 {
+                    out.asc = row_asc;
+                } else {
+                    baseline += prev_desc + line_gap + row_asc;
+                }
+                let mut x = 0.0;
+                for (j, c) in r.iter().enumerate() {
+                    let mut c = c.clone();
+                    c.shift(x, baseline);
+                    out.items.extend(c.items);
+                    x += col_w[j] + gap;
+                }
+                out.desc = baseline + row_desc;
+                prev_desc = row_desc;
+            }
+            out
+        }
+
         MExpr::Text(s) => ctx.glyph(s, size * 0.94, false),
         MExpr::Space(em) => MBox {
             w: em * size,
@@ -937,5 +1201,54 @@ mod tests {
             .filter_map(|i| i.glyph.as_ref().map(|g| g.text.clone()))
             .collect();
         assert!(texts.contains("notarealcommand"), "实际：{texts}");
+    }
+
+    fn glyph_x(b: &MBox, t: &str) -> Vec<f32> {
+        b.items
+            .iter()
+            .filter(|i| i.glyph.as_ref().map(|g| g.text.as_str()) == Some(t))
+            .map(|i| i.x)
+            .collect()
+    }
+
+    #[test]
+    fn aligned_rows_line_up_on_the_ampersand() {
+        let e = parse(r"\begin{aligned} x &= 1 \\ yy &= 2 \end{aligned}");
+        let b = layout(&e, &m(), 16.0);
+        let mut eq = glyph_x(&b, "=");
+        assert_eq!(eq.len(), 2, "两行的等号都要画出来：{eq:?}");
+        eq.sort_by(|a, c| a.partial_cmp(c).unwrap());
+        assert!((eq[0] - eq[1]).abs() < 0.01, "等号要按列对齐：{eq:?}");
+        // 第二行要落在第一行下面
+        let ones = glyph_x(&b, "1");
+        let twos = glyph_x(&b, "2");
+        let one_y = b.items.iter().find(|i| i.glyph.as_ref().map(|g| g.text.as_str()) == Some("1")).unwrap().y;
+        let two_y = b.items.iter().find(|i| i.glyph.as_ref().map(|g| g.text.as_str()) == Some("2")).unwrap().y;
+        assert!(two_y > one_y + 8.0, "第二行应当更靠下：{one_y} vs {two_y}");
+        assert!(!ones.is_empty() && !twos.is_empty());
+    }
+
+    #[test]
+    fn left_right_parens_grow_with_the_content() {
+        let b = layout(&parse(r"\left(\frac{a}{b}\right)"), &m(), 16.0);
+        let size = b
+            .items
+            .iter()
+            .filter_map(|i| i.glyph.as_ref())
+            .filter(|g| g.text == "(")
+            .map(|g| g.size)
+            .next()
+            .expect("应当画左括号");
+        assert!(size > 16.0, "分式两侧的括号要放大到 {size}");
+        // `\left.` 这一侧不画
+        let c = layout(&parse(r"\left. x \right|"), &m(), 16.0);
+        assert!(glyph_x(&c, "|").len() == 1, "只有右侧那条竖线");
+    }
+
+    #[test]
+    fn cases_puts_a_single_brace_on_the_left() {
+        let b = layout(&parse(r"\begin{cases} x & x>0 \\ -x & x\le 0 \end{cases}"), &m(), 16.0);
+        assert_eq!(glyph_x(&b, "{").len(), 1, "cases 左边一个大括号");
+        assert!(glyph_x(&b, "}").is_empty(), "右边不画括号");
     }
 }
