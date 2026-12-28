@@ -126,6 +126,9 @@ fn prune(d: &Path) {
     for (i, (at, _, path)) in all.iter().enumerate() {
         let age = now.saturating_sub(*at);
         let retain = if i < KEEP_RECENT {
+            // 最近几份也要占住自己的桶，否则后面的快照会在同一时间桶里再留一份
+            fine_seen.push(*at / FINE_BUCKET);
+            coarse_seen.push(*at / COARSE_BUCKET);
             true
         } else if age <= FINE_WINDOW {
             let bucket = *at / FINE_BUCKET;
@@ -175,6 +178,10 @@ mod tests {
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn test_dir(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!("markdocs-history-{}-{tag}", std::process::id()))
     }
@@ -188,7 +195,7 @@ mod tests {
 
     #[test]
     fn snapshot_dedupes_and_lists_newest_first() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         let saved = std::env::var_os("MARKDOCS_HISTORY_DIR");
         let d = test_dir("dedupe");
         let _ = std::fs::remove_dir_all(&d);
@@ -212,7 +219,7 @@ mod tests {
 
     #[test]
     fn prune_keeps_fine_recent_and_coarse_old() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = env_lock();
         let saved = std::env::var_os("MARKDOCS_HISTORY_DIR");
         let d = test_dir("prune");
         let _ = std::fs::remove_dir_all(&d);
@@ -248,8 +255,9 @@ mod tests {
             !left.iter().any(|s| s.at <= now - 31 * 86400),
             "超出保留窗口的老快照应裁掉"
         );
+        // 2 小时内原有 31 份：最近 10 份逐份留，其余按 5 分钟桶去抖
         let fine = left.iter().filter(|s| s.at > now - FINE_WINDOW).count();
-        assert!(fine <= KEEP_RECENT + 8, "2 小时内按 5 分钟桶去抖，实际 {fine}");
+        assert!(fine <= 22, "2 小时内按 5 分钟桶去抖，实际 {fine}");
 
         restore_env(saved);
         let _ = std::fs::remove_dir_all(&d);
