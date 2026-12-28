@@ -32,6 +32,10 @@ pub(crate) enum CtxAction {
     TableColLeft,
     TableColRight,
     TableColDelete,
+    MoveBlockUp,
+    MoveBlockDown,
+    MoveSectionUp,
+    MoveSectionDown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +194,17 @@ impl CtxMenu {
                 levels.push(item(key, CtxAction::Heading(level), false));
             }
             rows.push(sub("menu.paragraph", true, levels));
+            // 段落 / 整节搬家：Typora 靠抓手拖，这里给出等价的菜单入口
+            rows.push(sub(
+                "menu.move",
+                false,
+                vec![
+                    item("menu.move_block_up", CtxAction::MoveBlockUp, false),
+                    item("menu.move_block_down", CtxAction::MoveBlockDown, false),
+                    item("menu.move_section_up", CtxAction::MoveSectionUp, true),
+                    item("menu.move_section_down", CtxAction::MoveSectionDown, false),
+                ],
+            ));
         }
         rows.push(sub("menu.insert", false, insert_items()));
         Self {

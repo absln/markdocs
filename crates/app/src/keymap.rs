@@ -331,6 +331,22 @@ pub(crate) const BINDS: &[Bind] = &[
         true,
         || Box::new(MoveBlockDown) as Box<dyn Action>,
     ),
+    b(
+        "move_section_up",
+        "cfg.sc.write",
+        "menu.move_section_up",
+        "ctrl-shift-up",
+        true,
+        || Box::new(MoveSectionUp) as Box<dyn Action>,
+    ),
+    b(
+        "move_section_down",
+        "cfg.sc.write",
+        "menu.move_section_down",
+        "ctrl-shift-down",
+        true,
+        || Box::new(MoveSectionDown) as Box<dyn Action>,
+    ),
     // ── 写作模式 ──────────────────────────────────────────
     b(
         "focus_mode",

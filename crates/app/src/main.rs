@@ -159,6 +159,8 @@ actions!(
         SelectParagraph,
         MoveBlockUp,
         MoveBlockDown,
+        MoveSectionUp,
+        MoveSectionDown,
         InsertTable,
         TableRowAbove,
         TableRowBelow,
@@ -393,6 +395,8 @@ struct MarkDocs {
     /// 打字期间字符不进文档
     outline_filter_on: bool,
     outline_scroll_rows: f32,
+    /// 大纲里被折叠的标题行（索引按 outline_rows 的行号）
+    outline_folded: std::collections::HashSet<usize>,
     recent: Vec<std::path::PathBuf>,
     show_recent: bool,
     /// 句柄指向 gpui-kit 的 `Root`，`SettingsWindow` 在它里面
@@ -2345,6 +2349,20 @@ impl MarkDocs {
         cx.notify();
     }
 
+    fn move_section_up(&mut self, _: &MoveSectionUp, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.editor.move_section(-1) {
+            self.status = Some("已经是第一个小节".to_string());
+        }
+        cx.notify();
+    }
+
+    fn move_section_down(&mut self, _: &MoveSectionDown, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.editor.move_section(1) {
+            self.status = Some("已经是最后一个小节".to_string());
+        }
+        cx.notify();
+    }
+
     // ---------- 写作模式 ----------
 
     fn focus_mode(&mut self, _: &FocusMode, _: &mut Window, cx: &mut Context<Self>) {
@@ -3371,6 +3389,10 @@ impl MarkDocs {
             CtxAction::TableColLeft => self.table_op(TableOp::ColLeft, cx),
             CtxAction::TableColRight => self.table_op(TableOp::ColRight, cx),
             CtxAction::TableColDelete => self.table_op(TableOp::DeleteCol, cx),
+            CtxAction::MoveBlockUp => self.move_block_up(&MoveBlockUp, window, cx),
+            CtxAction::MoveBlockDown => self.move_block_down(&MoveBlockDown, window, cx),
+            CtxAction::MoveSectionUp => self.move_section_up(&MoveSectionUp, window, cx),
+            CtxAction::MoveSectionDown => self.move_section_down(&MoveSectionDown, window, cx),
         }
         cx.notify();
     }
@@ -4468,6 +4490,7 @@ fn main() {
                             .unwrap_or_default(),
                         outline_filter_on: false,
                         outline_scroll_rows: 0.0,
+                        outline_folded: std::collections::HashSet::new(),
                         recent: recent_load(),
                         // 不带文件启动就进一张空白文档：Typora 之类编辑器的默认行为，
                         // 打开旧稿走 `Ctrl+Shift+R`（不再一启动就把浮层糊在正文上）。
@@ -4800,6 +4823,17 @@ fn main() {
                                 cx.notify();
                             });
                         }
+                    }
+                    // 调试入口：MARKDOCS_OUTLINE_FOLD="0,3" 预折叠大纲里的这几行
+                    if let Ok(spec) = std::env::var("MARKDOCS_OUTLINE_FOLD") {
+                        view.update(cx, |v, cx| {
+                            for s in spec.split(',') {
+                                if let Ok(i) = s.trim().parse::<usize>() {
+                                    v.outline_folded.insert(i);
+                                }
+                            }
+                            cx.notify();
+                        });
                     }
                     // 调试入口：MARKDOCS_IME="zhong" 启动即进入输入法组合态。
                     // 本机没法真的敲拼音（物理按键进不来、也调不动系统输入法），

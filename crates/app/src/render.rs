@@ -292,6 +292,8 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::select_paragraph))
             .on_action(cx.listener(Self::move_block_up))
             .on_action(cx.listener(Self::move_block_down))
+            .on_action(cx.listener(Self::move_section_up))
+            .on_action(cx.listener(Self::move_section_down))
             .on_action(cx.listener(Self::insert_table))
             .on_action(cx.listener(Self::table_row_above))
             .on_action(cx.listener(Self::table_row_below))
@@ -853,13 +855,23 @@ impl Render for MarkDocs {
                                 );
                             }
                             let mut list = div().flex().flex_col().flex_1().min_h_0();
-                            for (i, (idx, level, text)) in rows.iter().enumerate() {
+                            for (i, has_child, is_folded) in
+                                crate::outline::outline_visible(&rows, &self.outline_folded)
+                            {
+                                let (idx, level, text) = &rows[i];
                                 let is_active = active == Some(i);
                                 let depth = (*level).clamp(1, 3) as f32;
                                 let target = *idx;
+                                let marker = if !has_child {
+                                    "  "
+                                } else if is_folded {
+                                    "▸ "
+                                } else {
+                                    "▾ "
+                                };
                                 let row = div()
                                     .id(format!("md-outline-{i}"))
-                                    .pl(px(12.0 + (depth - 1.0) * 12.0))
+                                    .pl(px(8.0 + (depth - 1.0) * 12.0))
                                     .pr_2()
                                     .py_1()
                                     .flex()
@@ -876,6 +888,24 @@ impl Render for MarkDocs {
                                     } else {
                                         th().outline_bg
                                     }))
+                                    .child(
+                                        div()
+                                            .id(format!("md-outline-toggle-{i}"))
+                                            .w(px(14.0))
+                                            .flex_none()
+                                            .text_color(rgb(th().muted))
+                                            .child(marker)
+                                            .when(has_child, |d| {
+                                                d.cursor_pointer().on_click(cx.listener(
+                                                    move |this, _: &gpui::ClickEvent, _, cx| {
+                                                        if !this.outline_folded.remove(&i) {
+                                                            this.outline_folded.insert(i);
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                            }),
+                                    )
                                     .child(
                                         div()
                                             .flex_1()

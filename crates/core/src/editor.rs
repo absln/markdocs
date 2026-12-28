@@ -2236,7 +2236,74 @@ impl Editor {
         self.reveal_caret();
     }
 
-    /// 当前块能不能当标题/段落改（对象型的块不参与）。
+    /// 上移 / 下移「本节」：节 = 光标所在标题（光标在正文里就取它上方最近的标题）
+    /// 起到下一个同级或更高级标题之前；整个节与相邻的同级节交换。
+    pub fn move_section(&mut self, dir: i32) -> bool {
+        let blocks = &self.doc.blocks;
+        let level = |i: usize| match blocks.get(i).map(|b| &b.kind) {
+            Some(BlockKind::Heading(l)) => Some(*l),
+            _ => None,
+        };
+        let Some(start) = (0..=self.caret.block.min(blocks.len().saturating_sub(1)))
+            .rev()
+            .find(|i| level(*i).is_some())
+        else {
+            return false;
+        };
+        let lvl = level(start).unwrap_or(1);
+        let end = ((start + 1)..blocks.len())
+            .find(|i| level(*i).is_some_and(|l| l <= lvl))
+            .unwrap_or(blocks.len());
+        let caret_before = self.caret;
+        // 本节与相邻同级节在整段里的新顺序；找不到同级节就不动
+        let (win_start, win_end, rebuilt): (usize, usize, Vec<Block>) = if dir < 0 {
+            let Some(prev) = (0..start).rev().find(|i| level(*i) == Some(lvl)) else {
+                return false;
+            };
+            let mut v: Vec<Block> = self.doc.blocks[start..end].to_vec();
+            v.extend(self.doc.blocks[prev..start].to_vec());
+            (prev, end, v)
+        } else {
+            let Some(next) = (end..blocks.len()).find(|i| level(*i) == Some(lvl)) else {
+                return false;
+            };
+            let next_end = ((next + 1)..blocks.len())
+                .find(|i| level(*i).is_some_and(|l| l <= lvl))
+                .unwrap_or(blocks.len());
+            let mut v: Vec<Block> = self.doc.blocks[next..next_end].to_vec();
+            v.extend(self.doc.blocks[start..end].to_vec());
+            (start, next_end, v)
+        };
+        let before: Vec<Block> = self.doc.blocks[win_start..win_end].to_vec();
+        let bin = rebuilt.len();
+        for (k, blk) in rebuilt.into_iter().enumerate() {
+            self.doc.blocks[win_start + k] = blk;
+        }
+        self.layout.sync_len(self.doc.blocks.len());
+        // 光标跟着本节走：落在新起点 + 原块在本节内的偏移
+        if (start..end).contains(&caret_before.block) {
+            let offset = caret_before.block - start;
+            self.caret.block = win_start
+                + if dir < 0 {
+                    offset + (end - start)
+                } else {
+                    bin - (end - start) + offset
+                };
+        }
+        self.anchor = None;
+        self.push_undo(Undo::Structure {
+            start: win_start,
+            before,
+            count: bin,
+            caret: caret_before,
+        });
+        for i in win_start..win_end {
+            self.touch(i);
+        }
+        self.reveal_caret();
+        true
+    }
+
     fn kind_switchable(blk: &Block) -> bool {
         !matches!(
             blk.kind,
@@ -2661,6 +2728,32 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn move_section_swaps_with_neighbour_of_same_level() {
+        let mut e =
+            Editor::from_markdown("# 一\n甲\n\n## 一甲\n甲文\n\n## 一乙\n乙文\n\n# 二\n二文\n");
+        // 光标放在「一乙」节里，整节上移应跨过「一甲」
+        let i = e
+            .doc
+            .blocks
+            .iter()
+            .position(|b| b.text == "一乙")
+            .expect("找到一乙");
+        e.set_caret(i, 0);
+        assert!(e.move_section(-1));
+        let words: Vec<&str> = e.doc.blocks.iter().map(|b| b.text.as_str()).collect();
+        let a = words.iter().position(|w| *w == "一甲").unwrap();
+        let b = words.iter().position(|w| *w == "一乙").unwrap();
+        assert!(b < a, "一乙 应排在 一甲 之前：{words:?}");
+        // 顶层节之间也能换
+        e.set_caret(0, 0);
+        assert!(!e.move_section(-1), "第一个节没有上一节");
+        // 顶层节之间也能换：「一」节下移，整段落到「二」后面
+        assert!(e.move_section(1));
+        let words: Vec<&str> = e.doc.blocks.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(words.first().copied(), Some("二"), "{words:?}");
+    }
+
     #[test]
     fn idle_settle_renders_in_place_and_keeps_the_caret_on_its_char() {
         // 打完 `**加粗**` 停手（不换块）：星号收走，光标还停在同一处
