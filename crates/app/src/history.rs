@@ -45,11 +45,20 @@ pub(crate) struct Snapshot {
 }
 
 /// 留一份快照。内容和最新一份相同就不写；失败静默——历史不能影响保存本身。
+///
+/// 「相同」先查进程内哈希：几十 MB 的文档每次保存都整读上一份来比，
+/// 比写盘本身还慢。
 pub(crate) fn snapshot(doc: &Path, md: &str) -> Option<PathBuf> {
     let d = dir()?.join(key_of(doc));
     std::fs::create_dir_all(&d).ok()?;
+    let h = hash(md);
+    let mut seen = seen().lock().ok()?;
+    if seen.get(doc) == Some(&h) {
+        return None;
+    }
     if let Some(last) = list(doc).first() {
         if std::fs::read_to_string(&last.path).is_ok_and(|s| s == md) {
+            seen.insert(doc.to_path_buf(), h);
             return None;
         }
     }
@@ -62,8 +71,26 @@ pub(crate) fn snapshot(doc: &Path, md: &str) -> Option<PathBuf> {
         n += 1;
     }
     std::fs::write(&path, md).ok()?;
+    seen.insert(doc.to_path_buf(), h);
     prune(&d);
     Some(path)
+}
+
+/// 上次留快照时的内容哈希（进程内）
+static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, u64>>> =
+    std::sync::OnceLock::new();
+
+fn seen() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, u64>> {
+    SEEN.get_or_init(Default::default)
+}
+
+fn hash(md: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in md.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
 }
 
 /// 某文档的快照，新到旧。

@@ -68,7 +68,7 @@ impl Render for MarkDocs {
         // 脏内容节流写草稿（同一版本不写、两版间隔 ≥3 秒），崩溃后能恢复
         self.maybe_write_draft();
         // 停手后自动写回磁盘并留一份历史快照
-        self.maybe_autosave();
+        self.maybe_autosave(window, cx);
         // 光标换块了：把刚离开的那一块重新解析一遍（`**粗体**` 变加粗、
         // 段首 `# ` 变标题）。放在绘制之前，本帧画出来的就是渲染后的样子
         self.editor.settle_active();

@@ -338,6 +338,8 @@ struct MarkDocs {
     status: Option<String>,
     /// 上次保存（或打开）时的 `editor.revision`，用来判定「未保存」
     saved_rev: u64,
+    /// 上次写进盘里的全文（区间写的基准，见 `markdocs_core::store`）
+    disk_text: Option<String>,
     /// 上一次设置的窗口标题，避免每帧都调 SetWindowText
     title_cache: String,
     images: HashMap<String, Option<Arc<RenderImage>>>,
@@ -2418,20 +2420,38 @@ impl MarkDocs {
                 return;
             }
         };
-        self.save_to(path);
+        // 大文档写盘丢后台，界面立刻回到可交互；小文档同步写，状态栏当场就是结果
+        let md = self.editor.document_text();
+        if self.should_write_behind(&md) {
+            self.save_behind(path, md, window, cx);
+        } else {
+            self.persist(path, md);
+        }
         cx.notify();
     }
-
-    /// 序列化并写盘的唯一出口：手动保存、自动保存、另存为共用，避免两条路径分叉。
+    /// 写盘的唯一出口：手动保存、自动保存、另存为共用，避免两条路径分叉。
     /// `sync_tree` 只给手动保存开——自动保存每 1.5 秒跑一次，不该每帧重扫项目树。
+    ///
+    /// 盘上内容和 `disk_text` 对得上时只补改动区间（见 `markdocs_core::store`）；
+    /// 另存为、或被外部改过之后覆盖写，基准已失效，只能整份写。
     fn write_disk(
         &mut self,
         path: &std::path::Path,
         md: &str,
         sync_tree: bool,
     ) -> std::io::Result<()> {
-        std::fs::write(path, md)?;
+        let stale = self.confirm_overwrite || self.path.as_deref() != Some(path);
+        let old = if stale { None } else { self.disk_text.as_deref() };
+        markdocs_core::store::write(path, old, md)?;
+        self.finish_save(path, md, sync_tree);
+        Ok(())
+    }
+
+    /// 写盘成功后的收尾：脏标记、历史快照、图片缓存、最近列表、项目树。
+    /// 同步写和后台写共用这一段，否则两边会慢慢长成两套行为。
+    fn finish_save(&mut self, path: &std::path::Path, md: &str, sync_tree: bool) {
         self.saved_rev = self.editor.revision;
+        self.disk_text = Some(md.to_owned());
         history::snapshot(path, md);
         self.base_dir = path.parent().map(|d| d.to_path_buf());
         self.images.clear();
@@ -2445,27 +2465,36 @@ impl MarkDocs {
         if sync_tree {
             self.sync_project();
         }
-        Ok(())
+    }
+
+    /// 文件被外部编辑器/网盘改过就只提示、不写，第二次按保存才覆盖。
+    /// 二选一是刻意的——自动合并会两边都毁。返回 true 表示这次别写。
+    fn external_change_blocks(&mut self, path: &std::path::Path) -> bool {
+        if self.path.as_deref() != Some(path) {
+            return false;
+        }
+        if let (Some((seen_path, seen_at)), Some(now)) = (self.disk_seen.as_ref(), mtime_of(path))
+        {
+            if seen_path == path && *seen_at != now && !self.confirm_overwrite {
+                self.confirm_overwrite = true;
+                self.status = Some("文件已被外部修改 · 再按一次 Ctrl+S 覆盖，Esc 取消".to_string());
+                return true;
+            }
+        }
+        false
     }
 
     /// 序列化并写盘。成功时把 `saved_rev` 追上当前版本，脏标记自己就消失了。
-    ///
-    /// 写之前先比一次 mtime：文件被外部编辑器/网盘改过就只提示、不写，
-    /// 第二次按保存才覆盖。二选一是刻意的——自动合并会两边都毁。
     fn save_to(&mut self, path: std::path::PathBuf) -> bool {
-        if self.path.as_deref() == Some(path.as_path()) {
-            if let (Some((seen_path, seen_at)), Some(now)) =
-                (self.disk_seen.as_ref(), mtime_of(&path))
-            {
-                if seen_path == &path && *seen_at != now && !self.confirm_overwrite {
-                    self.confirm_overwrite = true;
-                    self.status =
-                        Some("文件已被外部修改 · 再按一次 Ctrl+S 覆盖，Esc 取消".to_string());
-                    return false;
-                }
-            }
-        }
         let md = self.editor.document_text();
+        self.persist(path, md)
+    }
+
+    /// 已经序列化好的文本直接写（Ctrl+S 刚量过尺寸，不用再序列化一遍）
+    fn persist(&mut self, path: std::path::PathBuf, md: String) -> bool {
+        if self.external_change_blocks(&path) {
+            return false;
+        }
         match self.write_disk(&path, &md, true) {
             Ok(_) => {
                 self.auto = AutoSave {
@@ -2483,6 +2512,76 @@ impl MarkDocs {
                 false
             }
         }
+    }
+
+    /// 大文档：序列化仍在 UI 线程（编辑器整篇驻留，这一步搬不走），
+    /// 写盘与历史快照丢后台——100 MB 整份写要几百毫秒，卡在 UI 上就是一次白屏。
+    fn save_behind(
+        &mut self,
+        path: std::path::PathBuf,
+        md: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.external_change_blocks(&path) {
+            return;
+        }
+        let rev = self.editor.revision;
+        let old = self.disk_text.take();
+        let mb = md.len() as f64 / (1024.0 * 1024.0);
+        let done_path = path.clone();
+        self.status = Some(format!("正在后台保存 {mb:.1} MB…"));
+        cx.spawn_in(window, async move |this, cx| {
+            let (res, md) = cx
+                .background_executor()
+                .spawn(async move {
+                    let res = markdocs_core::store::write(&path, old.as_deref(), &md);
+                    if res.is_ok() {
+                        history::snapshot(&path, &md);
+                    }
+                    (res, md)
+                })
+                .await;
+            this.update_in(cx, move |v, _, cx| {
+                match res {
+                    Ok(_) => {
+                        v.saved_rev = rev;
+                        v.disk_text = Some(md);
+                        v.confirm_overwrite = false;
+                        v.disk_seen = mtime_of(&done_path).map(|m| (done_path.clone(), m));
+                        v.drafts_clear(&done_path);
+                        v.auto = AutoSave {
+                            state: AutoState::Saved,
+                            seen: None,
+                            at: Some(std::time::Instant::now()),
+                            error: None,
+                        };
+                        v.status = Some(format!("已保存 → {}", done_path.display()));
+                    }
+                    Err(e) => {
+                        v.auto.state = AutoState::Error;
+                        v.auto.error = Some(io_error_detail(&e));
+                        v.status = Some(format!("保存失败{} · Ctrl+S 重试", io_error_detail(&e)));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 后台保存收尾要和同步路径同口径，这里只重复那两行本地状态
+    fn drafts_clear(&mut self, path: &std::path::Path) {
+        drafts::clear(path);
+        self.draft_last = None;
+        recent_touch(&mut self.recent, path);
+    }
+
+    /// 超过这个长度就走后台写。8 MB 的整份写已经在 10~50 ms 量级，
+    /// 再往上就肉眼可见地卡一下
+    fn should_write_behind(&self, md: &str) -> bool {
+        md.len() > 8 * 1024 * 1024
     }
 
     /// 脏内容写一份崩溃草稿。节流规则：同一 revision 不写、两版之间至少 3 秒。
@@ -2513,7 +2612,7 @@ impl MarkDocs {
     ///
     /// 磁盘被外部改过就停在 `Conflict` 不动手；历史预览态整段跳过，
     /// 避免把用户还没决定恢复的旧快照自动写回当前文档。
-    fn maybe_autosave(&mut self) {
+    fn maybe_autosave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.history_preview {
             return;
         }
@@ -2552,6 +2651,13 @@ impl MarkDocs {
             }
         }
         let md = self.editor.document_text();
+        // 大文档自动保存也别堵 UI 线程：丢后台，写完再回填状态
+        if self.should_write_behind(&md) {
+            self.auto.state = AutoState::Waiting;
+            self.auto.seen = None;
+            self.save_behind(path, md, window, cx);
+            return;
+        }
         if let Err(e) = self.write_disk(&path, &md, false) {
             self.auto.state = AutoState::Error;
             self.auto.error = Some(io_error_detail(&e));
@@ -2676,11 +2782,18 @@ impl MarkDocs {
         let asset_note = write_assets(&picked, &assets);
         let base_dir = picked.parent().map(|d| d.to_path_buf());
         let editor = build_editor(window, &source, base_dir.as_deref(), Some(picked.as_path()));
+        // 原样打开的 .md 才拿盘上内容当区间写基准；导入转换出来的新文档一律整份写
+        let disk_text = if kind == SourceKind::Markdown {
+            std::fs::read_to_string(&picked).ok()
+        } else {
+            None
+        };
         let new_doc = Doc {
             editor,
             path: Some(picked.clone()),
             saved_rev: 0,
             base_dir,
+            disk_text,
         };
         // 当前这份已经是「有路径的文档」→ 新开一个标签，别把它顶掉（Typora 的打开也是新标签）
         let into_new_tab = self.path.is_some();
@@ -2693,6 +2806,7 @@ impl MarkDocs {
             self.editor = new_doc.editor;
             self.path = new_doc.path;
             self.base_dir = new_doc.base_dir;
+            self.disk_text = new_doc.disk_text;
             self.images.clear();
             self.image_pending.clear();
         }
@@ -2844,6 +2958,7 @@ impl MarkDocs {
             path: std::mem::replace(&mut self.path, incoming.path),
             saved_rev: std::mem::replace(&mut self.saved_rev, incoming.saved_rev),
             base_dir: std::mem::replace(&mut self.base_dir, incoming.base_dir),
+            disk_text: std::mem::replace(&mut self.disk_text, incoming.disk_text),
         }
     }
 
@@ -2995,6 +3110,7 @@ impl MarkDocs {
             path: None,
             saved_rev: 0,
             base_dir: None,
+            disk_text: None,
         };
         let current = self.swap_active(fresh);
         self.tabs[self.active_tab] = Some(current);
@@ -3026,6 +3142,7 @@ impl MarkDocs {
             self.editor = blank;
             self.path = None;
             self.base_dir = None;
+            self.disk_text = None;
             self.saved_rev = self.editor.revision;
             self.images.clear();
             self.image_pending.clear();
@@ -4440,6 +4557,14 @@ fn main() {
                     if std::env::var("MARKDOCS_DIRTY").is_ok() {
                         editor.revision += 1;
                     }
+                    // 调试入口：MARKDOCS_APPEND="文本" 光标移到全文末尾再输入，
+                    // 验证大文件「尾部追加只补新尾巴」的区间写
+                    if let Ok(t) = std::env::var("MARKDOCS_APPEND") {
+                        let n = editor.doc.blocks.len().saturating_sub(1);
+                        let end = editor.doc.blocks[n].text.len();
+                        editor.set_caret(n, end);
+                        editor.insert_text(&t);
+                    }
                     // 调试入口：MARKDOCS_CARET="块序号:字节偏移" 可把光标直接放到指定位置。
                     // 行内图片后面的光标位置没法用合成按键验证（抢不到前台），
                     // 用它就能截图取证。
@@ -4477,6 +4602,7 @@ fn main() {
                         image_budget: IMAGE_DECODE_PER_FRAME,
                         image_pending: Vec::new(),
                         base_dir: base_dir.clone(),
+                        disk_text: path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()),
                         pending_close: std::env::var_os("MARKDOCS_CLOSE_PROMPT").is_some(),
                         opened_dialog: None,
                         force_close: false,
@@ -4599,6 +4725,7 @@ fn main() {
                                 path: Some(orig.clone()),
                                 saved_rev: 0,
                                 base_dir: orig.parent().map(|d| d.to_path_buf()),
+                                disk_text: None,
                             };
                             if v.path.is_none() && v.editor.revision == v.saved_rev {
                                 v.editor = doc.editor;

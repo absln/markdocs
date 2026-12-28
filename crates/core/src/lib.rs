@@ -29,6 +29,7 @@ pub mod model;
 pub mod offsets;
 pub mod project;
 pub mod project_replace;
+pub mod store;
 pub mod table;
 
 pub use editor::{Caret, Editor};

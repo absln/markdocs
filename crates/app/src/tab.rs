@@ -22,6 +22,9 @@ pub(crate) struct Doc {
     pub(crate) path: Option<PathBuf>,
     pub(crate) saved_rev: u64,
     pub(crate) base_dir: Option<PathBuf>,
+    /// 上次写进这个文件的全文。区间写要靠它算「哪一段变了」，
+    /// 和盘上内容不一致时（外部改过）就必须整份写
+    pub(crate) disk_text: Option<String>,
 }
 
 impl Doc {
