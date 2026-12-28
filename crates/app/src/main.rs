@@ -372,6 +372,10 @@ struct MarkDocs {
     /// 表格列边界（块下标, 左边列号, 矩形）：躲鼠标上去变宽窄、双击回自适应
     col_grips: Vec<(usize, usize, Bounds<Pixels>)>,
     col_hover: Option<(usize, usize)>,
+    /// 鼠标停在哪一块：左侧「抓手 / +」按它显隐
+    hover_block: Option<usize>,
+    /// 左侧入口的命中框（块下标, 0 上+ / 1 下+ / 2 抓手, 矩形）
+    gutter_boxes: Vec<(usize, u8, Bounds<Pixels>)>,
     col_drag: Option<ColDrag>,
     /// 上一次按下的列边界，用来认双击（GPUI 不在事件里给 click_count）
     col_dbl: Option<(std::time::Instant, usize, usize)>,
@@ -978,6 +982,8 @@ impl MarkDocs {
         self.fold_boxes.clear();
         self.lang_boxes.clear();
         self.col_grips.clear();
+        self.gutter_boxes.clear();
+        self.hover_block = None;
         self.lang_menu = None;
         self.image_fail_boxes.clear();
         self.search_open = false;
@@ -3424,6 +3430,19 @@ impl MarkDocs {
                 return;
             }
         }
+        // 左侧入口：上「+」在块前插空段落，下「+」在块后插，抓手选中整块
+        if let Some((idx, kind)) = draw::gutter_at(&self.gutter_boxes, e.position) {
+            match kind {
+                0 => self.editor.insert_para_before(idx),
+                1 => self.editor.insert_para_before(idx + 1),
+                _ => {
+                    self.editor.set_caret(idx, 0);
+                    self.editor.select_paragraph();
+                }
+            }
+            cx.notify();
+            return;
+        }
         // 任务列表勾选框：点方框只切状态，不挪光标
         if let Some(idx) = task_box_at(&self.task_boxes, e.position) {
             self.editor.toggle_task(idx);
@@ -3636,8 +3655,10 @@ impl MarkDocs {
         if !self.selecting {
             // 掠过列边界时把这条线点亮，让人知道这里能拖
             let h = draw::grip_at(&self.col_grips, e.position);
-            if h != self.col_hover {
+            let hb = self.block_at_point(e.position);
+            if h != self.col_hover || hb != self.hover_block {
                 self.col_hover = h;
+                self.hover_block = hb;
                 cx.notify();
             }
             return;
@@ -3658,6 +3679,21 @@ impl MarkDocs {
             self.nav_resizing = false;
             persist::ui_save();
         }
+    }
+
+    /// 鼠标所在的块（只看 y，x 落在正文区即可）：左侧入口按它显隐。
+    fn block_at_point(&self, p: Point<Pixels>) -> Option<usize> {
+        let bounds = self.last_bounds?;
+        if p.x < bounds.left()
+            || p.x > bounds.right()
+            || p.y < bounds.top()
+            || p.y > bounds.bottom()
+        {
+            return None;
+        }
+        let doc_y = (p.y - bounds.top() + px(self.editor.scroll as f32)).as_f32() as f64;
+        let idx = self.editor.layout.block_at(doc_y);
+        (idx < self.editor.doc.blocks.len()).then_some(idx)
     }
 
     /// 点击命中：用缓存的块高度定位块，再在块内按字符宽度定位字节。
@@ -4418,6 +4454,8 @@ fn main() {
                         task_boxes: Vec::new(),
                         col_grips: Vec::new(),
                         col_hover: None,
+                        hover_block: None,
+                        gutter_boxes: Vec::new(),
                         col_drag: None,
                         col_dbl: None,
                         fold_boxes: Vec::new(),
@@ -4752,6 +4790,16 @@ fn main() {
                             v.refind();
                             cx.notify();
                         });
+                    }
+                    // 调试入口：MARKDOCS_HOVER=<块下标> 假作鼠标停在那一段上，
+                    // 左侧「抓手 / +」只在 hover 时出现，物理鼠标进不来只能这样截图。
+                    if let Ok(spec) = std::env::var("MARKDOCS_HOVER") {
+                        if let Ok(idx) = spec.parse::<usize>() {
+                            view.update(cx, |v, cx| {
+                                v.hover_block = Some(idx);
+                                cx.notify();
+                            });
+                        }
                     }
                     // 调试入口：MARKDOCS_IME="zhong" 启动即进入输入法组合态。
                     // 本机没法真的敲拼音（物理按键进不来、也调不动系统输入法），

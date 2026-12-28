@@ -2212,6 +2212,30 @@ impl Editor {
         self.reveal_caret();
     }
 
+    /// 在 `idx` 之前插一个空段落，光标落进去（左侧「+」入口用）。
+    pub fn insert_para_before(&mut self, idx: usize) {
+        let idx = idx.min(self.doc.blocks.len());
+        let caret_before = self.caret;
+        let id = self.doc.alloc_id();
+        self.doc
+            .blocks
+            .insert(idx, Block::new(id, BlockKind::Paragraph, ""));
+        self.layout.sync_len(self.doc.blocks.len());
+        self.caret = Caret {
+            block: idx,
+            byte: 0,
+        };
+        self.anchor = None;
+        self.push_undo(Undo::Structure {
+            start: idx,
+            before: Vec::new(),
+            count: 1,
+            caret: caret_before,
+        });
+        self.touch(idx);
+        self.reveal_caret();
+    }
+
     /// 当前块能不能当标题/段落改（对象型的块不参与）。
     fn kind_switchable(blk: &Block) -> bool {
         !matches!(

@@ -89,6 +89,8 @@ struct TableRef {
 struct BlockRef {
     idx: usize,
     top: f32,
+    /// 块高（含代码块头部）：左侧「+」按钮贴块顶/块底时用
+    height: f32,
     kind: BlockKind,
     /// 嵌套层数：列表符号、勾选框要跟着正文一起右移（排版在 core 里做）
     indent: u8,
@@ -161,6 +163,8 @@ pub(crate) struct PrepaintState {
     images: Vec<(f32, f32, f32, f32, Option<Arc<RenderImage>>, String)>,
     /// 远程图取不到时的占位框：(窗口坐标, 提示文字, url)。点它 = 重试
     image_fails: Vec<(Bounds<Pixels>, ShapedLine, String)>,
+    /// 段落左侧入口：抓手与上下「+」的方框 + 字形
+    gutter: Vec<(Bounds<Pixels>, ShapedLine)>,
 }
 
 /// 代码块头部显示的语言名：没写语言就叫「纯文本」（对齐 Typora 的说法）
@@ -199,6 +203,9 @@ fn marker_text(kind: BlockKind, indent: u8) -> Option<String> {
 
 const CHECK_SIZE: f32 = 13.0;
 
+/// 左侧「抓手 / +」的方框边长
+const GUTTER_SIZE: f32 = 16.0;
+
 /// 勾选框点中了哪一块：`task_boxes` 是每帧 prepaint 记下的窗口坐标矩形。
 pub(crate) fn task_box_at(boxes: &[(usize, Bounds<Pixels>)], p: Point<Pixels>) -> Option<usize> {
     boxes
@@ -207,7 +214,16 @@ pub(crate) fn task_box_at(boxes: &[(usize, Bounds<Pixels>)], p: Point<Pixels>) -
         .map(|(idx, _)| *idx)
 }
 
-/// 表格列边界点中了哪一条：`(块下标, 左边列号)`，坐标是窗口坐标。
+/// 左侧「抓手 / +」点中了哪一个：`(块下标, 0 上+ / 1 下+ / 2 抓手)`
+pub(crate) fn gutter_at(
+    boxes: &[(usize, u8, Bounds<Pixels>)],
+    p: Point<Pixels>,
+) -> Option<(usize, u8)> {
+    boxes
+        .iter()
+        .find(|(_, _, rect)| rect.contains(&p))
+        .map(|(idx, kind, _)| (*idx, *kind))
+}
 pub(crate) fn grip_at(
     boxes: &[(usize, usize, Bounds<Pixels>)],
     p: Point<Pixels>,
@@ -450,6 +466,7 @@ impl Element for DocElement {
                 }
                 refs.push(BlockRef {
                     idx,
+                    height: layout.height as f32,
                     top: block_top,
                     kind: block.kind,
                     indent: block.indent,
@@ -1349,11 +1366,60 @@ impl Element for DocElement {
 
         // 勾选框的命中区域交给视图层：鼠标按下时按窗口坐标直接比对，
         // 不用再从坐标反推「这是第几块的方框」
+        // 段落左侧入口：鼠标停在哪段，那段左边就露出抓手与上下「+」。
+        // 源码模式没有块的概念，整段关掉。
+        let mut gutter: Vec<(Bounds<Pixels>, ShapedLine)> = Vec::new();
+        let mut gutter_hits: Vec<(usize, u8, Bounds<Pixels>)> = Vec::new();
+        {
+            let hover_block = view.update(cx, |v, _| v.hover_block);
+            let source_mode = view.read(cx).editor.source_mode;
+            if let Some(hb) = hover_block.filter(|_| !source_mode) {
+                if let Some(br) = plan.blocks.iter().find(|b| b.idx == hb) {
+                    let top = bounds.top() + px(br.top);
+                    let gfont_px = px(fs() - 2.0);
+                    let mut add = |label: &str, rect: Bounds<Pixels>, kind: u8| {
+                        let run = TextRun {
+                            len: label.len(),
+                            font: base_font.clone(),
+                            color: rgb(th().muted).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let shaped = window.text_system().shape_line(
+                            SharedString::from(label.to_string()),
+                            gfont_px,
+                            &[run],
+                            None,
+                        );
+                        gutter.push((rect, shaped));
+                        gutter_hits.push((br.idx, kind, rect));
+                    };
+                    let gs = px(GUTTER_SIZE);
+                    // 抓手在块首行左侧；「+」贴着块顶与块底，点它就地插一个空段落
+                    let grab_x = content_x - px(GUTTER_SIZE + 30.0);
+                    if grab_x > bounds.left() {
+                        let y = top + px((br.lh - GUTTER_SIZE) * 0.5);
+                        add("≡", Bounds::new(point(grab_x, y), size(gs, gs)), 2);
+                    }
+                    let plus_x = content_x - px(GUTTER_SIZE + 10.0);
+                    add(
+                        "+",
+                        Bounds::new(point(plus_x, top - px(2.0)), size(gs, gs)),
+                        0,
+                    );
+                    let y = top + px((br.height - GUTTER_SIZE + 2.0).max(0.0));
+                    add("+", Bounds::new(point(plus_x, y), size(gs, gs)), 1);
+                }
+            }
+        }
+
         let more = view.update(cx, |v, cx| {
             v.task_boxes = task_boxes;
             v.fold_boxes = fold_boxes;
             v.lang_boxes = lang_boxes;
             v.col_grips = col_grips;
+            v.gutter_boxes = gutter_hits;
             // 远程图占位框：点击 = 清掉失败记录重新抓
             v.image_fail_boxes = image_fails
                 .iter()
@@ -1388,6 +1454,7 @@ impl Element for DocElement {
             caret_bounds,
             images,
             image_fails,
+            gutter,
         }
     }
 
@@ -1482,6 +1549,30 @@ impl Element for DocElement {
         let check_marks = std::mem::take(&mut prepaint.check_marks);
         for (at, line) in check_marks {
             let _ = line.paint(at, px(CHECK_SIZE - 1.0), TextAlign::Left, None, window, cx);
+        }
+
+        // 段落左侧的抓手与「+」：淡底圆角方框，文字居中
+        for (rect, line) in prepaint.gutter.drain(..) {
+            window.paint_quad(quad(
+                rect,
+                px(4.0),
+                rgb(th().code_bg),
+                px(1.0),
+                rgb(th().muted),
+                BorderStyle::Solid,
+            ));
+            let lw = line.width();
+            let _ = line.paint(
+                point(
+                    rect.left() + (rect.size.width - lw) / 2.0,
+                    rect.top() + px(0.5),
+                ),
+                px(fs() - 2.0),
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
         }
 
         for q in prepaint.hits.drain(..) {
@@ -1957,6 +2048,7 @@ mod tests {
         let br = BlockRef {
             idx: 0,
             top: 0.0,
+            height: 30.0,
             kind: BlockKind::Paragraph,
             indent: 0,
             text: text.to_string(),
@@ -2027,6 +2119,7 @@ mod tests {
         let br = BlockRef {
             idx: 0,
             top: 0.0,
+            height: 30.0,
             kind: BlockKind::Paragraph,
             indent: 0,
             text: text.to_string(),
