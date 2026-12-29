@@ -1742,42 +1742,25 @@ impl Editor {
         self.caret = next.1;
     }
 
-    /// 多光标编辑：每处选区都换成 `s`，整批压一条撤销。
-    /// 自后向前改，前面的改动不会让后面的字节偏移失效。
-    fn edit_all_selections(&mut self, s: &str) -> bool {
-        if self.read_only || self.extra.is_empty() {
-            return false;
-        }
-        let mut ranges: Vec<(Caret, Caret)> = self
-            .all_ranges()
+    /// 多选区里能落地的区间：(块, 起, 止)，只取同块且边界合法的
+    fn selected_spans(&self) -> Vec<(usize, usize, usize)> {
+        self.all_ranges()
             .into_iter()
-            .filter(|(a, h)| {
-                a.block == h.block
-                    && a.byte <= h.byte
-                    && self
-                        .doc
-                        .blocks
-                        .get(a.block)
-                        .is_some_and(|b| h.byte <= b.text.len())
+            .filter(|(a, h)| a.block == h.block && a.byte <= h.byte)
+            .filter_map(|(a, h)| {
+                let len = self.doc.blocks.get(a.block)?.text.len();
+                (h.byte <= len).then_some((a.block, a.byte, h.byte))
             })
-            .collect();
-        if ranges.len() < 2 {
-            return false;
-        }
-        // 从后往前改，前面的偏移才不会被抵消
-        ranges.sort_by_key(|(a, _)| (Reverse(a.block), Reverse(a.byte)));
-        ranges.dedup();
-        let before: Vec<Block> = self.doc.blocks.clone();
-        let caret_before = self.caret;
-        let mut landing: Option<Caret> = None;
-        for (a, h) in &ranges {
-            if self.replace_at_raw(a.block, a.byte, h.byte, s) {
-                landing = Some(Caret {
-                    block: a.block,
-                    byte: a.byte + s.len(),
-                });
-            }
-        }
+            .collect()
+    }
+
+    /// 批量改完收尾：副光标收起、整批算一条撤销、光标落在最靠前的编辑处
+    fn commit_batch(
+        &mut self,
+        before: Vec<Block>,
+        caret_before: Caret,
+        landing: Option<Caret>,
+    ) -> bool {
         self.extra.clear();
         let Some(landing) = landing else {
             return false;
@@ -1795,58 +1778,66 @@ impl Editor {
         true
     }
 
+    /// 多光标编辑：每处选区都换成 `s`，整批压一条撤销。
+    /// 自后向前改，前面的改动不会让后面的字节偏移失效。
+    fn edit_all_selections(&mut self, s: &str) -> bool {
+        if self.read_only || self.extra.is_empty() {
+            return false;
+        }
+        let mut spans = self.selected_spans();
+        if spans.len() < 2 {
+            return false;
+        }
+        spans.sort_by_key(|(block, from, _)| (Reverse(*block), Reverse(*from)));
+        spans.dedup();
+        let before: Vec<Block> = self.doc.blocks.clone();
+        let caret_before = self.caret;
+        let mut landing = None;
+        for (block, from, to) in &spans {
+            if self.replace_at_raw(*block, *from, *to, s) {
+                landing = Some(Caret {
+                    block: *block,
+                    byte: from + s.len(),
+                });
+            }
+        }
+        self.commit_batch(before, caret_before, landing)
+    }
+
     /// 多光标退格：每处各删光标前一个字（有选区则删选区），整批一条撤销。
     /// 块首跨块合并这种结构改动不在多光标里做，留给单光标路径。
     fn backspace_all(&mut self) -> bool {
         if self.read_only || self.extra.is_empty() {
             return false;
         }
-        let mut ranges: Vec<(usize, usize, usize)> = Vec::new();
-        for (a, h) in self.all_ranges() {
-            if a.block != h.block {
-                continue;
-            }
-            let Some(b) = self.doc.blocks.get(a.block) else {
-                continue;
-            };
-            let to = h.byte.min(b.text.len());
-            if a.byte < to {
-                ranges.push((a.block, a.byte, to));
-            } else if to > 0 {
-                ranges.push((a.block, offsets::cluster_step_left(&b.text, to, 1), to));
-            }
-        }
-        if ranges.is_empty() {
+        let mut spans: Vec<(usize, usize, usize)> = self
+            .selected_spans()
+            .into_iter()
+            .filter_map(|(block, from, to)| {
+                if from < to {
+                    Some((block, from, to))
+                } else if to > 0 {
+                    let text = &self.doc.blocks[block].text;
+                    Some((block, offsets::cluster_step_left(text, to, 1), to))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if spans.is_empty() {
             return false;
         }
-        ranges.sort_by_key(|(block, byte, _)| (Reverse(*block), Reverse(*byte)));
-        ranges.dedup();
+        spans.sort_by_key(|(block, from, _)| (Reverse(*block), Reverse(*from)));
+        spans.dedup();
         let before: Vec<Block> = self.doc.blocks.clone();
         let caret_before = self.caret;
-        let mut landing: Option<Caret> = None;
-        for (idx, from, to) in ranges {
-            if from < to && self.replace_at_raw(idx, from, to, "") {
-                landing = Some(Caret {
-                    block: idx,
-                    byte: from,
-                });
+        let mut landing = None;
+        for (block, from, to) in spans {
+            if self.replace_at_raw(block, from, to, "") {
+                landing = Some(Caret { block, byte: from });
             }
         }
-        self.extra.clear();
-        let Some(landing) = landing else {
-            return false;
-        };
-        self.undo_stack.push(Undo::Structure {
-            start: 0,
-            before,
-            count: self.doc.blocks.len(),
-            caret: caret_before,
-        });
-        self.redo_stack.clear();
-        self.caret = landing;
-        self.anchor = None;
-        self.revision += 1;
-        true
+        self.commit_batch(before, caret_before, landing)
     }
 
     fn delete_selection(&mut self) {
@@ -2296,17 +2287,12 @@ impl Editor {
     pub fn copy_markdown(&self) -> String {
         // 多选区：每处各取一段，按行拼起来（每段仍按单选区的规则取块内文本）
         if !self.extra.is_empty() {
-            let mut parts: Vec<String> = Vec::new();
-            for (a, h) in self.all_ranges() {
-                if a.block != h.block || a.byte >= h.byte {
-                    continue;
-                }
-                if let Some(b) = self.doc.blocks.get(a.block) {
-                    if h.byte <= b.text.len() {
-                        parts.push(b.text[a.byte..h.byte].to_string());
-                    }
-                }
-            }
+            let parts: Vec<&str> = self
+                .selected_spans()
+                .into_iter()
+                .filter(|(_, from, to)| from < to)
+                .map(|(block, from, to)| &self.doc.blocks[block].text[from..to])
+                .collect();
             if !parts.is_empty() {
                 return parts.join("\n");
             }
