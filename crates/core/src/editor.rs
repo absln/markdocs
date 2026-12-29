@@ -7,6 +7,7 @@ use crate::inline;
 use crate::layout::{LayoutCache, Metrics};
 use crate::model::{Block, BlockKind, Document, Style};
 use crate::offsets;
+use std::cmp::Reverse;
 
 /// 表格的行列动作，光标所在格就是落点。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1763,7 +1764,8 @@ impl Editor {
         if ranges.len() < 2 {
             return false;
         }
-        ranges.sort_by(|x, y| (y.0.block, y.0.byte).cmp(&(x.0.block, x.0.byte)));
+        // 从后往前改，前面的偏移才不会被抵消
+        ranges.sort_by_key(|(a, _)| (Reverse(a.block), Reverse(a.byte)));
         ranges.dedup();
         let before: Vec<Block> = self.doc.blocks.clone();
         let caret_before = self.caret;
@@ -1817,7 +1819,7 @@ impl Editor {
         if ranges.is_empty() {
             return false;
         }
-        ranges.sort_by(|x, y| (y.0, y.1).cmp(&(x.0, x.1)));
+        ranges.sort_by_key(|(block, byte, _)| (Reverse(*block), Reverse(*byte)));
         ranges.dedup();
         let before: Vec<Block> = self.doc.blocks.clone();
         let caret_before = self.caret;
