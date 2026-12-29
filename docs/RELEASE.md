@@ -1,25 +1,23 @@
 # 发布与部署契约（FastCompare / DbGlass / MarkDocs 三仓共用）
 
 三款应用是同一套基础架构的三个实例：同样的 crate 分层（`*-core` + `*-app`）、同样的
-版本真源、同样的打包脚本、同样的清单格式、同样的 CI/release 两个作业。
+版本真源、同样的打包步骤、同样的清单格式、同样的 CI/release 两个作业。
 **下面这些文件在三仓库里逐字节相同**，改一处就必须三处一起改：
 
 | 文件 | 作用 |
 | --- | --- |
 | `tools/release/make-manifest.mjs` | 生成 `schema 1` 清单（`latest.json` / `latest-gitee.json`） |
-| `scripts/release.ps1` | 本地一条命令出包（编译 → 打包 → 清单 → 可选打 tag 推送） |
-| `scripts/ci/locate-fxc.ps1` | CI 上找 Windows SDK 的 `fxc.exe`（GPUI 的 HLSL 要用）+ 路径重映射 |
 | `.github/workflows/ci.yml` | fmt + clippy（带注解）+ test（带注解）+ audit + Windows release 闸门 |
-| `.github/workflows/release.yml` | `build`（调 `scripts/release.ps1`）→ `publish`（发版 + 提交清单） |
+| `.github/workflows/release.yml` | `build`（编 + 打包，打包逻辑就在这份 workflow 里）→ `publish`（发版 + 提交清单） |
 
-每个仓库只允许在两处写自己的名字：`scripts/release.ps1` 顶部的 `$cfg`，
-以及两个 workflow 顶部的 `env:` 块。除此之外不应该有差异。
+每个仓库只允许在 workflow 顶部的 `env:` 块与 `build`/Package 步骤里的名字处写自己的
+App 名与产物名。除此之外不应该有差异。
 
 ## 版本真源
 
 只有一处：根 `Cargo.toml` 的 `[workspace.package].version`。
 应用内比较、git tag、清单里的 `version`、发布资产名，四处必须是同一个数；
-`release.yml` 的 `Check version matches the tag` 和 `scripts/release.ps1 -Push` 都会校这一条。
+`release.yml` 的 `Check version matches the tag` 会校这一条。
 
 ## 产物与命名
 
@@ -41,21 +39,14 @@ MarkDocs 的前两档历史串是 `win64` / `win64-arm64`（老客户端地址�
 
 ## 多平台
 
-平台上的一切差异都收敛到两个命令行参数，脚本本身不分支：
+平台上的一切差异都收敛到 `build.matrix` 的一行（`os` + `platform`）与 `Package` 步骤里的
+一个分支（Windows 出 `zip`、Linux/macOS 出 `tar.gz`）：
 
-```powershell
-pwsh -File .\scripts\release.ps1 -Platform win64   -Archive zip
-pwsh -File .\scripts\release.ps1 -Platform win64-arm64 -Archive zip
-pwsh -File .\scripts\release.ps1 -Platform linux-x64 -Archive tar.gz
-pwsh -File .\scripts\release.ps1 -Platform linux-arm64 -Archive tar.gz
-```
-
-- `-Platform` 只影响资产名与 `VERSION.txt`，缺省取 `$cfg.Platform`。
-- `-Archive` 决定压成 `zip`（`Compress-Archive`）还是 `tar.gz`（`tar -czf`，Windows 自带的 GNU tar 也能跑）。
+- `platform` 只影响资产名。
 - **同一个版本可以反复跑**：`dist/` 不清空，各平台的包与 `.sha256` 累积并存；
-  每次跑都会重出清单，`make-manifest.mjs` 把 `dist/` 里本版本的所有资产一次收全，
+  每跑一次都会重出清单，`make-manifest.mjs` 把 `dist/` 里本版本的所有资产一次收全，
   所以清单天然带多条 `assets`，客户端按平台串自己挑。
-- CI 里对应 `release.yml` 的 `build.matrix`：一条腿一个平台，各传各的 artifact；
+- CI 里 `build.matrix` 一条腿一个平台，各传各的 artifact；
   `publish` 用 `download-artifact` 的 `merge-multiple` 合并回 `dist/`，再重出清单——**不能**
   直接用某条腿生成的那份清单，否则只会有自己平台的包。
 
@@ -67,7 +58,7 @@ pwsh -File .\scripts\release.ps1 -Platform linux-arm64 -Archive tar.gz
 | FastCompare | windows-x64、windows-arm64、linux-x64、linux-arm64（Linux 腿需 apt 装 GTK/Wayland/X11，见 `release.yml`） |
 | MarkDocs | win64、win64-arm64、linux-x64、linux-arm64（资产名仍沿用历史串 `win64`，`win64-arm64` 靠「平台串后紧跟扩展名」与 x64 区分） |
 
-加一条平台 = 矩阵里加一行 + 在那个 runner 上装好系统依赖，脚本不用改。
+加一条平台 = 矩阵里加一行 + 在那个 runner 上装好系统依赖，workflow 不用改。
 
 Linux 包用 `.tar.gz`（不装 zip 也能解），Windows 包用 `.zip`；客户端按 `PLATFORM` 常量认领自己那一份。
 Linux 上替换自身的权限（`chmod +x`、原子改名）尚未实机验证，首次发 Linux 版时需人工装一次确认。
@@ -113,14 +104,14 @@ MarkDocs 还额外兼容 0.2.2 及更早发的那种扁平 `{version,url,sha256_
 ```powershell
 # 1. 改版本（唯一真源）
 #    Cargo.toml -> [workspace.package] version = "0.1.4"
-# 2. 出本地包并直接发布
-pwsh -File .\scripts\release.ps1 -Push
+# 2. 打 tag 推上去，六平台包与清单都交给 CI
+git tag -a v0.1.4 -m "MarkDocs 0.1.4"
+git push origin v0.1.4
 ```
 
-不带 `-Push` 只在本地产出 `dist\` 下的 zip / `.sha256` / 两份清单 / `VERSION.txt`；
-带 `-Push` 会校版本 → 打 `v<version>` tag → 推分支与 tag → 由 `release.yml` 出正式 release。
-
-`-SkipBuild` 复用已有 `target\release\` 产物，`-Register` 打完顺手注册文件关联（MarkDocs）。
+`release.yml` 收到 `v*` tag 后：六条腿各编各的包并上传 artifact，`publish` 合并成
+`dist/` 后重出清单、发 GitHub Release、把 `latest.json` 提交回默认分支。
+本地不再需要（也没有）出包脚本，要本地产物就直接 `cargo build --release` 手动打包。
 
 ## 镜像
 
@@ -146,11 +137,11 @@ pwsh -File .\scripts\release.ps1 -Push
 - 安装包候选 = 清单里给的地址 + 同版本同名的 GitHub 模板；两者同源，CNB 清单里的地址就是 GitHub。
 - 偏好存在 `ui.txt` 的 `source=`，不认识的值一律当「自动」。
 
-## 本地与 CI 必须同构
+## 打包实现只有一处
 
-`scripts/release.ps1` 是唯一的打包实现：本地跑它、CI 的 `build` 作业也跑它。
-所以本地包和 CI 包同名、同结构、同摘要口径，出问题可以直接对照。
-不要在 workflow 里另写一段打包 PowerShell——那是上一代的写法，已经清掉了。
+`release.yml` 的 `Build` + `Package` 步骤是唯一的打包实现：编 `--release`、组装 `stage/`、
+压成 `zip` / `tar.gz`、出 `.sha256`。三仓逻辑相同，只有 App 名、可执行文件名、
+macOS 的 `packaging/macos/Info.plist` 不同。本地与线上因此天然同构，出问题直接对照 CI 日志。
 
 ## 本仓差异（其余按上面的契约）
 
@@ -161,10 +152,9 @@ pwsh -File .\scripts\release.ps1 -Push
 - 仍然同时发布 `<zip>.sha256`：0.2.2 及更早的客户端只会「下清单 → 比版本 → 下 .sha256 → 下 zip」，
   靠这个文件校验；新客户端改成直接读清单里的 `digest`，两代都能跑。
 - 清单除 release 资产外还放在仓库根（`latest.json`）：jsDelivr / CNB raw 读根目录那份，
-  `scripts/release.ps1` 的 `CopyManifestToRoot` 负责同步。
+  `publish` 作业负责提交回默认分支。
 - 老客户端（≤0.2.2）还能从 `Cargo.toml` 的 `[workspace.package] version` 取版本，
   所以**先确认能打包，再改版本号推上去**，否则 master 一改就等于对外宣布有新版本。
-- `package.ps1` 现在只是 `scripts/release.ps1` 的兼容入口（`-SkipBuild` / `-Register` 照旧可用）。
 ## macOS 包
 
 - runner 只能用 **`macos-15`**（Apple Silicon）和 **`macos-15-intel`**（Intel）：

@@ -1,6 +1,6 @@
 name: release
 
-# 打 v* tag 出包并发 Release；手动触发只出 artifact。打包逻辑在 scripts/release.ps1。
+# 打 v* tag 出包并发 Release；手动触发只出 artifact。打包逻辑就在本文件里（Build + Package）。
 
 on:
   push:
@@ -55,28 +55,69 @@ jobs:
             libfontconfig1-dev libfreetype6-dev libgtk-3-dev \
             libxcursor-dev pkg-config
 
-      - name: Prepare toolchain
+      # GPUI 的 HLSL 着色器在构建期要 Windows SDK 里的 fxc.exe（不在 PATH 上）。
+      # 顺手设 RUSTFLAGS 的路径重映射：panic 位置里的绝对路径变短，包也小一点。
+      - name: Prepare toolchain (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/ci/locate-fxc.ps1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arch = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'x64' }
+          $candidates = foreach ($root in @("${env:ProgramFiles(x86)}\Windows Kits\10\bin", "$env:ProgramFiles\Windows Kits\10\bin")) {
+            if (Test-Path $root) { Get-ChildItem -Path $root -Filter fxc.exe -Recurse -ErrorAction SilentlyContinue }
+          }
+          $fxc = $candidates | Where-Object { $_.FullName -match "\\$arch\\fxc\.exe$" } | Select-Object -First 1
+          if (-not $fxc) { $fxc = $candidates | Select-Object -First 1 }
+          if (-not $fxc) { throw 'fxc.exe not found in the Windows SDK' }
+          Write-Host "fxc ($arch): $($fxc.FullName)"
+          "GPUI_FXC_PATH=$($fxc.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $slug = (Split-Path $env:GITHUB_WORKSPACE -Leaf).ToLower() -replace '[^a-z0-9]+', ''
+          $registry = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+          $remaps = @()
+          if ($registry) { $remaps += "--remap-path-prefix=$($registry.FullName)=/cargo" }
+          $remaps += "--remap-path-prefix=$env:GITHUB_WORKSPACE=/$slug"
+          "RUSTFLAGS=$($remaps -join ' ')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Build and package
+      - name: Configure path remapping (Linux)
+        if: runner.os == 'Linux'
+        run: echo "RUSTFLAGS=--remap-path-prefix=${HOME}/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/markdocs" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: cargo build --release -p markdocs-app
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          try {
-            ./scripts/release.ps1 -Platform ${{ matrix.platform }} -Archive ${{ matrix.archive }} *>&1 |
-              Tee-Object -FilePath build.log
-            if ($LASTEXITCODE -ne 0) { throw "release.ps1 退出码 $LASTEXITCODE" }
-          } catch {
-            $errs = Select-String -Path build.log -Pattern 'error\[E|^error:|error:|panicked at|failed to run|No such file|not found|exit code [1-9]' -ErrorAction SilentlyContinue |
-              Select-Object -Last 10
-            if (-not $errs) { $errs = Get-Content build.log -Tail 10 -ErrorAction SilentlyContinue }
-            foreach ($line in $errs) {
-              $text = if ($line -is [string]) { $line } else { $line.Line }
-              Write-Host "::error title=build::$($text.Trim())"
-            }
-            throw
-          }
+          $ErrorActionPreference = 'Stop'
+          $ver = "$env:GITHUB_REF_NAME" -replace '^v', ''
+          $name = "MarkDocs-$ver-${{ matrix.platform }}"
+          $stage = "stage/$name"
+          Remove-Item stage -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
+          Copy-Item 'target/release/markdocs-app.exe' "$stage/MarkDocs.exe"
+          foreach ($f in 'README.md', 'LICENSE') { if (Test-Path $f) { Copy-Item $f $stage } }
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$name.zip"
+          $sha = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash
+          "$sha  $name.zip" | Set-Content "dist/$name.zip.sha256" -Encoding ascii
+          Remove-Item stage -Recurse -Force
+          Get-ChildItem dist | ForEach-Object { '{0}  {1:N0} B' -f $_.Name, $_.Length }
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          name="MarkDocs-$ver-${{ matrix.platform }}"
+          stage="stage/$name"
+          rm -rf stage
+          mkdir -p "$stage" dist
+          cp target/release/markdocs-app "$stage/MarkDocs"
+          for f in README.md LICENSE; do [ -f "$f" ] && cp "$f" "$stage/"; done
+          tar -czf "dist/$name.tar.gz" -C "$stage" .
+          ( cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256" )
+          rm -rf stage
+          ls -l dist
 
       - name: Upload archive
         uses: actions/upload-artifact@v4
@@ -101,32 +142,42 @@ jobs:
           key: macos-both
 
       - name: Add Rust target
-        shell: pwsh
         run: rustup target add aarch64-apple-darwin
 
+      - name: Configure path remapping
+        run: echo "RUSTFLAGS=--remap-path-prefix=${HOME}/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/markdocs" >> "$GITHUB_ENV"
+
+      # 两条腿串行出：本账户只有一台 macOS runner，并排排队后到的那条会被 cancelled。
       - name: Build and package (x64 then arm64)
-        shell: pwsh
         run: |
-          foreach ($leg in @(
-            @{ Platform = 'mac-x64';   Target = '' },
-            @{ Platform = 'mac-arm64'; Target = 'aarch64-apple-darwin' }
-          )) {
-            $log = "build-$($leg.Platform).log"
-            try {
-              ./scripts/release.ps1 -Platform $leg.Platform -Archive tar.gz -Target "$($leg.Target)" *>&1 |
-                Tee-Object -FilePath $log
-              if ($LASTEXITCODE -ne 0) { throw "release.ps1 退出码 $LASTEXITCODE" }
-            } catch {
-              $errs = Select-String -Path $log -Pattern 'error\[E|^error:|error:|panicked at|failed to run|No such file|not found|exit code [1-9]' -ErrorAction SilentlyContinue |
-                Select-Object -Last 10
-              if (-not $errs) { $errs = Get-Content $log -Tail 10 -ErrorAction SilentlyContinue }
-              foreach ($line in $errs) {
-                $text = if ($line -is [string]) { $line } else { $line.Line }
-                Write-Host "::error title=build ($($leg.Platform))::$($text.Trim())"
-              }
-              throw
-            }
-          }
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
+          for leg in "mac-x64:" "mac-arm64:aarch64-apple-darwin"; do
+            platform="${leg%%:*}"
+            target="${leg#*:}"
+            if [ -n "$target" ]; then
+              cargo build --release --target "$target" -p markdocs-app
+              bindir="target/$target/release"
+            else
+              cargo build --release -p markdocs-app
+              bindir="target/release"
+            fi
+            name="MarkDocs-$ver-$platform"
+            app="stage/$name/MarkDocs.app"
+            rm -rf "stage/$name"
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" dist
+            cp "$bindir/markdocs-app" "$app/Contents/MacOS/MarkDocs"
+            for f in README.md LICENSE; do [ -f "$f" ] && cp "$f" "$app/Contents/Resources/"; done
+            sed "s/@VERSION@/$ver/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+            plutil -lint "$app/Contents/Info.plist"
+            # ad-hoc 签名：没有它 arm64 那份起不来；签完再校验封条
+            codesign --force --sign - "$app"
+            codesign --verify --deep --strict --verbose=2 "$app"
+            tar -czf "dist/$name.tar.gz" -C "stage/$name" MarkDocs.app
+            ( cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256" )
+            rm -rf "stage/$name"
+          done
+          ls -l dist
 
       - name: Upload archives
         uses: actions/upload-artifact@v4
