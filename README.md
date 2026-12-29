@@ -46,30 +46,6 @@ crates/app/           GPUI 视图层（Element + EntityInputHandler）
   status.rs           状态栏文案：本篇字数 · 项目字数 · 已保存/未保存
   book_export.rs      成书组装（Book）与导出写盘（HTML/Word/EPUB/静态站/整书）
   util.rs             零碎工具函数
-demo.md             功能演示：块级图片与加粗对照
-demo-inline.md        功能演示：段落内与文字同 baseline 的行内图片
-demo-links.md        功能演示：行内链接、幽灵方括号、Ctrl+点击
-demo-heading.md      功能演示：标题折行不缩进 vs 正文续行缩进
-demo-footnotes.md    功能演示：脚注上标 + 文末定义区
-demo-code-indent.md  功能演示：四空格缩进代码块
-demo-code-fold.md    功能演示：代码块语言标签条与折叠
-demo-math.md         功能演示：行间公式（分式、根号、上下标、求和号）
-demo-math-inline.md  功能演示：行内公式 `$…$`（与正文同基线、参与断行）
-demo-mermaid.md      功能演示：Mermaid 流程图（TD / LR、菱形判断、带标签的边）
-demo-nested.md       功能演示：四层嵌套列表（阶梯缩进 + 末级折行）
-demo-nested-tasks.md 功能演示：嵌套任务列表与列表续段
-demo-quote.md        功能演示：多层引用竖线 + www/mailto 裸地址
-demo-table-rich.md   功能演示：表格格内的粗体/斜体/行内码/删除线与折行
-demo-outline-long.md 功能演示：40 章长文，大纲跟随滚动与过滤（配 `MARKDOCS_SCROLL`）
-demo-import.html     功能演示：HTML 导入（标题/列表/代码块/表格/引用/图片）
-demo-pangu.md        功能演示：中西文间距对拍（该有空隙 / 不该有空隙 / 光标对拍 / 表格不参与）
-demo-pangu-lines.md  功能演示：中西文间距的短版对拍照（一屏内看全四行混排）
-demo-punct.md        功能演示：标点挤压对拍（正文压、表格与行内代码不压）
-demo-icon.png         72×24 的小图标，专为演示"和文字同一行"准备
-make-demo-office.ps1  用本机 Word 生成 demo-import.docx / .pdf（中文正文、列表、表格、图片）
-shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知，debug 与 release 包都能抓）
-shot-browser.ps1      抓任意进程主窗口（给"导出的 HTML 在浏览器里长什么样"取证）
-markdocs-*.png        验证截图：一张对应一个功能点，README 里按文件名点名引用
 ```
 
 源码仓库：`D:\dev\MarkDocs`。
@@ -139,22 +115,7 @@ markdocs-*.png        验证截图：一张对应一个功能点，README 里按
 ```powershell
 cargo run -p markdocs-app                     # 空白文档（MARKDOCS_SAMPLE=1 才加载示例稿）
 cargo run -p markdocs-app -- .\README.md      # 打开任意 md
-cargo run -p markdocs-app -- .\demo.md        # 图片与加粗的演示
-cargo run -p markdocs-app -- .\demo-inline.md # 段落内的行内图片对象
-cargo run -p markdocs-app -- .\demo-links.md  # 行内链接、幽灵方括号、Ctrl+点击
-cargo run -p markdocs-app -- .\demo-heading.md # 标题折行不缩进 vs 正文续行缩进
-cargo run -p markdocs-app -- .\demo-tasks.md  # 任务列表：勾选框、已完成灰字、点击切换
-cargo run -p markdocs-app -- .\demo-table.md  # 表格：表头、网格线、三列对齐
-cargo run -p markdocs-app -- .\demo-links-ref.md  # 引用式链接、裸地址、隐藏的定义行
-cargo run -p markdocs-app -- .\demo-footnotes.md  # 脚注：上标、文末定义区、Ctrl+点击跳转
-cargo run -p markdocs-app -- .\demo-code-indent.md # 四空格缩进代码块
-cargo run -p markdocs-app -- .\demo-math.md       # 行间公式：分式、根号、求和号
-cargo run -p markdocs-app -- .\demo-mermaid.md    # Mermaid 流程图：分层布局、箭头、边标签
 $env:MARKDOCS_OUTLINE=1; cargo run -p markdocs-app -- .\README.md  # 左侧大纲侧栏
-$env:MARKDOCS_OUTLINE='1'; $env:MARKDOCS_SCROLL='4200'; cargo run -p markdocs-app -- .\demo-outline-long.md   # 大纲跟随正文滚
-$env:MARKDOCS_OUTLINE='1'; $env:MARKDOCS_OUTLINE_FILTER='第 3'; cargo run -p markdocs-app -- .\demo-outline-long.md  # 大纲过滤
-$env:MARKDOCS_TABS='demo-table.md,demo-footnotes.md'; cargo run -p markdocs-app -- .\demo.md   # 标签栏（每格带 ×，可拖拽重排）
-cargo run -p markdocs-app                        # 不带文件：直接进空白文档，Ctrl+Shift+R 看最近打开
 
 # 发版：改 Cargo.toml 版本 + CHANGELOG → 提交 → 打标签推上去，CI 自动出包发 Release
 #   流程与自更新约定见 docs\RELEASE.md
@@ -169,22 +130,22 @@ cargo run --release --example cachebench -p markdocs-core   # 解析缓存实测
 # 验证用的小工具（example，都在 crates/core/examples/）
 cargo run -p markdocs-core --example roundtrip -- README.md   # 改一块再写回，看哪些行变了
 cargo run -p markdocs-core --example lines -- "一段文字" 604    # 看这段在给定宽度下怎么断行
-cargo run -p markdocs-core --example pieces -- demo-inline.md 2 # 看某块每行的片段（文本/图片）和 x 偏移
-cargo run -p markdocs-core --example blocks -- demo-ime.md      # 打出每一块的序号（MARKDOCS_CARET 该填几）
+cargo run -p markdocs-core --example pieces -- 你的.md 2      # 看某块每行的片段（文本/图片）和 x 偏移
+cargo run -p markdocs-core --example blocks -- 你的.md        # 打出每一块的序号（MARKDOCS_CARET 该填几）
 cargo run -p markdocs-core --example mathdump                  # 把公式排版的每个字形/横线坐标打出来
-cargo run -p markdocs-core --example diagram -- demo-mermaid.md # 把流程图的节点/边/标签坐标打出来
-cargo run -p markdocs-core --example tables -- demo-table.md     # 表格：网格是否解析出来 + 二维几何
-cargo run -p markdocs-core --example links -- demo-links.md      # 行内/引用式链接与脚注的解析结果
-cargo run -p markdocs-core --example pangu -- demo-pangu.md      # 中西文间距：每处空隙的宽度
-cargo run -p markdocs-core --example import -- demo-import.docx  # 导入管线：中间 Markdown 与素材清单
-cargo run -p markdocs-core --example indexbench -- D:\dev\mdwiki-demo  # 建索引耗时（快速打开/双链）
-cargo run -p markdocs-core --example export_demo -- out.html demo.md   # 直接看导出 HTML 的样子
+cargo run -p markdocs-core --example diagram -- 你的.md        # 把流程图的节点/边/标签坐标打出来
+cargo run -p markdocs-core --example tables -- 你的.md         # 表格：网格是否解析出来 + 二维几何
+cargo run -p markdocs-core --example links -- 你的.md          # 行内/引用式链接与脚注的解析结果
+cargo run -p markdocs-core --example pangu -- 你的.md          # 中西文间距：每处空隙的宽度
+cargo run -p markdocs-core --example import -- 你的.docx       # 导入管线：中间 Markdown 与素材清单
+cargo run -p markdocs-core --example indexbench -- <目录>      # 建索引耗时（快速打开/双链）
+cargo run -p markdocs-core --example export_demo -- out.html 你的.md   # 直接看导出 HTML 的样子
 ```
 
 调试光标位置（用来给"图片后面的光标"这类抢不到前台的场景截图取证）：
 
 ```powershell
-$env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
+$env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\你的.md
 ```
 
 另一个调试入口 `MARKDOCS_DIRTY=1` 让文档一启动就带脏标记，用来验证关窗确认层（正常路径要真敲键盘才会变脏）。
@@ -203,7 +164,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 `MARKDOCS_EXPORT_PANEL=1` 启动即把导出面板摆出来（截图用）；`MARKDOCS_ABOUT=1` 摆出「关于」面板（版本 + 快捷键一览）；`MARKDOCS_MENU="file|edit|view|export"` 启动即展开对应菜单下拉；`MARKDOCS_NAV=0` 启动即收起左侧项目导航（默认展开）。
 `MARKDOCS_INSTANCE_PORT=<端口>` 改单实例回环端口（默认 47823）：同一个 worktree 里另跑实例截图、或两个 worktree 同时调试时不会互相转发文件而退出。
 
-`MARKDOCS_BACKLINKS=1` 启动即打开反链面板（`Ctrl+Shift+I` 的物理按键路径抢不到前台）；`MARKDOCS_RENAME=1` 启动即摆出改名浮层（`Ctrl+Shift+M` 同理，且浮层里那行「会改写 N 处引用」需要索引已就绪，钩子会先同步建索引）；`MARKDOCS_PANGU=0` 关掉中西文自动间距（对照截图用：开/关各拍一张就能看出空隙差别，仓库根的 `demo-pangu-lines.md` 就是为此准备的短稿）；`MARKDOCS_PUNCT=0` 关掉全角标点挤压（`demo-punct.md` 是它的对拍稿）。
+`MARKDOCS_BACKLINKS=1` 启动即打开反链面板（`Ctrl+Shift+I` 的物理按键路径抢不到前台）；`MARKDOCS_RENAME=1` 启动即摆出改名浮层（`Ctrl+Shift+M` 同理，且浮层里那行「会改写 N 处引用」需要索引已就绪，钩子会先同步建索引）；`MARKDOCS_PANGU=0` 关掉中西文自动间距（对照截图用：开/关各拍一张就能看出空隙差别）；`MARKDOCS_PUNCT=0` 关掉全角标点挤压。
 
 `MARKDOCS_FONT=21` 指定启动字号、`MARKDOCS_ZOOM="+4"` 启动后走一遍缩放动作（`Ctrl+=` 在本机抢不到前台）、`MARKDOCS_UI_FILE=<路径>` 把主题/字号那份状态指到别处（单测就靠它不碰用户真实的那份）。
 
@@ -219,13 +180,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 
 代码块那两个「只能点」的入口同理：`MARKDOCS_FOLD="4,6"` 启动即折叠这些块、`MARKDOCS_LANG="4=sql,6=rust"` 启动即换语言（`4=-` 表示去掉语言）、`MARKDOCS_LANG_MENU=4` 把语言面板摆出来。
 
-截图（`shot.ps1` 用 `SetProcessDPIAware` + `PrintWindow` 抓窗口，绕开高 DPI 下 `GetWindowRect` 返回虚拟化尺寸的问题；多个 worktree 同时开着 app 时优先挑本脚本所在目录那份可执行文件的进程）：
-
-```powershell
-& pwsh -NoProfile -File .\shot.ps1            # 只截图，输出 shot-saved.png
-& pwsh -NoProfile -File .\shot.ps1 -Typing    # 额外注入 "abc" 和 Ctrl+S，验证脏标记
-& pwsh -NoProfile -File .\shot.ps1 -Close     # 发 WM_CLOSE，验证未保存时的确认层
-```
+截图取证用 `SetProcessDPIAware` + `PrintWindow` 抓窗口（高 DPI 下 `GetWindowRect` 返回的是虚拟化尺寸）。
 
 ## 基准（release，100 万字符 / 46792 块）
 
@@ -285,7 +240,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - **行内对象与文字同 baseline 混排**：一行由若干 `Piece` 组成——`Piece::Text { start, end, x }` 和 `Piece::Image { pos, x, w, h }`，每段自带自己的 x 偏移。排版时图片的显示宽高算好后参与行宽累计：小图（放得下、且高度不超过 1.6 倍行高）跟文字挤在同一行、按行底对齐；放不下或太高的图退回"独占一行"，和浏览器遇到大图的行为一致。绘制时逐段 `shape_line` 再各自 `paint` 到自己的 x 上——`shape_line` 不能把 `U+FFFC` 当字形排（GPUI 遇到未知码点会画豆腐块），所以一行必须切成多段来 shape。光标、选区、命中测试都按片段找位置：落在文本段里就 `x_for_index`，落在图片上就取图片左右沿。
   排版上的代价是 `Line` 不再等高：多了 `h` 和 `pieces` 两个字段，块高改成逐行累加，命中测试也从"除法找行"改成"累计高度找行"。这是 inline object 真正的成本所在，比"把图画上去"难的那部分。
 - **图片位置跟着编辑走**：图片在模型里只是一个 `U+FFFC`，位置不会自己漂移，所以每次编辑都要维护 `Block.images` 的偏移——插入文本后续图片右移、删除区间内的图片随之丢弃、回车切块时后半段图片整体迁到新块、退格并块时图片按前块长度平移。不维护的后果是"在图片前面打一个字，保存后文件里图片变成一个裸控制字符"（这条有单测兜着：`typing_before_inline_image_keeps_it_serializable`）。
-- **真加粗**：`msyh.ttc` 里只有常规字面，所以启动时额外把 `msyhbd.ttc` 也注册进文本系统，`FontWeight::BOLD` 才能拿到真粗体。`demo.md` 里留了粗体与常规的对照段。
+- **真加粗**：`msyh.ttc` 里只有常规字面，所以启动时额外把 `msyhbd.ttc` 也注册进文本系统，`FontWeight::BOLD` 才能拿到真粗体。
 - **行内链接**：`[文字](地址)`、`[文字](地址 "title")`、引用式 `[文字][标签]`、裸地址（`https://…` / `www.…` / `mailto:…`）统一解析成旁表 `Block.links: Vec<InlineLink { start, end, href, kind }>`。链接和图片不一样——链接里的文字就是普通文本，只是多一张区间表，偏移量、字素簇、撤销全都不用第二套坐标。
   `kind` 记的是**书写形式**（`Inline` / `Reference(标签)` / `Bare`）：序列化时按原样吐回去，不会因为你改了同一段里的一个字就把 `[t][a]` 改写成 `[t](url)`；裸地址本来就在文本里，序列化时一个标记都不加。
   `www.example.com` 的可见文字保持原样，`href` 补成 `https://www.example.com`——显示和打开是两件事，扫描函数直接返回 `(显示文字, href, 消耗字节)` 三元组。
@@ -338,7 +293,7 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\demo-inline.md
 - **查找**：`Ctrl+F` 打开后，所有文本输入都改喂查询串（`EntityInputHandler::replace_text_in_range` 里先判 `search_open`），不碰文档，所以搜索框不需要第二个焦点，也不会把输入法状态搅乱。命中区间由核心 `Editor::find_all` 给出（大小写不敏感，按块跳过图片与分隔线），绘制复用选区的 quad 循环：淡黄是全部命中，橙色是当前命中，状态栏报 `命中 3/12`，`Enter` 跳下一个、`Esc` 关闭。
   多字节文本要小心：定位时若只按字节往后挪，第二次命中会切在汉字中间直接 panic（`find_all_handles_multibyte_repeats` 就是为此加的回归测试）。
 - **中文输入法（组合态）**：拼音还在候选窗里的时候，它**不在文档里**——`Editor.composition: Option<String>` 单独存着，只有上屏（`commit_composition` / `replace_text_in_range`）才把字插进文本。所以拼音不参与语法解析（不会被认成 `**`、`#` 的一部分）、不进撤销栈、不会被 `markdown()` 写进文件。
-  显示上它是一条**真的排版片段**：`BlockRef.ime` 记「插在哪个字节」，`build_display` 把它拼进显示串并标成 `Seg.ime`，排版按它的宽度算，于是后面的文字会被推开——早期版本只在光标处叠加画、不占宽度，拼音直接压在后文上（`demo-ime.md` 那张截图就是这个场景）。
+  显示上它是一条**真的排版片段**：`BlockRef.ime` 记「插在哪个字节」，`build_display` 把它拼进显示串并标成 `Seg.ime`，排版按它的宽度算，于是后面的文字会被推开——早期版本只在光标处叠加画、不占宽度，拼音直接压在后文上。
   文字用正文色 + 强调色下划线（系统输入法约定的「未上屏」），光标贴在串尾。幽灵标记照旧占位：`caret_ghost()` 不看组合态（旧的 `active_ghost()` 会关掉），否则上屏那一刻 `**` 重新出现、整行横向跳一下。
   `Esc` 在组合中只取消这串拼音（`escape()` 最前面先判），不会顺手把查找面板也关了；候选窗定位走 `bounds_for_range`，返回光标左沿一条 2px 竖线而不是整行盒子，否则候选窗会按行盒居中飘到一边。
 
