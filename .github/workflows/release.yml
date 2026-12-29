@@ -169,7 +169,9 @@ jobs:
             cp "$bindir/markdocs-app" "$app/Contents/MacOS/MarkDocs"
             for f in README.md LICENSE; do [ -f "$f" ] && cp "$f" "$app/Contents/Resources/"; done
             sed "s/@VERSION@/$ver/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+            cp packaging/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
             plutil -lint "$app/Contents/Info.plist"
+            test -s "$app/Contents/Resources/AppIcon.icns"
             # ad-hoc 签名：没有它 arm64 那份起不来；签完再校验封条
             codesign --force --sign - "$app"
             codesign --verify --deep --strict --verbose=2 "$app"
