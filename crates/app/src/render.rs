@@ -768,7 +768,7 @@ impl Render for MarkDocs {
                             .child(
                                 div()
                                     .px_2()
-                                    .pt_2()
+                                    .pt_1()
                                     .flex()
                                     .flex_row()
                                     .items_end()
