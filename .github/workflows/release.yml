@@ -1,6 +1,8 @@
 name: release
 
 # 打 v* tag 出包并发 Release；手动触发只出 artifact。打包逻辑就在本文件里（Build + Package）。
+# 发布分三段：Windows → Linux → macOS。每段完成即上传资产、重算 latest.json、提交回默认分支，
+# Windows 不用干等 mac 腿（本账户只有一台 macOS runner，两个架构串行出，通常最慢）。
 
 on:
   push:
@@ -17,7 +19,7 @@ env:
   # ==========================
 
 jobs:
-  build:
+  build-win:
     name: build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -26,16 +28,8 @@ jobs:
         include:
           - os: windows-latest
             platform: win64
-            archive: zip
           - os: windows-11-arm
             platform: win64-arm64
-            archive: zip
-          - os: ubuntu-22.04
-            platform: linux-x64
-            archive: tar.gz
-          - os: ubuntu-22.04-arm
-            platform: linux-arm64
-            archive: tar.gz
     steps:
       - uses: actions/checkout@v4
 
@@ -43,22 +37,9 @@ jobs:
         with:
           key: ${{ matrix.platform }}
 
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev \
-            libx11-dev libx11-xcb-dev libxcb1-dev \
-            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
-            libfontconfig1-dev libfreetype6-dev libgtk-3-dev \
-            libxcursor-dev pkg-config
-
       # GPUI 的 HLSL 着色器在构建期要 Windows SDK 里的 fxc.exe（不在 PATH 上）。
       # 顺手设 RUSTFLAGS 的路径重映射：panic 位置里的绝对路径变短，包也小一点。
-      - name: Prepare toolchain (Windows)
-        if: runner.os == 'Windows'
+      - name: Prepare toolchain
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -78,15 +59,10 @@ jobs:
           $remaps += "--remap-path-prefix=$env:GITHUB_WORKSPACE=/$slug"
           "RUSTFLAGS=$($remaps -join ' ')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Configure path remapping (Linux)
-        if: runner.os == 'Linux'
-        run: echo "RUSTFLAGS=--remap-path-prefix=${HOME}/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/markdocs" >> "$GITHUB_ENV"
-
       - name: Build
         run: cargo build --release -p markdocs-app
 
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
+      - name: Package
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -103,8 +79,51 @@ jobs:
           Remove-Item stage -Recurse -Force
           Get-ChildItem dist | ForEach-Object { '{0}  {1:N0} B' -f $_.Name, $_.Length }
 
-      - name: Package (Linux)
-        if: runner.os == 'Linux'
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}-${{ matrix.platform }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+
+  build-linux:
+    name: build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux-x64
+          - os: ubuntu-22.04-arm
+            platform: linux-arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform }}
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
+            libfontconfig1-dev libfreetype6-dev libgtk-3-dev \
+            libxcursor-dev pkg-config
+
+      - name: Configure path remapping
+        run: echo "RUSTFLAGS=--remap-path-prefix=${HOME}/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/markdocs" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: cargo build --release -p markdocs-app
+
+      - name: Package
         run: |
           set -euo pipefail
           ver="${GITHUB_REF_NAME#v}"
@@ -124,7 +143,6 @@ jobs:
         with:
           name: ${{ env.ARTIFACT }}-${{ matrix.platform }}
           path: |
-            dist/*.zip
             dist/*.tar.gz
             dist/*.sha256
           if-no-files-found: error
@@ -147,7 +165,6 @@ jobs:
       - name: Configure path remapping
         run: echo "RUSTFLAGS=--remap-path-prefix=${HOME}/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f=/cargo --remap-path-prefix=${GITHUB_WORKSPACE}=/markdocs" >> "$GITHUB_ENV"
 
-      # 两条腿串行出：本账户只有一台 macOS runner，并排排队后到的那条会被 cancelled。
       - name: Build and package (x64 then arm64)
         run: |
           set -euo pipefail
@@ -190,86 +207,50 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
 
-  publish:
-    name: publish
-    needs: [build, build-mac]
-    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success'
+  # 三段发布：下载「到目前为止已产出」的包（后段的平台此刻还没有 artifact，自然不参与），
+  # 重算清单、上传到同一个 Release、再把清单提交回默认分支。
+  publish-win:
+    name: publish (windows)
+    needs: [build-win]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-win.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check version matches the tag
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          cargo_version=$(sed -n '/^\[workspace.package\]/,/^\[/p' Cargo.toml | grep -m1 '^version' | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "tag=$tag cargo=$cargo_version"
-          test "$tag" = "$cargo_version"
-          {
-            echo "TAG=${GITHUB_REF_NAME}"
-            echo "VER=$cargo_version"
-          } >> "$GITHUB_ENV"
+      - uses: ./.github/actions/publish-stage
+        with:
+          pattern: ${{ env.ARTIFACT }}-win*
 
-      - name: Collect all platform assets
-        uses: actions/download-artifact@v4
+  publish-linux:
+    name: publish (linux)
+    needs: [publish-win, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.publish-win.result == 'success' && needs.build-linux.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/publish-stage
         with:
           pattern: ${{ env.ARTIFACT }}-*
-          merge-multiple: true
-          path: dist
 
-      - name: Regenerate manifest from all assets
-        run: |
-          set -euo pipefail
-          ls -l dist
-          node tools/release/make-manifest.mjs --dir dist --tag "$TAG" --version "$VER" \
-            --base-url "https://github.com/${{ github.repository }}/releases/download/$TAG/" \
-            --out dist/latest.json
+  # 即便 Linux 那段失败也照发 mac：mac 用户至少能拿到自己那份。
+  publish-mac:
+    name: publish (macos)
+    needs: [publish-linux, build-mac]
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build-mac.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - uses: ./.github/actions/publish-stage
         with:
-          files: |
-            dist/*.zip
-            dist/*.tar.gz
-            dist/*.sha256
-            dist/latest.json
-          generate_release_notes: true
-          draft: false
-          prerelease: false
-
-      # 清单提交回默认分支，供 jsDelivr / CNB 的 raw 地址读取。
-      - name: Publish manifest to the default branch
-        run: |
-          set -euo pipefail
-          git config user.name  'github-actions[bot]'
-          git config user.email 'github-actions[bot]@users.noreply.github.com'
-          branch="${{ github.event.repository.default_branch }}"
-          # 从远端最新处另起分支推，避免 tag 提交回推分支造成非快进。
-          git fetch origin "$branch"
-          git checkout -B manifests "origin/$branch"
-          cp dist/latest.json latest.json
-          git add latest.json
-          if git diff --cached --quiet; then
-            echo 'manifest unchanged'
-            exit 0
-          fi
-          git commit -m "chore: update latest.json for ${GITHUB_REF_NAME}"
-          for attempt in 1 2 3; do
-            if git push origin "HEAD:$branch"; then exit 0; fi
-            sleep $((attempt * 5))
-            git fetch origin "$branch"
-            git checkout -B manifests "origin/$branch"
-            cp dist/latest.json latest.json
-            git add latest.json
-            git diff --cached --quiet || git commit -m "chore: update latest.json for ${GITHUB_REF_NAME}"
-          done
-          echo "推送清单失败：默认分支在持续变动" >&2
-          exit 1
+          pattern: ${{ env.ARTIFACT }}-*
 
   # 缺一个包却全绿会静默过关，单独复查把 run 标红。
   verify-assets:
     name: verify assets
-    needs: [publish]
-    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.publish.result == 'success'
+    needs: [publish-mac]
+    if: always() && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
