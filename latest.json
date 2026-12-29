@@ -3,7 +3,7 @@
   "releases": [
     {
       "version": "0.3.21",
-      "date": "2026-12-29T10:29:07Z",
+      "date": "2026-12-29T11:09:47Z",
       "assets": [
         {
           "name": "MarkDocs-0.3.21-linux-arm64.tar.gz",
@@ -14,6 +14,16 @@
           "name": "MarkDocs-0.3.21-linux-x64.tar.gz",
           "url": "https://github.com/absln/markdocs/releases/download/v0.3.21/MarkDocs-0.3.21-linux-x64.tar.gz",
           "digest": "sha256:054ab2b83abb96ad50a3df255422a2df9e8de655c2b7ec08a58dd205b3bcb436"
+        },
+        {
+          "name": "MarkDocs-0.3.21-mac-arm64.tar.gz",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.3.21/MarkDocs-0.3.21-mac-arm64.tar.gz",
+          "digest": "sha256:087be74d179c8168a36bd5d8675e4802a7bb0488cf220252dfc78fa7f706a757"
+        },
+        {
+          "name": "MarkDocs-0.3.21-mac-x64.tar.gz",
+          "url": "https://github.com/absln/markdocs/releases/download/v0.3.21/MarkDocs-0.3.21-mac-x64.tar.gz",
+          "digest": "sha256:2a07405d1c70b1c0e99398a10e803ebf6d694dc8c2263e4e92ce518df02f1d9a"
         },
         {
           "name": "MarkDocs-0.3.21-win64-arm64.zip",
