@@ -584,6 +584,12 @@ impl Render for MarkDocs {
                 div().w(px(0.0)).h(px(0.0)).into_any_element()
             } else {
                 let entries = self.tab_entries();
+                // 标签从正文的左边界排起：有导航时让开导航宽度，没有时只留一个小边距
+                let tab_left = if self.nav_visible() {
+                    crate::persist::nav_w() + 8.0
+                } else {
+                    8.0
+                };
                 let mut strip = div()
                     .id("md-tabstrip")
                     .w(bar_w)
@@ -591,10 +597,10 @@ impl Render for MarkDocs {
                     .flex()
                     .flex_row()
                     .items_center()
-                    // 标签页靠左摆：贴着侧栏边缘，右侧留空（Typora 的标签也是从左边排起）
                     .justify_start()
                     .gap_1()
-                    .px_2()
+                    .pl(px(tab_left))
+                    .pr_2()
                     .pt_1p5()
                     .bg(rgb(th().outline_bg))
                     .overflow_hidden()
