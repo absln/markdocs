@@ -140,8 +140,6 @@ pwsh -File .\scripts\release.ps1 -Push
   CNB 走腾讯云 CDN，国内几乎不超时，所以排第一。
 - **Gitee 不做了**（0.2.10）：`gitee.com/absln/markdocs` 不存在，客户端每次白跑一个 404。
   代码里的 `GITEE_MANIFEST` / `HOST_GITEE` 已删，老 `ui.txt` 里的 `gitee` 一律按「自动」处理。
-  `latest-gitee.json` 仍然由 `release.ps1` 产出并作为 release 资产上传——那是打包契约的一部分，
-  三仓共用同一份脚本，客户端已经不再读它。
 - 选中某一条只是把它排到最前，连不上仍然按顺序换下一条。
 - 选源规则是「取问到的最新的那一份」：某个源说不比本地新时不会就此收工，会继续问后面的源，
   落后的镜像只能把版本抬高、不能把版本拽回去（CNB 镜像滞后时靠 GitHub 那几条兜住）。
@@ -162,8 +160,8 @@ pwsh -File .\scripts\release.ps1 -Push
   判定要求平台串后面紧跟 `.zip` / `.tar.gz`，否则 `win64` 会把 `win64-arm64` 一起认走。
 - 仍然同时发布 `<zip>.sha256`：0.2.2 及更早的客户端只会「下清单 → 比版本 → 下 .sha256 → 下 zip」，
   靠这个文件校验；新客户端改成直接读清单里的 `digest`，两代都能跑。
-- 清单除 release 资产外还放在仓库根（`latest.json` / `latest-gitee.json`）：Gitee raw 与 jsDelivr
-  都读根目录那份，`scripts/release.ps1` 的 `CopyManifestToRoot` 负责同步。
+- 清单除 release 资产外还放在仓库根（`latest.json`）：jsDelivr / CNB raw 读根目录那份，
+  `scripts/release.ps1` 的 `CopyManifestToRoot` 负责同步。
 - 老客户端（≤0.2.2）还能从 `Cargo.toml` 的 `[workspace.package] version` 取版本，
   所以**先确认能打包，再改版本号推上去**，否则 master 一改就等于对外宣布有新版本。
 - `package.ps1` 现在只是 `scripts/release.ps1` 的兼容入口（`-SkipBuild` / `-Register` 照旧可用）。
@@ -181,6 +179,5 @@ pwsh -File .\scripts\release.ps1 -Push
 - macOS 腿排队时间可能很长（十几分钟常见）；一旦 `publish` 先结束，排在后面的腿会被判成「作业取消」，
   整条 run 标红。真遇到就先单独发一腿（临时分支只跑一条腿 + `gh release upload`），再补镜像。
 - `verify-assets` 作业按 `MarkDocs-<版本>-<平台串>.<zip|tar.gz>` 核六平台包是否齐全，缺一个就
-  `::error` 并退出非 0。它排在 `publish` 之后、独立成一个作业（不是塞在 `publish` 里），这样缺包
-  只是把 run 标红，`mirror-cnb` 不会因为 `needs.publish.result` 不成立而漏掉 CNB 镜像。
+  `::error` 并退出非 0。独立成一个作业（不是塞在 `publish` 里）：缺包只把 run 标红，不影响 `publish` 已发出的包。
 - 包没有签名和公证：首次打开要「右键 → 打开」，或到系统设置里放行。

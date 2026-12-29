@@ -4,7 +4,7 @@
 #   powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Push
 #   powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Version 0.1.4 -Push
 #
-# 不带 -Push：只出本地产物（dist\ 下的 zip、latest.json、latest-gitee.json、VERSION.txt）。
+# 不带 -Push：只出本地产物（dist\ 下的 zip、latest.json、VERSION.txt）。
 # 带 -Push：先核对 tag 与 Cargo.toml 的 [workspace.package] version 一致，再推分支与 tag，
 # 由 .github/workflows/release.yml 出正式 release（CI 里也调这个脚本，本地包与线上包同构）。
 #
@@ -34,7 +34,6 @@ $cfg = @{
     App        = 'MarkDocs'
     Platform   = 'win64'
     Slug       = 'absln/markdocs'
-    GiteeSlug  = 'absln/markdocs'
     Packages   = @('markdocs-app')
     ExeMap     = [ordered]@{
         'markdocs-app' = 'MarkDocs'
@@ -199,18 +198,8 @@ $ghArgs = $baseArgs + @('--base-url', "https://github.com/$($cfg.Slug)/releases/
 node @ghArgs
 if ($LASTEXITCODE -ne 0) { throw "make-manifest 失败（$LASTEXITCODE）" }
 
-if ($cfg.GiteeSlug) {
-    # 国内网络连不上 github.com：客户端先读 gitee 那份（见各仓 update.rs 的清单源顺序），
-    # 版本与 sha256 完全一致，只是下载地址换成 gitee。
-    Write-Step '生成 dist/latest-gitee.json'
-    $giteeArgs = $baseArgs + @('--base-url', "https://gitee.com/$($cfg.GiteeSlug)/releases/download/$tag/", '--out', 'dist/latest-gitee.json')
-    node @giteeArgs
-    if ($LASTEXITCODE -ne 0) { throw "make-manifest(gitee) 失败（$LASTEXITCODE）" }
-}
-
 if ($cfg.CopyManifestToRoot) {
     Copy-Item 'dist/latest.json' 'latest.json' -Force
-    if ($cfg.GiteeSlug) { Copy-Item 'dist/latest-gitee.json' 'latest-gitee.json' -Force }
     Write-Step '清单已同步到仓库根'
 }
 

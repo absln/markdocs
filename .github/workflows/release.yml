@@ -1,14 +1,6 @@
 name: release
 
-# 打 tag（v0.1.4 这种）就出包并发 release；手动跑一次只留 artifact，不发布。
-#
-# 三款应用（FastCompare / DbGlass / MarkDocs）共用这一套结构：
-#   build   —— 每个平台一条腿，跑 scripts/release.ps1，产物传 artifact
-#   publish —— 校 tag 与版本一致 → 合并所有平台的包 → 重出清单 → 发 GitHub Release → 提交清单
-# 差异只在下面的 env 与 build 的 matrix 里，契约见 docs/RELEASE.md。
-#
-# 打包逻辑全在 scripts/release.ps1 里（本地同一条命令），workflow 只负责调用与发布，
-# 这样 YAML 里没有大段 PowerShell，排查起来也只需盯一个脚本。
+# 打 v* tag 出包并发 Release；手动触发只出 artifact。打包逻辑在 scripts/release.ps1。
 
 on:
   push:
@@ -22,17 +14,14 @@ env:
   # ===== 各仓库只改这一段 =====
   APP: MarkDocs
   ARTIFACT: markdocs          # artifact 名前缀，按平台再拼后缀
-  GITEE_SLUG: absln/markdocs  # 与 scripts/release.ps1 的 $cfg.GiteeSlug 保持一致
   # ==========================
 
 jobs:
-  # 四个常规平台：矩阵作业直接调 reusable 的 build-one.yml。
   build:
     name: build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      # 加平台就在这里加一条。各平台都用原生 runner 编，不做交叉编译：
-      # platform 决定资产名后缀，archive 决定压成 zip 还是 tar.gz。
       matrix:
         include:
           - os: windows-latest
@@ -47,50 +36,115 @@ jobs:
           - os: ubuntu-22.04-arm
             platform: linux-arm64
             archive: tar.gz
-    uses: ./.github/workflows/build-one.yml
-    with:
-      os: ${{ matrix.os }}
-      platform: ${{ matrix.platform }}
-      archive: ${{ matrix.archive }}
+    steps:
+      - uses: actions/checkout@v4
 
-  # macOS 两条腿都跑在 macos-15-intel 上，arm64 靠交叉编译（macos-latest / macos-15 这台
-  # arm64 runner 在本账户下经常排队拿不到，见 build-one.yml 的说明）。
-  # macOS 拆成两条独立作业，而不是一个 matrix：`continue-on-error` 在作业级拿不到 matrix
-  # 上下文（和 `if` 一个限制），拆开才能只给 arm64 兜底。
-  # 两条腿必须串行（2026-12 实测）：本账户同一时刻只给一台 macOS runner，两条并排排队时
-  # 后到的那条会排满 15 分钟被 GitHub 置 cancelled（v0.3.1 第一次就是这样两条一起丢）。
-  # 所以 arm64 用 `needs:` 排在 x64 后面，永远不同时抢机器。
-  build-mac-x64:
-    name: build (mac-x64)
-    uses: ./.github/workflows/build-one.yml
-    with:
-      os: macos-15-intel
-      platform: mac-x64
-      archive: tar.gz
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform }}
 
-  # arm64 不用 Apple Silicon 的 runner（macos-15 实测常排十几分钟后被判「作业取消」），
-  # 直接在 Intel runner 上交叉编译：加 aarch64-apple-darwin 目标，其余步骤一模一样。
-  build-mac-arm64:
-    name: build (mac-arm64)
-    needs: [build-mac-x64]
-    uses: ./.github/workflows/build-one.yml
-    with:
-      os: macos-15-intel
-      platform: mac-arm64
-      target: aarch64-apple-darwin
-      archive: tar.gz
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
+            libfontconfig1-dev libfreetype6-dev libgtk-3-dev \
+            libxcursor-dev pkg-config
+
+      - name: Prepare toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/ci/locate-fxc.ps1
+
+      - name: Build and package
+        shell: pwsh
+        run: |
+          try {
+            ./scripts/release.ps1 -Platform ${{ matrix.platform }} -Archive ${{ matrix.archive }} *>&1 |
+              Tee-Object -FilePath build.log
+            if ($LASTEXITCODE -ne 0) { throw "release.ps1 退出码 $LASTEXITCODE" }
+          } catch {
+            $errs = Select-String -Path build.log -Pattern 'error\[E|^error:|error:|panicked at|failed to run|No such file|not found|exit code [1-9]' -ErrorAction SilentlyContinue |
+              Select-Object -Last 10
+            if (-not $errs) { $errs = Get-Content build.log -Tail 10 -ErrorAction SilentlyContinue }
+            foreach ($line in $errs) {
+              $text = if ($line -is [string]) { $line } else { $line.Line }
+              Write-Host "::error title=build::$($text.Trim())"
+            }
+            throw
+          }
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}-${{ matrix.platform }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  # 两条 mac 腿在一台 Intel runner 上串行出：本账户只有一台 macOS runner，并排排队后到的
+  # 那条会满 15 分钟被 cancelled；arm64 靠交叉编译。
+  build-mac:
+    name: build (mac)
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-both
+
+      - name: Add Rust target
+        shell: pwsh
+        run: rustup target add aarch64-apple-darwin
+
+      - name: Build and package (x64 then arm64)
+        shell: pwsh
+        run: |
+          foreach ($leg in @(
+            @{ Platform = 'mac-x64';   Target = '' },
+            @{ Platform = 'mac-arm64'; Target = 'aarch64-apple-darwin' }
+          )) {
+            $log = "build-$($leg.Platform).log"
+            try {
+              ./scripts/release.ps1 -Platform $leg.Platform -Archive tar.gz -Target "$($leg.Target)" *>&1 |
+                Tee-Object -FilePath $log
+              if ($LASTEXITCODE -ne 0) { throw "release.ps1 退出码 $LASTEXITCODE" }
+            } catch {
+              $errs = Select-String -Path $log -Pattern 'error\[E|^error:|error:|panicked at|failed to run|No such file|not found|exit code [1-9]' -ErrorAction SilentlyContinue |
+                Select-Object -Last 10
+              if (-not $errs) { $errs = Get-Content $log -Tail 10 -ErrorAction SilentlyContinue }
+              foreach ($line in $errs) {
+                $text = if ($line -is [string]) { $line } else { $line.Line }
+                Write-Host "::error title=build ($($leg.Platform))::$($text.Trim())"
+              }
+              throw
+            }
+          }
+
+      - name: Upload archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}-macos
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
 
   publish:
     name: publish
-    needs: [build, build-mac-x64, build-mac-arm64]
-    # 手动触发只出 artifact：乱发 release 会让所有用户的「检查更新」跳到一个空版本。
-    # `always()` 是必须的：build-mac 被变量关掉时是 skipped，不带 always 会把 publish 一起带走。
+    needs: [build, build-mac]
     if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      # tag 与 workspace version 必须一致：客户端拿 tag 当版本号比较，错一位就永远「有新版本」。
       - name: Check version matches the tag
         run: |
           tag="${GITHUB_REF_NAME#v}"
@@ -102,7 +156,6 @@ jobs:
             echo "VER=$cargo_version"
           } >> "$GITHUB_ENV"
 
-      # 把所有平台的包合并到一个 dist：清单要一次收全，不能只用某一条腿生成的那份。
       - name: Collect all platform assets
         uses: actions/download-artifact@v4
         with:
@@ -110,16 +163,13 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Regenerate manifests from all assets
+      - name: Regenerate manifest from all assets
         run: |
           set -euo pipefail
           ls -l dist
           node tools/release/make-manifest.mjs --dir dist --tag "$TAG" --version "$VER" \
             --base-url "https://github.com/${{ github.repository }}/releases/download/$TAG/" \
             --out dist/latest.json
-          node tools/release/make-manifest.mjs --dir dist --tag "$TAG" --version "$VER" \
-            --base-url "https://gitee.com/${{ env.GITEE_SLUG }}/releases/download/$TAG/" \
-            --out dist/latest-gitee.json
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -129,49 +179,40 @@ jobs:
             dist/*.tar.gz
             dist/*.sha256
             dist/latest.json
-            dist/latest-gitee.json
           generate_release_notes: true
           draft: false
           prerelease: false
 
-      # 客户端先读默认分支根上的 plain 清单（Gitee raw / jsDelivr 都读这个文件），
-      # 所以每次发版都把它提交回去。只同步这两个文件：别的产物都在 dist/ 里，不该进仓库。
-      - name: Publish manifests to the default branch
+      # 清单提交回默认分支，供 jsDelivr / CNB 的 raw 地址读取。
+      - name: Publish manifest to the default branch
         run: |
           set -euo pipefail
           git config user.name  'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
           branch="${{ github.event.repository.default_branch }}"
-          # 别在 tag 的提交上「rebase 后再推」：同一条流水线重发时，两次都会改 latest.json，
-          # rebase 到远端上必然撞同一个文件（v0.2.18 就这么整条标红过）。改成从远端最新处另起
-          # 一条本地分支，把清单写上去直接推——内容永远以本次产出为准，也就没有冲突可撞。
+          # 从远端最新处另起分支推，避免 tag 提交回推分支造成非快进。
           git fetch origin "$branch"
           git checkout -B manifests "origin/$branch"
           cp dist/latest.json latest.json
-          cp dist/latest-gitee.json latest-gitee.json
-          git add latest.json latest-gitee.json
+          git add latest.json
           if git diff --cached --quiet; then
-            echo 'manifests unchanged'
+            echo 'manifest unchanged'
             exit 0
           fi
-          git commit -m "chore: update manifests for ${GITHUB_REF_NAME}"
+          git commit -m "chore: update latest.json for ${GITHUB_REF_NAME}"
           for attempt in 1 2 3; do
             if git push origin "HEAD:$branch"; then exit 0; fi
-            # 推被拒说明远端又动了：重新对齐远端再补一次提交，还是不用 --force。
             sleep $((attempt * 5))
             git fetch origin "$branch"
             git checkout -B manifests "origin/$branch"
             cp dist/latest.json latest.json
-            cp dist/latest-gitee.json latest-gitee.json
-            git add latest.json latest-gitee.json
-            git diff --cached --quiet || git commit -m "chore: update manifests for ${GITHUB_REF_NAME}"
+            git add latest.json
+            git diff --cached --quiet || git commit -m "chore: update latest.json for ${GITHUB_REF_NAME}"
           done
           echo "推送清单失败：默认分支在持续变动" >&2
           exit 1
 
-  # 六平台包必须一个不少。publish 的 `always()` 是有意的：某一腿失败也照发，用户至少能下到
-  # 有的那些；但那样「缺一个包却全绿」会静默过关（v0.3.1 第一次两条 mac 腿被取消，release
-  # 只有 4 个包，整条 run 依然 success）。所以单独一个作业复查，缺包把 run 标红。
+  # 缺一个包却全绿会静默过关，单独复查把 run 标红。
   verify-assets:
     name: verify assets
     needs: [publish]
