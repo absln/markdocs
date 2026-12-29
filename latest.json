@@ -3,37 +3,37 @@
   "releases": [
     {
       "version": "0.3.20",
-      "date": "2026-12-29T04:53:08Z",
+      "date": "2026-12-29T05:27:00Z",
       "assets": [
         {
           "name": "MarkDocs-0.3.20-linux-arm64.tar.gz",
           "url": "https://github.com/absln/markdocs/releases/download/v0.3.20/MarkDocs-0.3.20-linux-arm64.tar.gz",
-          "digest": "sha256:00de0ac93d7c4ae9e445ea5d71fd4b4e3c98df423ced6830cc67c4fd4a087165"
+          "digest": "sha256:16164950384d3f99b99e14ecca1a82e1e840fb6a7a9426d26f2811bc2f88efac"
         },
         {
           "name": "MarkDocs-0.3.20-linux-x64.tar.gz",
           "url": "https://github.com/absln/markdocs/releases/download/v0.3.20/MarkDocs-0.3.20-linux-x64.tar.gz",
-          "digest": "sha256:fa4d7478331896159fe4a5f4a74cdff545a8b0be1542f66c6b886d28ffa1c66a"
+          "digest": "sha256:573cba7d4a4e8774854f167cb077c715de80998207eecef6a5efb30341bcd13a"
         },
         {
           "name": "MarkDocs-0.3.20-mac-arm64.tar.gz",
           "url": "https://github.com/absln/markdocs/releases/download/v0.3.20/MarkDocs-0.3.20-mac-arm64.tar.gz",
-          "digest": "sha256:06bb0001989a178edd71257576d6217aa585c3d287739f2d01eed40568b28568"
+          "digest": "sha256:6c291b5424052f0da9dc933c2f2c05426c81a779ffc44df5dcef60433656e40f"
         },
         {
           "name": "MarkDocs-0.3.20-mac-x64.tar.gz",
           "url": "https://github.com/absln/markdocs/releases/download/v0.3.20/MarkDocs-0.3.20-mac-x64.tar.gz",
-          "digest": "sha256:eed3d6f3f4cd81f57142ab21da63815e744f31fafb941b38fa71121d157dfdad"
+          "digest": "sha256:dbcc8e304a1fa6df3bf641ae07050c0f55510e40a96d4732285fbf5e469977c1"
         },
         {
           "name": "MarkDocs-0.3.20-win64-arm64.zip",
           "url": "https://github.com/absln/markdocs/releases/download/v0.3.20/MarkDocs-0.3.20-win64-arm64.zip",
-          "digest": "sha256:afe53e7ddc2fe9533da99d38a4a115558a7a7747d4a24527fd9698730eacb14d"
+          "digest": "sha256:8ff4808eabbc384956a3df39f242b6b9cbdd950d33c8ca4c073b416b6ca763d2"
         },
         {
           "name": "MarkDocs-0.3.20-win64.zip",
           "url": "https://github.com/absln/markdocs/releases/download/v0.3.20/MarkDocs-0.3.20-win64.zip",
-          "digest": "sha256:f0eb9a2e04ba5196cf53a19ee2c7125e4bb404a29e31f2f80256e4b31b5b2394"
+          "digest": "sha256:71b2bd34325a54904b0bd788234a7a5b41535bfb5e66b06cc1fd2f71f8abd4f4"
         }
       ]
     }
