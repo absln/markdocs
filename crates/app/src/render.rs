@@ -591,8 +591,8 @@ impl Render for MarkDocs {
                     .flex()
                     .flex_row()
                     .items_center()
-                    // 标签页靠右摆：左边留出空白当拖动区，和浏览器把标签贴在右上角一致
-                    .justify_end()
+                    // 标签页靠左摆：贴着侧栏边缘，右侧留空（Typora 的标签也是从左边排起）
+                    .justify_start()
                     .gap_1()
                     .px_2()
                     .pt_1p5()
