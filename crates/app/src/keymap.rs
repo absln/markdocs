@@ -462,7 +462,8 @@ pub(crate) const BINDS: &[Bind] = &[
         || Box::new(ExportHtml) as Box<dyn Action>,
     ),
     b(
-        "theme_toggle",        "cfg.sc.view",
+        "theme_toggle",
+        "cfg.sc.view",
         "menu.theme_toggle",
         "ctrl-t",
         true,
@@ -993,4 +994,3 @@ open_recent=shift-r
         assert!(conflict("ctrl-s", Some("save")).is_none());
     }
 }
-

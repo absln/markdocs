@@ -48,12 +48,9 @@ impl MarkDocs {
                             );
                         }
                         Some(r) => {
-                            out = out.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(th().muted))
-                                    .child(format!("{} · {}", r.display(), i18n::t("asset.trash_note"))),
-                            );
+                            out = out.child(div().text_xs().text_color(rgb(th().muted)).child(
+                                format!("{} · {}", r.display(), i18n::t("asset.trash_note")),
+                            ));
                             if list.is_empty() {
                                 out = out.child(
                                     div()
@@ -77,10 +74,10 @@ impl MarkDocs {
                                 out = out.child(col);
                                 if list.len() > MAX_LIST {
                                     out = out.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(th().muted))
-                                            .child(format!("共 {} 张，只列出前 {MAX_LIST} 张", list.len())),
+                                        div().text_xs().text_color(rgb(th().muted)).child(format!(
+                                            "共 {} 张，只列出前 {MAX_LIST} 张",
+                                            list.len()
+                                        )),
                                     );
                                 }
                             }
@@ -119,15 +116,23 @@ impl MarkDocs {
                                 .label(i18n::t("asset.clean"))
                                 .on_click(move |_, _window, cx| {
                                     let _ = for_clean.update(cx, |app, cx| {
-                                        let (Some(root), true) = (clean_root.clone(), !clean_list.is_empty())
+                                        let (Some(root), true) =
+                                            (clean_root.clone(), !clean_list.is_empty())
                                         else {
                                             app.status = Some(i18n::t("asset.none").to_string());
                                             cx.notify();
                                             return;
                                         };
-                                        let n = markdocs_core::assets::move_to_trash(&root, &clean_list);
+                                        let n = markdocs_core::assets::move_to_trash(
+                                            &root,
+                                            &clean_list,
+                                        );
                                         app.asset_gc_open = false;
-                                        app.status = Some(format!("已移入 {} 张到 {}", n, root.join(".trash").display()));
+                                        app.status = Some(format!(
+                                            "已移入 {} 张到 {}",
+                                            n,
+                                            root.join(".trash").display()
+                                        ));
                                         cx.notify();
                                     });
                                 }),

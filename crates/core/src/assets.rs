@@ -8,7 +8,14 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const IMG_EXT: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"];
-const SKIP_DIRS: [&str; 6] = [".git", ".trash", "target", "node_modules", ".obsidian", "dist"];
+const SKIP_DIRS: [&str; 6] = [
+    ".git",
+    ".trash",
+    "target",
+    "node_modules",
+    ".obsidian",
+    "dist",
+];
 
 pub fn is_image(p: &Path) -> bool {
     p.extension()
@@ -139,7 +146,10 @@ fn walk(root: &Path, dir: &Path, images: &mut Vec<PathBuf>, refs: &mut BTreeSet<
         };
         let base = p.parent().unwrap_or(root);
         for href in image_refs(&text) {
-            if href.starts_with("http://") || href.starts_with("https://") || href.starts_with("data:") {
+            if href.starts_with("http://")
+                || href.starts_with("https://")
+                || href.starts_with("data:")
+            {
                 continue;
             }
             let href = href.split('#').next().unwrap_or("").trim();
@@ -200,14 +210,28 @@ pub fn move_to_trash(root: &Path, files: &[PathBuf]) -> usize {
         let mut dest = trash.join(name);
         let mut n = 1;
         while dest.exists() {
-            let stem = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            let ext = f.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default();
+            let stem = f
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let ext = f
+                .extension()
+                .map(|s| format!(".{}", s.to_string_lossy()))
+                .unwrap_or_default();
             dest = trash.join(format!("{stem}({n}){ext}"));
             n += 1;
         }
         if std::fs::rename(f, &dest).is_ok() {
-            let from = f.strip_prefix(root).unwrap_or(f).to_string_lossy().replace('\\', "/");
-            let to = dest.strip_prefix(root).unwrap_or(&dest).to_string_lossy().replace('\\', "/");
+            let from = f
+                .strip_prefix(root)
+                .unwrap_or(f)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let to = dest
+                .strip_prefix(root)
+                .unwrap_or(&dest)
+                .to_string_lossy()
+                .replace('\\', "/");
             ledger.push_str(&format!("f\t{to}\t{from}\n"));
             moved += 1;
         }
@@ -263,7 +287,8 @@ mod tests {
 
     #[test]
     fn refs_from_markdown_and_html() {
-        let src = "正文 ![图](img/a.png) 还有 ![t](./b%20c.jpg \"标题\")\n<img src=\"c.gif\" width=20>";
+        let src =
+            "正文 ![图](img/a.png) 还有 ![t](./b%20c.jpg \"标题\")\n<img src=\"c.gif\" width=20>";
         let r = image_refs(src);
         assert_eq!(r, vec!["img/a.png", "./b%20c.jpg", "c.gif"]);
     }

@@ -85,7 +85,11 @@ pub fn layout_journey(j: &Journey, metrics: &Metrics, size: f32) -> DBox {
     let band_h = line_h * BAND_RATIO;
     let actor_h = line_h * ACTOR_RATIO;
     let rack_h = line_h * 2.1 * 4.0;
-    let title_h = if j.title.is_empty() { 0.0 } else { line_h * 1.9 };
+    let title_h = if j.title.is_empty() {
+        0.0
+    } else {
+        line_h * 1.9
+    };
 
     let tasks: Vec<&Task> = j.sections.iter().flat_map(|s| s.tasks.iter()).collect();
     let n = tasks.len() as f32;
@@ -202,7 +206,10 @@ pub fn layout_journey(j: &Journey, metrics: &Metrics, size: f32) -> DBox {
             let x1 = pad + col_w * end_col as f32;
             // 分段下划线
             out.shapes.push(DShape {
-                pts: vec![(x0 + pad * 0.2, band_y + line_h * 0.6), (x1 - pad * 0.2, band_y + line_h * 0.6)],
+                pts: vec![
+                    (x0 + pad * 0.2, band_y + line_h * 0.6),
+                    (x1 - pad * 0.2, band_y + line_h * 0.6),
+                ],
                 closed: false,
                 dashed: false,
                 thick: true,
@@ -250,7 +257,11 @@ mod tests {
         let b = layout(src, &m(), 15.0).unwrap();
         let y_of = |t: &str| b.glyphs.iter().find(|g| g.text == t).unwrap().y;
         assert!(y_of("到公司") < y_of("起不来"), "满意度高的点要在上面");
-        assert_eq!(b.glyphs.iter().filter(|g| g.bold).count(), 2, "标题与分段名加粗");
+        assert_eq!(
+            b.glyphs.iter().filter(|g| g.bold).count(),
+            2,
+            "标题与分段名加粗"
+        );
     }
 
     #[test]
@@ -260,6 +271,9 @@ mod tests {
         let x1 = b.glyphs.iter().find(|g| g.text == "一").unwrap().x;
         let x2 = b.glyphs.iter().find(|g| g.text == "二").unwrap().x;
         assert!(x2 > x1, "任务按顺序从左到右");
-        assert!(b.shapes.iter().any(|s| s.fill && s.closed), "任务点要实心圆");
+        assert!(
+            b.shapes.iter().any(|s| s.fill && s.closed),
+            "任务点要实心圆"
+        );
     }
 }

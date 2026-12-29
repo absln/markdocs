@@ -1037,11 +1037,7 @@ fn layout_inner(e: &MExpr, ctx: &Ctx, size: f32) -> MBox {
             // 上下标同时挂在同一个基上时下标要往右让位，否则 x²₂ 的两个角标会叠成一坨
             let both = sup.is_some() && sub.is_some();
             let sup_dx = base_w + 0.04 * size;
-            let sub_dx = if both {
-                sup_dx + sup_w * 0.55
-            } else {
-                sup_dx
-            };
+            let sub_dx = if both { sup_dx + sup_w * 0.55 } else { sup_dx };
             let mut out = MBox {
                 w: (sup_dx + sup_w).max(sub_dx + sub_w),
                 asc: b.asc,
@@ -1184,7 +1180,12 @@ mod tests {
         } else {
             (twos[1], twos[0])
         };
-        assert!(sub.x > sup.x + 1.0, "下标应错位到上标右侧：{} vs {}", sub.x, sup.x);
+        assert!(
+            sub.x > sup.x + 1.0,
+            "下标应错位到上标右侧：{} vs {}",
+            sub.x,
+            sup.x
+        );
     }
 
     #[test]
@@ -1257,7 +1258,12 @@ mod tests {
         let ys: Vec<f32> = b
             .items
             .iter()
-            .filter(|i| matches!(i.glyph.as_ref().map(|g| g.text.as_str()), Some("a") | Some("b")))
+            .filter(|i| {
+                matches!(
+                    i.glyph.as_ref().map(|g| g.text.as_str()),
+                    Some("a") | Some("b")
+                )
+            })
             .map(|i| i.y)
             .collect();
         assert_eq!(ys.len(), 2, "两行的字形都要画：{ys:?}");
@@ -1269,7 +1275,10 @@ mod tests {
             .find(|i| i.glyph.as_ref().is_some_and(|g| g.text == "x"))
             .map(|i| i.y)
             .unwrap_or(0.0);
-        assert!(ys.iter().all(|y| *y > x0), "下标行要低于主字：{ys:?} vs {x0}");
+        assert!(
+            ys.iter().all(|y| *y > x0),
+            "下标行要低于主字：{ys:?} vs {x0}"
+        );
     }
 
     #[test]
@@ -1283,8 +1292,18 @@ mod tests {
         // 第二行要落在第一行下面
         let ones = glyph_x(&b, "1");
         let twos = glyph_x(&b, "2");
-        let one_y = b.items.iter().find(|i| i.glyph.as_ref().map(|g| g.text.as_str()) == Some("1")).unwrap().y;
-        let two_y = b.items.iter().find(|i| i.glyph.as_ref().map(|g| g.text.as_str()) == Some("2")).unwrap().y;
+        let one_y = b
+            .items
+            .iter()
+            .find(|i| i.glyph.as_ref().map(|g| g.text.as_str()) == Some("1"))
+            .unwrap()
+            .y;
+        let two_y = b
+            .items
+            .iter()
+            .find(|i| i.glyph.as_ref().map(|g| g.text.as_str()) == Some("2"))
+            .unwrap()
+            .y;
         assert!(two_y > one_y + 8.0, "第二行应当更靠下：{one_y} vs {two_y}");
         assert!(!ones.is_empty() && !twos.is_empty());
     }
@@ -1308,7 +1327,11 @@ mod tests {
 
     #[test]
     fn cases_puts_a_single_brace_on_the_left() {
-        let b = layout(&parse(r"\begin{cases} x & x>0 \\ -x & x\le 0 \end{cases}"), &m(), 16.0);
+        let b = layout(
+            &parse(r"\begin{cases} x & x>0 \\ -x & x\le 0 \end{cases}"),
+            &m(),
+            16.0,
+        );
         assert_eq!(glyph_x(&b, "{").len(), 1, "cases 左边一个大括号");
         assert!(glyph_x(&b, "}").is_empty(), "右边不画括号");
     }

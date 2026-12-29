@@ -5,8 +5,8 @@
 
 use crate::layout::Metrics;
 
-use super::flow::{self, Dir, Edge, Graph, Node, Shape};
 use super::DBox;
+use super::flow::{self, Dir, Edge, Graph, Node, Shape};
 
 pub fn layout(src: &str, metrics: &Metrics, size: f32) -> Option<DBox> {
     let g = parse(src)?;
@@ -35,11 +35,7 @@ pub fn parse(src: &str) -> Option<Graph> {
         }
         if let Some(rest) = line.strip_prefix("state ") {
             // `state 名字`、`state 名字 {`、`state 名字 : 描述`
-            let name = rest
-                .split(['{', ':'])
-                .next()
-                .unwrap_or("")
-                .trim();
+            let name = rest.split(['{', ':']).next().unwrap_or("").trim();
             if !name.is_empty() && name != "[*]" {
                 node(&mut g, &mut stars, name);
             }

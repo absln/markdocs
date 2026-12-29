@@ -14,7 +14,9 @@
 // 抽成 type alias 只是把复杂度换了个名字（读代码时还得跳过去看定义），所以留着并显式放行。
 #![allow(clippy::type_complexity)]
 
+pub mod assets;
 pub mod cache;
+pub mod diff;
 pub mod editor;
 pub mod export;
 pub mod highlight;
@@ -32,8 +34,6 @@ pub mod project;
 pub mod project_replace;
 pub mod store;
 pub mod table;
-pub mod assets;
-pub mod diff;
 pub mod transform;
 
 pub use editor::{Caret, Editor};

@@ -17,12 +17,18 @@ impl MarkDocs {
         let app = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
             // (文件名, 两栏内容或读盘失败原因)
-            let state: Option<(String, Result<(Vec<markdocs_core::diff::Row>, Vec<markdocs_core::diff::Row>), String>)> = {
+            let state: Option<(
+                String,
+                Result<(Vec<markdocs_core::diff::Row>, Vec<markdocs_core::diff::Row>), String>,
+            )> = {
                 let a = app.read(cx);
                 match a.path.clone() {
                     Some(p) => {
                         let val = match a.disk_text_now() {
-                            Ok(d) => Ok(markdocs_core::diff::side_by_side(&d, &a.editor.document_text())),
+                            Ok(d) => Ok(markdocs_core::diff::side_by_side(
+                                &d,
+                                &a.editor.document_text(),
+                            )),
                             Err(e) => Err(e),
                         };
                         Some((p.display().to_string(), val))
@@ -38,7 +44,10 @@ impl MarkDocs {
             let pairs = match state {
                 Some((name, Ok((l, r)))) => {
                     body_col = name;
-                    let diff_count = l.iter().filter(|x| x.kind != markdocs_core::diff::RowKind::Same).count();
+                    let diff_count = l
+                        .iter()
+                        .filter(|x| x.kind != markdocs_core::diff::RowKind::Same)
+                        .count();
                     Some((l, r, diff_count))
                 }
                 Some((name, Err(e))) => {
@@ -68,13 +77,14 @@ impl MarkDocs {
                             );
                         }
                         Some((left, right, n)) => {
-                            out = out.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(th().muted))
-                                    .child(format!("{body_col} · 磁盘 {} 行 / 内存 {} 行 · {} 处不同",
-                                        left.len(), right.len(), n)),
-                            );
+                            out = out.child(div().text_xs().text_color(rgb(th().muted)).child(
+                                format!(
+                                    "{body_col} · 磁盘 {} 行 / 内存 {} 行 · {} 处不同",
+                                    left.len(),
+                                    right.len(),
+                                    n
+                                ),
+                            ));
                             let truncated = left.len() > MAX_ROWS;
                             let upto = left.len().min(MAX_ROWS);
                             let mut grid = div().flex().flex_row().gap_2().w_full();
@@ -93,11 +103,13 @@ impl MarkDocs {
                                     let mut line = div()
                                         .w_full()
                                         .text_xs()
-                                        .text_color(if row.kind == markdocs_core::diff::RowKind::Same {
-                                            rgb(th().muted)
-                                        } else {
-                                            rgb(th().text)
-                                        })
+                                        .text_color(
+                                            if row.kind == markdocs_core::diff::RowKind::Same {
+                                                rgb(th().muted)
+                                            } else {
+                                                rgb(th().text)
+                                            },
+                                        )
                                         .child(text);
                                     if let Some(c) = bg {
                                         line = line.bg(c);
@@ -151,7 +163,10 @@ impl MarkDocs {
     }
 
     fn disk_text_now(&self) -> Result<String, String> {
-        let p = self.path.as_ref().ok_or_else(|| String::from("没有打开文件"))?;
+        let p = self
+            .path
+            .as_ref()
+            .ok_or_else(|| String::from("没有打开文件"))?;
         std::fs::read_to_string(p).map_err(|e| e.to_string())
     }
 
@@ -169,8 +184,10 @@ impl MarkDocs {
         history::snapshot(&p, &mem);
         self.disk_diff_open = false;
         self.open_path(&p, window, cx);
-        self.status = Some(format!("已按磁盘内容重新载入 → {}（原改动存进历史版本）", p.display()));
+        self.status = Some(format!(
+            "已按磁盘内容重新载入 → {}（原改动存进历史版本）",
+            p.display()
+        ));
         cx.notify();
     }
 }
-

@@ -30,7 +30,9 @@ pub fn side_by_side(disk: &str, mem: &str) -> (Vec<Row>, Vec<Row>) {
         head += 1;
     }
     let mut tail = 0usize;
-    while tail < d.len() - head && tail < m.len() - head && d[d.len() - 1 - tail] == m[m.len() - 1 - tail]
+    while tail < d.len() - head
+        && tail < m.len() - head
+        && d[d.len() - 1 - tail] == m[m.len() - 1 - tail]
     {
         tail += 1;
     }
@@ -64,20 +66,52 @@ pub fn side_by_side(disk: &str, mem: &str) -> (Vec<Row>, Vec<Row>) {
         let no_m = (head + i + 1) as u32;
         match (dl, ml) {
             (Some(a), Some(b)) if a == b => {
-                left.push(Row { kind: RowKind::Same, no: Some(no_d), text: a.to_string() });
-                right.push(Row { kind: RowKind::Same, no: Some(no_m), text: b.to_string() });
+                left.push(Row {
+                    kind: RowKind::Same,
+                    no: Some(no_d),
+                    text: a.to_string(),
+                });
+                right.push(Row {
+                    kind: RowKind::Same,
+                    no: Some(no_m),
+                    text: b.to_string(),
+                });
             }
             (Some(a), Some(b2)) => {
-                left.push(Row { kind: RowKind::Changed, no: Some(no_d), text: a.to_string() });
-                right.push(Row { kind: RowKind::Changed, no: Some(no_m), text: b2.to_string() });
+                left.push(Row {
+                    kind: RowKind::Changed,
+                    no: Some(no_d),
+                    text: a.to_string(),
+                });
+                right.push(Row {
+                    kind: RowKind::Changed,
+                    no: Some(no_m),
+                    text: b2.to_string(),
+                });
             }
             (Some(a), None) => {
-                left.push(Row { kind: RowKind::OnlyDisk, no: Some(no_d), text: a.to_string() });
-                right.push(Row { kind: RowKind::OnlyDisk, no: None, text: String::new() });
+                left.push(Row {
+                    kind: RowKind::OnlyDisk,
+                    no: Some(no_d),
+                    text: a.to_string(),
+                });
+                right.push(Row {
+                    kind: RowKind::OnlyDisk,
+                    no: None,
+                    text: String::new(),
+                });
             }
             (None, Some(b)) => {
-                left.push(Row { kind: RowKind::OnlyMem, no: None, text: String::new() });
-                right.push(Row { kind: RowKind::OnlyMem, no: Some(no_m), text: b.to_string() });
+                left.push(Row {
+                    kind: RowKind::OnlyMem,
+                    no: None,
+                    text: String::new(),
+                });
+                right.push(Row {
+                    kind: RowKind::OnlyMem,
+                    no: Some(no_m),
+                    text: b.to_string(),
+                });
             }
             (None, None) => break,
         }

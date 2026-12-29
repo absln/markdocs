@@ -126,8 +126,7 @@ pub(crate) fn set_zen(on: bool) {
     ZEN.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-static HEADING_NUMBERS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static HEADING_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// 标题自动编号（纯显示层，不写进 `.md`）
 pub(crate) fn heading_numbers() -> bool {
@@ -672,4 +671,3 @@ mod tests {
         );
     }
 }
-

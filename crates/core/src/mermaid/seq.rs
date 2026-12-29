@@ -431,10 +431,8 @@ mod tests {
 
     #[test]
     fn alt_records_else_marks() {
-        let s = parse(
-            "sequenceDiagram\n alt 成功\n A->>B: 200\n else 失败\n A->>B: 500\n end",
-        )
-        .unwrap();
+        let s = parse("sequenceDiagram\n alt 成功\n A->>B: 200\n else 失败\n A->>B: 500\n end")
+            .unwrap();
         assert_eq!(s.blocks.len(), 1);
         assert_eq!(s.blocks[0].else_marks.len(), 1);
         assert_eq!(s.blocks[0].else_marks[0].0, 1);

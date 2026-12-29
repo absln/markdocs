@@ -61,7 +61,9 @@ impl MarkDocs {
             ext.as_str(),
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico"
         ) {
-            let size = image_size(&p).map(|(w, h)| format!(" · {w}×{h}")).unwrap_or_default();
+            let size = image_size(&p)
+                .map(|(w, h)| format!(" · {w}×{h}"))
+                .unwrap_or_default();
             return Some(format!("图片{size} · {kb:.0} KB"));
         }
         Some(format!("文件 · {kb:.0} KB"))

@@ -56,7 +56,8 @@ mod tests {
 
     #[test]
     fn numbers_follow_nesting_and_reset_deeper_levels() {
-        let blocks = blocks_of("# 一\n甲\n\n## 一甲\n乙\n\n### 一甲一\n丙\n\n## 一乙\n丁\n\n# 二\n戊\n");
+        let blocks =
+            blocks_of("# 一\n甲\n\n## 一甲\n乙\n\n### 一甲一\n丙\n\n## 一乙\n丁\n\n# 二\n戊\n");
         let nums = headings(&blocks);
         let got: Vec<&str> = nums.iter().map(|(_, s)| s.as_str()).collect();
         assert_eq!(got, ["1", "1.1", "1.1.1", "1.2", "2"]);

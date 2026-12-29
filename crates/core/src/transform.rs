@@ -42,7 +42,9 @@ fn wide(text: &str, to_wide: bool) -> String {
             } else {
                 match c {
                     '\u{3000}' => ' ',
-                    '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFF01 + 0x21).unwrap_or(c),
+                    '\u{FF01}'..='\u{FF5E}' => {
+                        char::from_u32(c as u32 - 0xFF01 + 0x21).unwrap_or(c)
+                    }
                     _ => c,
                 }
             }

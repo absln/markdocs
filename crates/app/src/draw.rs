@@ -2206,4 +2206,3 @@ mod tests {
         assert_eq!(ime_run.color, rgb(th().accent).into());
     }
 }
-

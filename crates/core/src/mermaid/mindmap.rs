@@ -1,7 +1,7 @@
 //! 思维导图：缩进成树，根在中列，一层平分左右，更深的层级各朝外单侧展开。
 
-use super::{DBox, DShape, DGlyph, Metrics, measure};
 use super::flow::{self, Shape};
+use super::{DBox, DGlyph, DShape, Metrics, measure};
 
 const GAP_X: f32 = 44.0;
 const GAP_Y: f32 = 10.0;
@@ -73,7 +73,9 @@ pub fn layout(src: &str, metrics: &Metrics, size: f32) -> Option<DBox> {
     let mut max_y = f32::MIN;
 
     // 根居中放在原点
-    place_stats(&arena, root, 0.0, 0.0, 0.0, &mut box_, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
+    place_stats(
+        &arena, root, 0.0, 0.0, 0.0, &mut box_, &mut min_x, &mut min_y, &mut max_x, &mut max_y,
+    );
 
     // 一轮 place 会把根放在 (0,0)；整图平移回左上角原点
     let off_x = -min_x;
@@ -99,11 +101,7 @@ fn extent(arena: &[N], idx: usize) -> f32 {
     if n.children.is_empty() {
         return n.h;
     }
-    let inner: f32 = n
-        .children
-        .iter()
-        .map(|&c| extent(arena, c))
-        .sum::<f32>()
+    let inner: f32 = n.children.iter().map(|&c| extent(arena, c)).sum::<f32>()
         + GAP_Y * (n.children.len() as f32 - 1.0);
     inner.max(n.h)
 }
@@ -153,10 +151,26 @@ fn place_stats(
         let half = n.children.len().div_ceil(2);
         let right_ids: Vec<usize> = n.children[..half].to_vec();
         let left_ids: Vec<usize> = n.children[half..].to_vec();
-        place_side(arena, idx, cx, cy, &right_ids, 1.0, out, min_x, min_y, max_x, max_y);
-        place_side(arena, idx, cx, cy, &left_ids, -1.0, out, min_x, min_y, max_x, max_y);
+        place_side(
+            arena, idx, cx, cy, &right_ids, 1.0, out, min_x, min_y, max_x, max_y,
+        );
+        place_side(
+            arena, idx, cx, cy, &left_ids, -1.0, out, min_x, min_y, max_x, max_y,
+        );
     } else {
-        place_side(arena, idx, cx, cy, &n.children, dir, out, min_x, min_y, max_x, max_y);
+        place_side(
+            arena,
+            idx,
+            cx,
+            cy,
+            &n.children,
+            dir,
+            out,
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        );
     }
 }
 
@@ -177,7 +191,8 @@ fn place_side(
     if ids.is_empty() {
         return;
     }
-    let total = ids.iter().map(|&i| extent(arena, i)).sum::<f32>() + GAP_Y * (ids.len() as f32 - 1.0);
+    let total =
+        ids.iter().map(|&i| extent(arena, i)).sum::<f32>() + GAP_Y * (ids.len() as f32 - 1.0);
     let mut y = cy - total / 2.0;
     for &c in ids {
         let e = extent(arena, c);
@@ -225,7 +240,8 @@ fn parse_node(t: &str) -> (String, Shape) {
     let body = {
         let mut i = 0;
         let chars: Vec<char> = s.chars().collect();
-        while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '-') {
+        while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '-')
+        {
             i += 1;
         }
         if i > 0 && i < chars.len() && matches!(chars[i], '(' | '[' | ')') {

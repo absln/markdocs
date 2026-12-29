@@ -29,8 +29,8 @@ use markdocs_core::layout::{Metrics, Piece};
 use markdocs_core::model::{Block, BlockKind, Document, Style as MdStyle};
 use markdocs_core::offsets;
 
-mod assoc;
 mod assets_gc;
+mod assoc;
 mod book_check;
 mod book_export;
 mod changelog;
@@ -1663,12 +1663,24 @@ impl MarkDocs {
                 self.book_check_open = true;
                 cx.notify();
             }
-            menu::MenuAction::TransformUpper => self.transform_text(markdocs_core::transform::Transform::Upper, cx),
-            menu::MenuAction::TransformLower => self.transform_text(markdocs_core::transform::Transform::Lower, cx),
-            menu::MenuAction::TransformToFullWidth => self.transform_text(markdocs_core::transform::Transform::FullWidth, cx),
-            menu::MenuAction::TransformToHalfWidth => self.transform_text(markdocs_core::transform::Transform::HalfWidth, cx),
-            menu::MenuAction::TransformTrimSpaces => self.transform_text(markdocs_core::transform::Transform::TrimSpaces, cx),
-            menu::MenuAction::TransformSortLines => self.transform_text(markdocs_core::transform::Transform::SortLines, cx),
+            menu::MenuAction::TransformUpper => {
+                self.transform_text(markdocs_core::transform::Transform::Upper, cx)
+            }
+            menu::MenuAction::TransformLower => {
+                self.transform_text(markdocs_core::transform::Transform::Lower, cx)
+            }
+            menu::MenuAction::TransformToFullWidth => {
+                self.transform_text(markdocs_core::transform::Transform::FullWidth, cx)
+            }
+            menu::MenuAction::TransformToHalfWidth => {
+                self.transform_text(markdocs_core::transform::Transform::HalfWidth, cx)
+            }
+            menu::MenuAction::TransformTrimSpaces => {
+                self.transform_text(markdocs_core::transform::Transform::TrimSpaces, cx)
+            }
+            menu::MenuAction::TransformSortLines => {
+                self.transform_text(markdocs_core::transform::Transform::SortLines, cx)
+            }
             menu::MenuAction::InsertTable => self.insert_table(&InsertTable, window, cx),
             menu::MenuAction::TableRowAbove => self.table_row_above(&TableRowAbove, window, cx),
             menu::MenuAction::TableRowBelow => self.table_row_below(&TableRowBelow, window, cx),
@@ -2537,7 +2549,11 @@ impl MarkDocs {
         sync_tree: bool,
     ) -> std::io::Result<()> {
         let stale = self.confirm_overwrite || self.path.as_deref() != Some(path);
-        let old = if stale { None } else { self.disk_text.as_deref() };
+        let old = if stale {
+            None
+        } else {
+            self.disk_text.as_deref()
+        };
         markdocs_core::store::write(path, old, md)?;
         self.finish_save(path, md, sync_tree);
         Ok(())
@@ -2569,8 +2585,7 @@ impl MarkDocs {
         if self.path.as_deref() != Some(path) {
             return false;
         }
-        if let (Some((seen_path, seen_at)), Some(now)) = (self.disk_seen.as_ref(), mtime_of(path))
-        {
+        if let (Some((seen_path, seen_at)), Some(now)) = (self.disk_seen.as_ref(), mtime_of(path)) {
             if seen_path == path && *seen_at != now && !self.confirm_overwrite {
                 self.confirm_overwrite = true;
                 self.status = Some("文件已被外部修改 · 再按一次 Ctrl+S 覆盖，Esc 取消".to_string());
@@ -4754,10 +4769,10 @@ fn main() {
                         task_boxes: Vec::new(),
                         col_grips: Vec::new(),
                         col_hover: None,
-        book_check_open: false,
-        link_info_cache: None,
-        disk_diff_open: false,
-        asset_gc_open: false,
+                        book_check_open: false,
+                        link_info_cache: None,
+                        disk_diff_open: false,
+                        asset_gc_open: false,
                         hover_block: None,
                         gutter_boxes: Vec::new(),
                         col_drag: None,

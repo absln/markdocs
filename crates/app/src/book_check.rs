@@ -104,7 +104,8 @@ impl MarkDocs {
                             Button::new("md-book-close")
                                 .label(i18n::t("common.close"))
                                 .on_click(move |_, _window, cx| {
-                                    let _ = for_close.update(cx, |app, cx| app.close_book_check(cx));
+                                    let _ =
+                                        for_close.update(cx, |app, cx| app.close_book_check(cx));
                                 }),
                         ),
                 )

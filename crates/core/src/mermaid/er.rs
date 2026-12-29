@@ -118,7 +118,10 @@ fn card_at_end(s: &str) -> (String, String) {
     let n = chars.len();
     if n >= 2 && is_card(chars[n - 2]) && is_card(chars[n - 1]) {
         let name: String = chars[..n - 2].iter().collect();
-        (name.trim().to_string(), format!("{}{}", chars[n - 2], chars[n - 1]))
+        (
+            name.trim().to_string(),
+            format!("{}{}", chars[n - 2], chars[n - 1]),
+        )
     } else {
         (s.trim().to_string(), String::new())
     }
@@ -162,10 +165,7 @@ pub fn layout(src: &str, metrics: &Metrics, size: f32) -> Option<DBox> {
                 .iter()
                 .map(|a| measure(metrics, size * 0.86, a))
                 .fold(measure(metrics, size, &e.name), f32::max);
-            (
-                tw + pad * 2.0,
-                (e.attrs.len() + 1) as f32 * line_h + pad,
-            )
+            (tw + pad * 2.0, (e.attrs.len() + 1) as f32 * line_h + pad)
         })
         .collect();
 
@@ -213,7 +213,12 @@ pub fn layout(src: &str, metrics: &Metrics, size: f32) -> Option<DBox> {
         let oy = ys[r] + (row_h[r] - d.1) * 0.5;
         origin.push((ox, oy));
         out.shapes.push(DShape {
-            pts: vec![(ox, oy), (ox + d.0, oy), (ox + d.0, oy + d.1), (ox, oy + d.1)],
+            pts: vec![
+                (ox, oy),
+                (ox + d.0, oy),
+                (ox + d.0, oy + d.1),
+                (ox, oy + d.1),
+            ],
             closed: true,
             dashed: false,
             thick: false,
@@ -258,8 +263,16 @@ pub fn layout(src: &str, metrics: &Metrics, size: f32) -> Option<DBox> {
         let (ux, uy) = (dx / len, dy / len);
         // 沿着连线从框心推到框边界外一点：按矩形边界取两轴缩放里较小的那个
         let push = |cx: f32, cy: f32, hw: f32, hh: f32, sgn: f32| -> (f32, f32) {
-            let kx = if ux.abs() < 1e-4 { f32::MAX } else { hw / ux.abs() };
-            let ky = if uy.abs() < 1e-4 { f32::MAX } else { hh / uy.abs() };
+            let kx = if ux.abs() < 1e-4 {
+                f32::MAX
+            } else {
+                hw / ux.abs()
+            };
+            let ky = if uy.abs() < 1e-4 {
+                f32::MAX
+            } else {
+                hh / uy.abs()
+            };
             let k = kx.min(ky) + size * 0.5;
             (cx + ux * k * sgn, cy + uy * k * sgn)
         };

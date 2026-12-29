@@ -109,9 +109,17 @@ pub const BASE: &[(&str, &str, &str)] = &[
         "Upload images (PicGo)",
     ),
     ("menu.book_check", "发布前检查", "Pre-publish check"),
-("menu.asset_gc", "未引用图片", "Unreferenced images"),
-    ("asset.noproject", "先打开一个项目（文件夹）", "Open a project folder first"),
-    ("asset.trash_note", "清理只是移到 .trash，可撤销", "Cleaned files move to .trash and can be undone"),
+    ("menu.asset_gc", "未引用图片", "Unreferenced images"),
+    (
+        "asset.noproject",
+        "先打开一个项目（文件夹）",
+        "Open a project folder first",
+    ),
+    (
+        "asset.trash_note",
+        "清理只是移到 .trash，可撤销",
+        "Cleaned files move to .trash and can be undone",
+    ),
     ("asset.none", "没有未引用的图片", "No unreferenced images"),
     ("asset.clean", "移到 .trash", "Move to .trash"),
     ("asset.undo", "撤销上一批", "Undo last batch"),
@@ -120,7 +128,11 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("diff.reload", "按磁盘重新载入", "Reload from disk"),
     ("diff.nofile", "还没有打开文件", "No file open"),
     ("book.ok", "没有发现问题，可以导出。", "No problems found."),
-    ("book.noproject", "当前文件不在项目里，无法检查整书。", "Not inside a project; whole-book check unavailable."),
+    (
+        "book.noproject",
+        "当前文件不在项目里，无法检查整书。",
+        "Not inside a project; whole-book check unavailable.",
+    ),
     ("book.recheck", "重新检查", "Re-check"),
     ("menu.transform", "转换", "Transform"),
     ("menu.tf_upper", "转为大写", "To uppercase"),
@@ -172,7 +184,11 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("menu.source", "源码模式", "Source Mode"),
     ("menu.readonly", "只读模式", "Read Only"),
     ("menu.headnum", "标题自动编号", "Heading Numbers"),
-    ("st.readonly_on", "已进入只读模式（Ctrl+Shift+Y 退出）", "Read-only mode on (Ctrl+Shift+Y to exit)"),
+    (
+        "st.readonly_on",
+        "已进入只读模式（Ctrl+Shift+Y 退出）",
+        "Read-only mode on (Ctrl+Shift+Y to exit)",
+    ),
     ("st.readonly_off", "已退出只读模式", "Read-only mode off"),
     ("st.headnum_on", "标题自动编号：开", "Heading numbers: on"),
     ("st.headnum_off", "标题自动编号：关", "Heading numbers: off"),
@@ -674,4 +690,3 @@ mod tests {
         assert_eq!(fill2("{n} / {m}", "3", "7"), "3 / 7");
     }
 }
-
