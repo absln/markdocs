@@ -540,7 +540,8 @@ impl MarkDocs {
     }
 
     fn nav_visible(&self) -> bool {
-        (self.project_root.is_some() || self.path.is_some()) && self.nav_open && !self.pending_close
+        // 只看开关：没有打开文件也留着这一栏（和 Typora 一样），否则关掉最后一个标签后整栏会跳没
+        self.nav_open && !self.pending_close && !crate::persist::zen()
     }
 
     fn export_title(&self) -> String {
@@ -978,17 +979,12 @@ impl MarkDocs {
     }
 
     fn toggle_outline(&mut self, _: &ToggleOutline, _: &mut Window, cx: &mut Context<Self>) {
-        // 大纲和项目树共用左栏：已经停在大纲页就收起整栏，否则切到大纲页
-        let showing = self.nav_open && self.nav_pane == 1 && !crate::persist::zen();
-        if showing {
-            self.nav_open = false;
-            persist::set_nav_open(false);
-        } else {
-            self.nav_open = true;
-            self.nav_pane = 1;
-            persist::set_nav_open(true);
-            persist::set_nav_pane(1);
-        }
+        // 「大纲」只切页，不再顺手收起整栏：整栏开关在标题栏 ▤ 和状态栏图标上
+        self.nav_open = true;
+        self.nav_pane = 1;
+        self.outline_scroll_rows = 0.0;
+        persist::set_nav_open(true);
+        persist::set_nav_pane(1);
         ui_save();
         cx.notify();
     }
