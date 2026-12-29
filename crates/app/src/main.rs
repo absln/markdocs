@@ -3825,7 +3825,8 @@ impl MarkDocs {
             .cloned()
     }
 
-    /// Ctrl+点击 `[[名字]]`：按项目索引找同名文件并切过去；找不到/重名就用状态栏说清楚。
+    /// Ctrl+点击 `[[名字]]`：按项目索引找同名文件并切过去；项目里没有就就地新建一篇，
+    /// 重名 / 还没索引仍然只在状态栏说清楚。
     fn open_wiki(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         match self.palette.wiki_target(&name) {
             Ok(path) => {
@@ -3833,10 +3834,67 @@ impl MarkDocs {
                 self.status = Some(format!("双链 → {}", path.display()));
             }
             Err(msg) => {
+                if self.palette.wiki_state(&name) == crate::palette::WikiState::Missing
+                    && self.create_wiki(&name, window, cx)
+                {
+                    return;
+                }
                 self.status = Some(format!("[[{name}]] {msg}"));
                 cx.notify();
             }
         }
+    }
+
+    /// 断链就地新建：落在当前文档同目录（没有文档就项目根），`[[a/b]]` 按相对路径建子目录。
+    /// 目标已存在或路径不可用就返回 false，让调用方报原来的原因。
+    fn create_wiki(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let rel = name.trim().trim_end_matches(".md").trim();
+        let base = self
+            .path
+            .as_ref()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .or_else(|| self.project_root.clone());
+        let Some(base) = base else {
+            return false;
+        };
+        let Some(target) = Self::wiki_new_path(&base, rel) else {
+            return false;
+        };
+        if target.exists() {
+            return false;
+        }
+        if let Some(dir) = target.parent() {
+            if std::fs::create_dir_all(dir).is_err() {
+                return false;
+            }
+        }
+        let title = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
+        if std::fs::write(&target, format!("# {title}\n")).is_err() {
+            return false;
+        }
+        // 新文件必须先进索引：不然这一篇里的双链会全被判成断链
+        let root = self.project_root.clone().unwrap_or(base);
+        self.palette.rebuild(&root);
+        self.open_path(&target, window, cx);
+        self.status = Some(format!("已新建笔记 {}", target.display()));
+        true
+    }
+
+    /// 断链新建的目标路径：`base` 下按 `rel` 定位（`a/b` 建子目录），空名与 `..` 一律不走
+    fn wiki_new_path(base: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
+        let rel = rel.trim().trim_end_matches(".md").trim();
+        if rel.is_empty() {
+            return None;
+        }
+        let mut target = base.to_path_buf();
+        for seg in rel
+            .split(['/', '\\'])
+            .filter(|s| !s.is_empty() && *s != "..")
+        {
+            target.push(seg);
+        }
+        target.set_extension("md");
+        Some(target)
     }
 
     /// 命中的脚注引用（点上标数字才算）
@@ -5460,6 +5518,29 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 断链新建：文件名走 `rel`，`a/b` 是子目录，空名不给建，`..` 爬不出起始目录
+    #[test]
+    fn wiki_new_path_stays_inside_base() {
+        let base = std::path::Path::new("/proj");
+        assert_eq!(
+            MarkDocs::wiki_new_path(base, "笔记").unwrap(),
+            base.join("笔记.md")
+        );
+        assert_eq!(
+            MarkDocs::wiki_new_path(base, "笔记.md").unwrap(),
+            base.join("笔记.md")
+        );
+        assert_eq!(
+            MarkDocs::wiki_new_path(base, "a/b").unwrap(),
+            base.join("a").join("b.md")
+        );
+        assert!(MarkDocs::wiki_new_path(base, "   ").is_none());
+        assert_eq!(
+            MarkDocs::wiki_new_path(base, "../x").unwrap(),
+            base.join("x.md")
+        );
+    }
 
     #[test]
     fn ui_state_roundtrips_through_disk() {
