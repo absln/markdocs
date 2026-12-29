@@ -54,7 +54,8 @@ fn log_size_once(
 /// 视图层准备一帧所需的数据：可见块 + 每行的字节区间。
 struct FramePlan {
     blocks: Vec<BlockRef>,
-    caret: Option<CaretBox>,
+    /// 光标：第一枚是主光标（强调色），其余是副光标（淡一档）
+    carets: Vec<CaretBox>,
     selection: Vec<SelBox>,
     /// 查找命中：(块, 字节区间, 是否当前命中)
     hits: Vec<(usize, Range<usize>, bool)>,
@@ -145,7 +146,7 @@ pub(crate) struct PrepaintState {
     lines: Vec<(f32, f32, ShapedLine, BlockKind)>,
     markers: Vec<(f32, ShapedLine, f32)>,
     bgs: Vec<PaintQuad>,
-    caret: Option<PaintQuad>,
+    carets: Vec<PaintQuad>,
     selection: Vec<PaintQuad>,
     /// 查找命中高亮（黄色；当前命中橙色）
     hits: Vec<PaintQuad>,
@@ -506,17 +507,29 @@ impl Element for DocElement {
                     },
                 });
             }
-            let caret = CaretBox {
+            // 主光标在前，副光标跟在后面：绘制时第一枚用强调色，其余淡一档
+            let mut carets = vec![CaretBox {
                 block: v.editor.caret.block,
                 byte: v.editor.caret.byte,
-            };
-            let selection = match v.editor.selection_range() {
-                Some((a, b)) if a.block == b.block => vec![SelBox {
-                    block: a.block,
-                    range: a.byte..b.byte,
-                }],
-                _ => Vec::new(),
-            };
+            }];
+            let mut selection = Vec::new();
+            for (a, h) in v.editor.all_ranges() {
+                if a.block == h.block && a.byte < h.byte {
+                    selection.push(SelBox {
+                        block: a.block,
+                        range: a.byte..h.byte,
+                    });
+                }
+                if !carets
+                    .iter()
+                    .any(|c| c.block == h.block && c.byte == h.byte)
+                {
+                    carets.push(CaretBox {
+                        block: h.block,
+                        byte: h.byte,
+                    });
+                }
+            }
             let cur = v.search_cur;
             let hits = v
                 .search_hits
@@ -526,7 +539,7 @@ impl Element for DocElement {
                 .collect();
             FramePlan {
                 blocks: refs,
-                caret: Some(caret),
+                carets,
                 selection,
                 hits,
                 images,
@@ -594,7 +607,7 @@ impl Element for DocElement {
         let mut lines = Vec::new();
         let mut markers: Vec<(f32, ShapedLine, f32)> = Vec::new();
         let mut bgs: Vec<PaintQuad> = Vec::new();
-        let mut caret_quad = None;
+        let mut caret_quads: Vec<PaintQuad> = Vec::new();
         let mut caret_bounds = None;
         let mut selection_quads = Vec::new();
         let mut hit_quads: Vec<PaintQuad> = Vec::new();
@@ -730,8 +743,8 @@ impl Element for DocElement {
                 // 光标在同一格时，记下它所在那行真正 shape 出来的结果：
                 // 字形宽度才是光标该贴的位置，逐字 advance 累加会差出几像素
                 let caret_cell = plan
-                    .caret
-                    .as_ref()
+                    .carets
+                    .first()
                     .filter(|cb| cb.block == br.idx)
                     .map(|cb| markdocs_core::layout::TableLayout::cell_at(&br.text, cb.byte));
                 let mut caret_line: Option<(ShapedLine, usize, f32)> = None;
@@ -890,34 +903,34 @@ impl Element for DocElement {
                 // 光标 / 选区落在表格里：按 (行, 列, 格内偏移) 折算成二维坐标，
                 // 因为表格不走文本行那套，得单独画。折行之后 y 还要带上行内第几行。
                 let in_table = |b: &CaretBox| b.block == br.idx;
-                if let Some(cb) = &plan.caret {
-                    if in_table(cb) {
-                        let (row, col, off) =
-                            markdocs_core::layout::TableLayout::cell_at(&br.text, cb.byte);
-                        let (dy, cx) = t.geo.caret_in_cell(
-                            row,
-                            col,
-                            off,
-                            &layout_metrics,
-                            t.grid.align_of(col),
-                        );
-                        let cx = match (&caret_line, t.geo.cell(row, col)) {
-                            (Some((shaped, start, lw)), Some(cell)) => {
-                                let plain = cell.plain_of(off);
-                                t.geo.text_x(col, t.grid.align_of(col), *lw)
-                                    + f32::from(shaped.x_for_index(plain.saturating_sub(*start)))
-                            }
-                            _ => cx,
-                        };
-                        let cb_bounds = Bounds::new(
-                            point(content_x + px(cx) - px(1.0), bounds.top() + px(br.top + dy)),
-                            size(px(2.0), px(t.geo.cell_lh)),
-                        );
-                        caret_quad = Some(fill(cb_bounds, rgb(th().accent)));
+                for (ci, cb) in plan.carets.iter().enumerate() {
+                    if !in_table(cb) {
+                        continue;
+                    }
+                    let (row, col, off) =
+                        markdocs_core::layout::TableLayout::cell_at(&br.text, cb.byte);
+                    let (dy, cx) =
+                        t.geo
+                            .caret_in_cell(row, col, off, &layout_metrics, t.grid.align_of(col));
+                    let cx = match (&caret_line, t.geo.cell(row, col)) {
+                        (Some((shaped, start, lw)), Some(cell)) => {
+                            let plain = cell.plain_of(off);
+                            t.geo.text_x(col, t.grid.align_of(col), *lw)
+                                + f32::from(shaped.x_for_index(plain.saturating_sub(*start)))
+                        }
+                        _ => cx,
+                    };
+                    let cb_bounds = Bounds::new(
+                        point(content_x + px(cx) - px(1.0), bounds.top() + px(br.top + dy)),
+                        size(px(2.0), px(t.geo.cell_lh)),
+                    );
+                    let color = if ci == 0 { th().accent } else { th().muted };
+                    caret_quads.push(fill(cb_bounds, rgb(color)));
+                    if ci == 0 {
                         caret_bounds = Some(cb_bounds);
                     }
                 }
-                if let Some(sel) = plan.selection.iter().find(|s| s.block == br.idx) {
+                for sel in plan.selection.iter().filter(|s| s.block == br.idx) {
                     let start = sel.range.start.min(br.text.len());
                     let end = sel.range.end.min(br.text.len());
                     let (r0, c0, _) = markdocs_core::layout::TableLayout::cell_at(&br.text, start);
@@ -1238,7 +1251,7 @@ impl Element for DocElement {
                 }
 
                 // 光标
-                if let Some(c) = &plan.caret {
+                for (ci, c) in plan.carets.iter().enumerate() {
                     if c.block == br.idx && c.byte >= lr.range.start && c.byte <= lr.range.end {
                         let mut cx: Option<f32> = None;
                         for (p, d0, d1, shaped) in &shaped_pieces {
@@ -1268,8 +1281,11 @@ impl Element for DocElement {
                             point(content_x + px(cx), bounds.top() + px(line_top)),
                             size(px(2.0), px(caret_h)),
                         );
-                        caret_bounds = Some(b);
-                        caret_quad = Some(fill(b, rgb(th().accent)));
+                        let color = if ci == 0 { th().accent } else { th().muted };
+                        caret_quads.push(fill(b, rgb(color)));
+                        if ci == 0 {
+                            caret_bounds = Some(b);
+                        }
                     }
                 }
 
@@ -1476,7 +1492,7 @@ impl Element for DocElement {
             lines,
             markers,
             bgs,
-            caret: caret_quad,
+            carets: caret_quads,
             selection: selection_quads,
             hits: hit_quads,
             checks: check_quads,
@@ -1743,7 +1759,7 @@ impl Element for DocElement {
             }
         }
 
-        if let Some(q) = prepaint.caret.take() {
+        for q in prepaint.carets.drain(..) {
             window.paint_quad(q);
         }
 

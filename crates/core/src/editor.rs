@@ -81,6 +81,9 @@ pub struct Editor {
     /// 是为了不漏——视图层有二十多个编辑入口，模型层只有这一道闸。
     /// 光标移动、选择、复制、查找、折叠不受影响。
     pub read_only: bool,
+    /// 副光标 / 副选区：同一次能改多处（Ctrl+点击加光标、Ctrl+D 逐个选中同词）。
+    /// 每项 `(anchor, caret)`，主选区仍由 `caret` + `anchor` 表示。
+    pub extra: Vec<(Caret, Caret)>,
 }
 
 impl Editor {
@@ -102,6 +105,7 @@ impl Editor {
             settle_tried: 0,
             source_mode: false,
             read_only: false,
+            extra: Vec::new(),
         };
         let n = e.doc.blocks.len();
         e.layout.sync_len(n);
@@ -526,6 +530,8 @@ impl Editor {
     }
 
     pub fn set_caret(&mut self, block: usize, byte: usize) {
+        // 普通点击/移动光标一律回到单光标；多光标只由 add_caret 显式维持
+        self.extra.clear();
         // 光标走进折叠块就地展开：折叠只是排版上不给行，文本一直在，
         // 但「字打在看不见的地方」是最难受的一种 bug，所以这里强制展开
         if self
@@ -597,6 +603,10 @@ impl Editor {
         if s.is_empty() {
             return;
         }
+        // 多光标：每处都插入同样的文本
+        if self.edit_all_selections(s) {
+            return;
+        }
         // 表格块存的就是 TSV 文本，插字就是改文本，网格由排版层现算，无需特判
         self.delete_selection();
         let idx = self
@@ -648,6 +658,9 @@ impl Editor {
     /// 退格：块首则与上一块合并。
     pub fn backspace(&mut self) {
         if self.read_only {
+            return;
+        }
+        if self.backspace_all() {
             return;
         }
         // 表格块首不合并：把 TSV 并进上一段会当场把表格拆散
@@ -1640,6 +1653,200 @@ impl Editor {
         }
     }
 
+    /// 所有选区（含主选区），用来一次改多处
+    pub fn all_ranges(&self) -> Vec<(Caret, Caret)> {
+        let mut v = self.extra.clone();
+        v.push(self.selection_range().unwrap_or((self.caret, self.caret)));
+        v
+    }
+
+    /// 多光标：在主光标之外再落一枚（Ctrl+点击）。主选区不为空时整段一起带过去。
+    pub fn add_caret(&mut self, block: usize, byte: usize) {
+        if self.read_only {
+            return;
+        }
+        let prev = self.selection_range().unwrap_or((self.caret, self.caret));
+        let target = Caret { block, byte };
+        if prev.0 == target && prev.1 == target {
+            return;
+        }
+        let keep = std::mem::take(&mut self.extra);
+        self.set_caret(block, byte);
+        self.extra = keep;
+        if !self.extra.contains(&prev) {
+            self.extra.push(prev);
+        }
+    }
+
+    pub fn clear_extra(&mut self) {
+        self.extra.clear();
+    }
+
+    /// `Ctrl+D`：光标处没有选区就先选这个词；已有的选区按次选中下一处同样的词。
+    pub fn select_next_occurrence(&mut self) {
+        let Some((a, h)) = self.selection_range() else {
+            self.select_word();
+            return;
+        };
+        if a.block != h.block || a.byte >= h.byte {
+            return;
+        }
+        let needle = self
+            .doc
+            .blocks
+            .get(a.block)
+            .map(|b| b.text[a.byte..h.byte].to_string())
+            .unwrap_or_default();
+        if needle.is_empty() {
+            return;
+        }
+        // 先从主选区之后往下找，到文末没找到再绕回开头
+        let mut found: Option<(usize, usize)> = None;
+        'outer: for round in 0..2 {
+            for (off, b) in self.doc.blocks.iter().enumerate() {
+                let from = if round == 0 && off == a.block {
+                    h.byte
+                } else {
+                    0
+                };
+                if from >= b.text.len() || !b.text.is_char_boundary(from) {
+                    continue;
+                }
+                if let Some(p) = b.text[from..].find(&needle) {
+                    found = Some((off, from + p));
+                    break 'outer;
+                }
+            }
+        }
+        let Some((bi, by)) = found else {
+            return;
+        };
+        let next = (
+            Caret {
+                block: bi,
+                byte: by,
+            },
+            Caret {
+                block: bi,
+                byte: by + needle.len(),
+            },
+        );
+        if next == (a, h) || self.extra.contains(&next) {
+            return;
+        }
+        if !self.extra.contains(&(a, h)) {
+            self.extra.push((a, h));
+        }
+        self.anchor = Some(next.0);
+        self.caret = next.1;
+    }
+
+    /// 多光标编辑：每处选区都换成 `s`，整批压一条撤销。
+    /// 自后向前改，前面的改动不会让后面的字节偏移失效。
+    fn edit_all_selections(&mut self, s: &str) -> bool {
+        if self.read_only || self.extra.is_empty() {
+            return false;
+        }
+        let mut ranges: Vec<(Caret, Caret)> = self
+            .all_ranges()
+            .into_iter()
+            .filter(|(a, h)| {
+                a.block == h.block
+                    && a.byte <= h.byte
+                    && self
+                        .doc
+                        .blocks
+                        .get(a.block)
+                        .is_some_and(|b| h.byte <= b.text.len())
+            })
+            .collect();
+        if ranges.len() < 2 {
+            return false;
+        }
+        ranges.sort_by(|x, y| (y.0.block, y.0.byte).cmp(&(x.0.block, x.0.byte)));
+        ranges.dedup();
+        let before: Vec<Block> = self.doc.blocks.clone();
+        let caret_before = self.caret;
+        let mut landing: Option<Caret> = None;
+        for (a, h) in &ranges {
+            if self.replace_at_raw(a.block, a.byte, h.byte, s) {
+                landing = Some(Caret {
+                    block: a.block,
+                    byte: a.byte + s.len(),
+                });
+            }
+        }
+        self.extra.clear();
+        let Some(landing) = landing else {
+            return false;
+        };
+        self.undo_stack.push(Undo::Structure {
+            start: 0,
+            before,
+            count: self.doc.blocks.len(),
+            caret: caret_before,
+        });
+        self.redo_stack.clear();
+        self.caret = landing;
+        self.anchor = None;
+        self.revision += 1;
+        true
+    }
+
+    /// 多光标退格：每处各删光标前一个字（有选区则删选区），整批一条撤销。
+    /// 块首跨块合并这种结构改动不在多光标里做，留给单光标路径。
+    fn backspace_all(&mut self) -> bool {
+        if self.read_only || self.extra.is_empty() {
+            return false;
+        }
+        let mut ranges: Vec<(usize, usize, usize)> = Vec::new();
+        for (a, h) in self.all_ranges() {
+            if a.block != h.block {
+                continue;
+            }
+            let Some(b) = self.doc.blocks.get(a.block) else {
+                continue;
+            };
+            let to = h.byte.min(b.text.len());
+            if a.byte < to {
+                ranges.push((a.block, a.byte, to));
+            } else if to > 0 {
+                ranges.push((a.block, offsets::cluster_step_left(&b.text, to, 1), to));
+            }
+        }
+        if ranges.is_empty() {
+            return false;
+        }
+        ranges.sort_by(|x, y| (y.0, y.1).cmp(&(x.0, x.1)));
+        ranges.dedup();
+        let before: Vec<Block> = self.doc.blocks.clone();
+        let caret_before = self.caret;
+        let mut landing: Option<Caret> = None;
+        for (idx, from, to) in ranges {
+            if from < to && self.replace_at_raw(idx, from, to, "") {
+                landing = Some(Caret {
+                    block: idx,
+                    byte: from,
+                });
+            }
+        }
+        self.extra.clear();
+        let Some(landing) = landing else {
+            return false;
+        };
+        self.undo_stack.push(Undo::Structure {
+            start: 0,
+            before,
+            count: self.doc.blocks.len(),
+            caret: caret_before,
+        });
+        self.redo_stack.clear();
+        self.caret = landing;
+        self.anchor = None;
+        self.revision += 1;
+        true
+    }
+
     fn delete_selection(&mut self) {
         let Some((from, to)) = self.selection_range() else {
             return;
@@ -2085,6 +2292,23 @@ impl Editor {
 
     /// 复制用的 Markdown：没选区就是整篇，有选区就是选中那几块。
     pub fn copy_markdown(&self) -> String {
+        // 多选区：每处各取一段，按行拼起来（每段仍按单选区的规则取块内文本）
+        if !self.extra.is_empty() {
+            let mut parts: Vec<String> = Vec::new();
+            for (a, h) in self.all_ranges() {
+                if a.block != h.block || a.byte >= h.byte {
+                    continue;
+                }
+                if let Some(b) = self.doc.blocks.get(a.block) {
+                    if h.byte <= b.text.len() {
+                        parts.push(b.text[a.byte..h.byte].to_string());
+                    }
+                }
+            }
+            if !parts.is_empty() {
+                return parts.join("\n");
+            }
+        }
         match self.selection_range() {
             None => self.markdown(),
             Some((a, b)) => {
@@ -2949,6 +3173,35 @@ mod tests {
         assert!(e.move_section(1));
         let words: Vec<&str> = e.doc.blocks.iter().map(|b| b.text.as_str()).collect();
         assert_eq!(words.first().copied(), Some("二"), "{words:?}");
+    }
+
+    #[test]
+    fn ctrl_d_piles_up_occurrences_and_types_into_all_of_them() {
+        let mut e = Editor::from_markdown("foo bar foo baz foo end\n");
+        e.set_caret(0, 0);
+        e.select_word();
+        e.select_next_occurrence();
+        e.select_next_occurrence();
+        assert_eq!(e.all_ranges().len(), 3, "三处同词都要进多选区");
+        e.insert_text("qux");
+        assert_eq!(e.doc.blocks[0].text, "qux bar qux baz qux end");
+        // 整批只算一次撤销
+        e.undo();
+        assert_eq!(e.doc.blocks[0].text, "foo bar foo baz foo end");
+    }
+
+    #[test]
+    fn extra_caret_deletes_at_every_cursor() {
+        let mut e = Editor::from_markdown("abc\n\ndefg\n");
+        e.set_caret(0, 3);
+        e.add_caret(2, 3);
+        assert_eq!(e.all_ranges().len(), 2);
+        e.backspace();
+        let words: Vec<&str> = e.doc.blocks.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(words, ["ab", "", "deg"]);
+        // 普通点击回到单光标
+        e.set_caret(0, 0);
+        assert_eq!(e.all_ranges().len(), 1);
     }
 
     #[test]

@@ -896,6 +896,12 @@ impl MarkDocs {
             self.cancel_history_preview(window, cx);
             return;
         }
+        // 副光标：再按一次 Esc 收回单光标
+        if !self.editor.extra.is_empty() {
+            self.editor.clear_extra();
+            cx.notify();
+            return;
+        }
         self.close_find();
         cx.notify();
     }
@@ -2370,8 +2376,13 @@ impl MarkDocs {
         cx.notify();
     }
 
+    /// Ctrl+D：光标处无选区就先选词；已经有选区就选下一处同词、上一处留作副选区
     fn select_word(&mut self, _: &SelectWord, _: &mut Window, cx: &mut Context<Self>) {
-        self.editor.select_word();
+        if self.editor.selection_range().is_some() {
+            self.editor.select_next_occurrence();
+        } else {
+            self.editor.select_word();
+        }
         cx.notify();
     }
 
@@ -3696,6 +3707,12 @@ impl MarkDocs {
                 } else {
                     self.open_link(&link.href);
                 }
+                cx.notify();
+                return;
+            }
+            // 不在链接上：Ctrl+点击加一枚副光标（多选区）
+            if let Some((block, byte)) = self.hit_test(e.position.x, e.position.y) {
+                self.editor.add_caret(block, byte);
                 cx.notify();
                 return;
             }
