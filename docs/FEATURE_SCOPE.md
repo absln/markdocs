@@ -106,7 +106,7 @@
 | 保存失败明确报错（只读 / 磁盘满 / 路径失效） | 已有 | `写入失败：…` 落到状态栏 |
 | 自动保存（停手 1.5 秒写回；外部冲突与写盘失败分别提示；与手动保存共用 `write_disk`） | 已有 | `main.rs::maybe_autosave` / `write_disk` |
 | 历史版本（每次保存留快照，`%APPDATA%\MarkDocs\history`，分级保留；预览态暂停自动保存，`Ctrl+S` 写回、`Esc` 放弃） | 已有 | `history.rs` + 文件菜单「历史版本…」 |
-| 绿色版包（Windows zip / Linux tar.gz / macOS .app tar.gz，六平台） | 已有 | `scripts/release.ps1` + CI |
+| 绿色版包（Windows zip / Linux tar.gz / macOS .app tar.gz，六平台） | 已有 | `.github/workflows/release.yml` |
 | 窗口默认 1100×720，与 DbGlass 一致 | 已有 | `main.rs` |
 | 窗口几何持久化：大小 / 位置 / 最大化写盘 `ui.txt`，启动按当前显示器可见区校验后恢复 | 已有 | `persist.rs::startup_window_bounds` |
 | 对话框：关窗确认、改名、最近打开、代码块语言、导出、关于均由 `Root` 托管 | 已有 | `dialogs.rs`；状态真源在 `MarkDocs`，每帧 `sync_dialog` 对齐 |

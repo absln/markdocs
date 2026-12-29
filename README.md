@@ -69,7 +69,6 @@ demo-icon.png         72×24 的小图标，专为演示"和文字同一行"准�
 make-demo-office.ps1  用本机 Word 生成 demo-import.docx / .pdf（中文正文、列表、表格、图片）
 shot.ps1              抓窗口截图的小脚本（PrintWindow + 高 DPI 感知，debug 与 release 包都能抓）
 shot-browser.ps1      抓任意进程主窗口（给"导出的 HTML 在浏览器里长什么样"取证）
-package.ps1           打 Windows 发布包：release 构建 → dist\MarkDocs-<版本>-win64\ → zip
 markdocs-*.png        验证截图：一张对应一个功能点，README 里按文件名点名引用
 ```
 
@@ -156,10 +155,6 @@ $env:MARKDOCS_OUTLINE='1'; $env:MARKDOCS_SCROLL='4200'; cargo run -p markdocs-ap
 $env:MARKDOCS_OUTLINE='1'; $env:MARKDOCS_OUTLINE_FILTER='第 3'; cargo run -p markdocs-app -- .\demo-outline-long.md  # 大纲过滤
 $env:MARKDOCS_TABS='demo-table.md,demo-footnotes.md'; cargo run -p markdocs-app -- .\demo.md   # 标签栏（每格带 ×，可拖拽重排）
 cargo run -p markdocs-app                        # 不带文件：直接进空白文档，Ctrl+Shift+R 看最近打开
-
-# 打发布包（release + strip → dist\MarkDocs-<版本>-win64.zip）
-.\package.ps1
-.\package.ps1 -Register                           # 打完顺手把 .md 关联指向新包
 
 # 发版：改 Cargo.toml 版本 + CHANGELOG → 提交 → 打标签推上去，CI 自动出包发 Release
 #   流程与自更新约定见 docs\RELEASE.md
