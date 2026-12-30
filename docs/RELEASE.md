@@ -109,19 +109,20 @@ git tag -a v0.1.4 -m "MarkDocs 0.1.4"
 git push origin v0.1.4
 ```
 
-`release.yml` 收到 `v*` tag 后：六条腿各编各的包并上传 artifact，`publish` 合并成
-`dist/` 后重出清单、发 GitHub Release、把 `latest.json` 提交回默认分支。
+`release.yml` 收到 `v*` tag 后：六条腿各编各的包并上传 artifact，三段 `publish` 依次把已产出
+的资产发到 GitHub Release、同步到 CNB Release、提交清单回默认分支。
 本地不再需要（也没有）出包脚本，要本地产物就直接 `cargo build --release` 手动打包。
 
 ## 镜像
 
-- **CNB**（`cnb.cool/absln/markdocs`）：只镜像仓库，不镜像 release 资产。分支与 tag 由 CNB 侧
-  自己从 GitHub 同步，GitHub Actions 里没有任何推 CNB 的作业，也不需要 `CNB_TOKEN`。
+- **CNB**（`cnb.cool/absln/markdocs`）：每段发布把本段资产同步到 CNB Release，清单换成 CNB
+  下载地址提交回默认分支，仓库镜像与 tag 仍由 CNB 侧从 GitHub 同步。
+- 同步在 `publish-stage` 的 `Sync this stage to CNB` 里用 CNB OpenAPI 完成，依赖仓库 secret
+  `CNB_TOKEN`；没有这个 secret 时该步骤跳过，清单继续指向 GitHub。
 - 客户端读 CNB 默认分支根上的清单：
   `https://cnb.cool/absln/markdocs/-/git/raw/master/latest.json`（匿名可读）。
   别换成 `api.cnb.cool/.../-/git/raw/...`，那个域对匿名请求返回 401。
-- 清单本身由 `publish` 提交回默认分支（见上一节），CNB 同步过去即可，内容与 GitHub 那份一致。
-- 二进制只在 GitHub Releases 上：安装包候选里没有 CNB 那条，CNB 源只负责更快读到版本号与摘要。
+- 仓库根那份清单的下载地址是 CNB，GitHub Release 里那份仍是 GitHub：两个源各读各的。
 
 ## 客户端更新源
 
@@ -134,7 +135,7 @@ git push origin v0.1.4
 - 选中某一条只是把它排到最前，连不上仍然按顺序换下一条。
 - 选源规则是「取问到的最新的那一份」：某个源说不比本地新时不会就此收工，会继续问后面的源，
   落后的镜像只能把版本抬高、不能把版本拽回去（CNB 镜像滞后时靠 GitHub 那几条兜住）。
-- 安装包候选 = 清单里给的地址 + 同版本同名的 GitHub 模板；两者同源，CNB 清单里的地址就是 GitHub。
+- 安装包候选 = 清单里给的地址 + 同版本同名的 GitHub 模板；CNB 清单给 CNB 地址，GitHub 清单给 GitHub 地址。
 - 偏好存在 `ui.txt` 的 `source=`，不认识的值一律当「自动」。
 
 ## 打包实现只有一处
