@@ -992,7 +992,6 @@ fn settings_row(label: &str, hint: Option<String>, control: impl IntoElement) ->
     let mut left = div().flex().flex_col().flex_1().min_w_0().gap_0p5().child(
         div()
             .text_size(px(13.0))
-            .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(rgb(th().text))
             .child(label.to_string()),
     );
