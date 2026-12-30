@@ -1481,6 +1481,7 @@ impl MarkDocs {
             Err(e) => self.status = Some(format!("语言没换上：{e}")),
         }
         ui_save();
+        self.reopen_settings_window(cx);
         cx.notify();
     }
 

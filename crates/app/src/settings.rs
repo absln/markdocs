@@ -897,6 +897,21 @@ impl MarkDocs {
     /// 已经开着就抬到最前，不再开第二个；句柄失效（用户拿 ✕ 关的）就当作没开。
     /// 开窗用 `cx.defer` 挪到下一拍：在「当前窗口的 update」里再开窗口会重入窗口借用。
     pub(crate) fn open_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.spawn_settings_window(cx);
+    }
+
+    /// 切了界面语言：窗口里的排版是按语言算的，旧字形会留在缓存里（切回中文后行标题
+    /// 变成别的字），重建一次才干净。重建前先把旧窗摘掉，别留下两个。
+    pub(crate) fn reopen_settings_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.settings_window.take() {
+            cx.defer(move |cx: &mut App| {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            });
+        }
+        self.spawn_settings_window(cx);
+    }
+
+    fn spawn_settings_window(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.settings_window.take() {
             let alive = handle
                 .update(cx, |_, window, _| {

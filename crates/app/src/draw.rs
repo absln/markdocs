@@ -497,11 +497,30 @@ impl Element for DocElement {
             }];
             let mut selection = Vec::new();
             for (a, h) in v.editor.all_ranges() {
-                if a.block == h.block && a.byte < h.byte {
-                    selection.push(SelBox {
-                        block: a.block,
-                        range: a.byte..h.byte,
-                    });
+                if a.block == h.block {
+                    if a.byte < h.byte {
+                        selection.push(SelBox {
+                            block: a.block,
+                            range: a.byte..h.byte,
+                        });
+                    }
+                } else {
+                    // 跨块选区按块拆开：首块从锚点到底、中间整块、末块从 0 到光标
+                    let blocks = &v.editor.doc.blocks;
+                    let last = h.block.min(blocks.len().saturating_sub(1));
+                    for idx in a.block..=last {
+                        let len = blocks.get(idx).map_or(0, |b| b.text.len());
+                        let range = if idx == a.block {
+                            a.byte.min(len)..len
+                        } else if idx == last {
+                            0..h.byte.min(len)
+                        } else {
+                            0..len
+                        };
+                        if range.start < range.end {
+                            selection.push(SelBox { block: idx, range });
+                        }
+                    }
                 }
                 if !carets
                     .iter()
