@@ -505,18 +505,15 @@ impl Render for MarkDocs {
                                     .when_some(upd_text.clone(), |d, text| d.child(text))
                                     .when(upd_click, |d| {
                                         d.on_click(cx.listener(
-                                            |this, _: &gpui::ClickEvent, _, cx| {
-                                                match update::phase() {
-                                                    update::Phase::Ready { .. } => {
-                                                        this.install_update(cx)
-                                                    }
-                                                    update::Phase::Failed { .. }
-                                                    | update::Phase::UpToDate { .. }
-                                                    | update::Phase::Idle => {
-                                                        this.check_update(cx)
-                                                    }
-                                                    _ => {}
+                                            |this, _: &gpui::ClickEvent, _, cx| match update::phase(
+                                            ) {
+                                                update::Phase::Ready { .. } => {
+                                                    this.install_update(cx)
                                                 }
+                                                update::Phase::Failed { .. }
+                                                | update::Phase::UpToDate { .. }
+                                                | update::Phase::Idle => this.check_update(cx),
+                                                _ => {}
                                             },
                                         ))
                                     }),
