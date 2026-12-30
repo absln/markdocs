@@ -2,7 +2,7 @@
 //!
 //! 只是「把状态摆成 UI」，不放业务逻辑；正文交给 `DocElement`（见 `draw.rs`）。
 
-use gpui::{AnyElement, IntoElement, Render, Window, div, px};
+use gpui::{AnyElement, IntoElement, Render, Window, div, px, svg};
 
 use crate::draw::*;
 use crate::*;
@@ -43,23 +43,20 @@ impl Render for MarkDocs {
             } else {
                 2.0
             };
-        let (upd_label, upd_color, upd_w, upd_click) = match update::phase() {
-            update::Phase::Ready { ver, .. } => {
-                (Some(format!("⤓ v{ver}")), th().accent, 84.0, true)
-            }
+        // 更新入口常驻：图标固定，只有「有版本可装 / 正在下 / 出错」才跟一段文字
+        let (upd_text, upd_color, upd_w, upd_click) = match update::phase() {
+            update::Phase::Ready { ver, .. } => (Some(format!("v{ver}")), th().accent, 84.0, true),
             update::Phase::Downloading { .. } => {
                 let (got, total) = update::progress();
                 let label = match total {
-                    Some(t) if t > 0 => format!("更新中 {}%", got * 100 / t),
-                    _ => "更新中".to_string(),
+                    Some(t) if t > 0 => format!("{}%", got * 100 / t),
+                    _ => String::new(),
                 };
-                (Some(label), th().muted, 96.0, false)
+                (Some(label), th().muted, 60.0, false)
             }
-            update::Phase::Failed { .. } => (Some("⚠ 重试".to_string()), th().muted, 68.0, true),
-            update::Phase::Checking => (Some("⤓ 检查中".to_string()), th().muted, 84.0, false),
-            // 没有更新也留一个常驻入口（只一个图标，不挤标签区）：点一下即检查
-            update::Phase::UpToDate { .. } => (Some("⤓".to_string()), th().muted, 40.0, true),
-            update::Phase::Idle => (Some("⤓".to_string()), th().muted, 40.0, true),
+            update::Phase::Failed { .. } => (Some("重试".to_string()), th().muted, 60.0, true),
+            update::Phase::Checking => (None, th().muted, 32.0, false),
+            update::Phase::UpToDate { .. } | update::Phase::Idle => (None, th().muted, 32.0, true),
         };
         let right_w = window_chrome::BUTTONS_W + window_chrome::ICON_BTN_W * 2.0 + upd_w;
         let f32_w = f32::from(bar_w);
@@ -482,42 +479,48 @@ impl Render for MarkDocs {
                             // 主题切换 + 设置：Chrome 式把常用开关摆在标题栏右端
                             // `occlude()`：整行是拖拽区（`HTCAPTION`），不加它命中测试会一路
                             // 落到整行上，按钮就成了「点了没反应」。
-                            .when(upd_label.is_some(), |row| {
-                                row.child(
-                                    div()
-                                        .id("md-update-btn")
-                                        .occlude()
-                                        .h_full()
-                                        .flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .justify_center()
-                                        .px_2()
-                                        .text_xs()
-                                        .text_color(rgb(upd_color))
-                                        .when(upd_click, |d| {
-                                            d.cursor_pointer().hover(|s| s.bg(rgb(th().code_bg)))
-                                        })
-                                        .child(upd_label.clone().unwrap_or_default())
-                                        .when(upd_click, |d| {
-                                            d.on_click(cx.listener(
-                                                |this, _: &gpui::ClickEvent, _, cx| {
-                                                    match update::phase() {
-                                                        update::Phase::Ready { .. } => {
-                                                            this.install_update(cx)
-                                                        }
-                                                        update::Phase::Failed { .. }
-                                                        | update::Phase::UpToDate { .. }
-                                                        | update::Phase::Idle => {
-                                                            this.check_update(cx)
-                                                        }
-                                                        _ => {}
+                            .child(
+                                div()
+                                    .id("md-update-btn")
+                                    .occlude()
+                                    .h_full()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .text_xs()
+                                    .text_color(rgb(upd_color))
+                                    .when(upd_click, |d| {
+                                        d.cursor_pointer().hover(|s| s.bg(rgb(th().code_bg)))
+                                    })
+                                    .child(
+                                        svg()
+                                            .path("icons/update.svg")
+                                            .size(px(14.0))
+                                            .flex_none()
+                                            .text_color(rgb(upd_color)),
+                                    )
+                                    .when_some(upd_text.clone(), |d, text| d.child(text))
+                                    .when(upd_click, |d| {
+                                        d.on_click(cx.listener(
+                                            |this, _: &gpui::ClickEvent, _, cx| {
+                                                match update::phase() {
+                                                    update::Phase::Ready { .. } => {
+                                                        this.install_update(cx)
                                                     }
-                                                },
-                                            ))
-                                        }),
-                                )
-                            })
+                                                    update::Phase::Failed { .. }
+                                                    | update::Phase::UpToDate { .. }
+                                                    | update::Phase::Idle => {
+                                                        this.check_update(cx)
+                                                    }
+                                                    _ => {}
+                                                }
+                                            },
+                                        ))
+                                    }),
+                            )
                             .child(
                                 div()
                                     .id("md-theme-toggle")
@@ -767,8 +770,6 @@ impl Render for MarkDocs {
                             // 点哪个标签就只显示哪个，一次占满整栏宽度
                             .child(
                                 div()
-                                    .px_2()
-                                    .pt_1()
                                     .flex()
                                     .flex_row()
                                     .items_end()

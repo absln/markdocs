@@ -29,6 +29,7 @@ use markdocs_core::layout::{Metrics, Piece};
 use markdocs_core::model::{Block, BlockKind, Document, Style as MdStyle};
 use markdocs_core::offsets;
 
+mod assets;
 mod assets_gc;
 mod assoc;
 mod book_check;
@@ -340,6 +341,8 @@ struct MarkDocs {
     /// 打字机模式记住「上一帧光标在哪一段」：只有真的换段才回中
     tw_block: Option<usize>,
     selecting: bool,
+    /// 拖选起点：按下时的光标，拖动期间挂到 `editor.anchor` 上
+    sel_anchor: Option<markdocs_core::Caret>,
     path: Option<std::path::PathBuf>,
     status: Option<String>,
     /// 上次保存（或打开）时的 `editor.revision`，用来判定「未保存」
@@ -389,10 +392,6 @@ struct MarkDocs {
     /// 磁盘 / 内存对照面板是否打开
     disk_diff_open: bool,
     asset_gc_open: bool,
-    /// 鼠标停在哪一块：左侧「抓手 / +」按它显隐
-    hover_block: Option<usize>,
-    /// 左侧入口的命中框（块下标, 0 上+ / 1 下+ / 2 抓手, 矩形）
-    gutter_boxes: Vec<(usize, u8, Bounds<Pixels>)>,
     col_drag: Option<ColDrag>,
     /// 上一次按下的列边界，用来认双击（GPUI 不在事件里给 click_count）
     col_dbl: Option<(std::time::Instant, usize, usize)>,
@@ -1010,8 +1009,6 @@ impl MarkDocs {
         self.fold_boxes.clear();
         self.lang_boxes.clear();
         self.col_grips.clear();
-        self.gutter_boxes.clear();
-        self.hover_block = None;
         self.lang_menu = None;
         self.image_fail_boxes.clear();
         self.search_open = false;
@@ -3717,19 +3714,6 @@ impl MarkDocs {
                 return;
             }
         }
-        // 左侧入口：上「+」在块前插空段落，下「+」在块后插，抓手选中整块
-        if let Some((idx, kind)) = draw::gutter_at(&self.gutter_boxes, e.position) {
-            match kind {
-                0 => self.editor.insert_para_before(idx),
-                1 => self.editor.insert_para_before(idx + 1),
-                _ => {
-                    self.editor.set_caret(idx, 0);
-                    self.editor.select_paragraph();
-                }
-            }
-            cx.notify();
-            return;
-        }
         // 任务列表勾选框：点方框只切状态，不挪光标
         if let Some(idx) = task_box_at(&self.task_boxes, e.position) {
             self.editor.toggle_task(idx);
@@ -3787,8 +3771,15 @@ impl MarkDocs {
         self.selecting = true;
         if let Some((block, byte)) = self.hit_test(e.position.x, e.position.y) {
             self.editor.set_caret(block, byte);
+            // 双击选词、三击选整行（和 Typora 一致）
+            match e.click_count {
+                2 => self.editor.select_word(),
+                3 => self.editor.select_line(),
+                _ => {}
+            }
             cx.notify();
         }
+        self.sel_anchor = Some(self.editor.caret);
     }
 
     /// 折叠集落盘（只在代码块折叠态变化时调）。
@@ -4000,17 +3991,20 @@ impl MarkDocs {
         if !self.selecting {
             // 掠过列边界时把这条线点亮，让人知道这里能拖
             let h = draw::grip_at(&self.col_grips, e.position);
-            let hb = self.block_at_point(e.position);
-            if h != self.col_hover || hb != self.hover_block {
+            if h != self.col_hover {
                 self.col_hover = h;
-                self.hover_block = hb;
                 cx.notify();
             }
             return;
         }
         if let Some((block, byte)) = self.hit_test(e.position.x, e.position.y) {
-            if self.editor.caret.block == block {
+            if self.editor.caret.block != block {
+                self.editor.set_caret(block, byte);
+                self.editor.anchor = self.sel_anchor;
+                cx.notify();
+            } else if self.editor.caret.byte != byte {
                 self.editor.caret.byte = byte;
+                self.editor.anchor = self.sel_anchor;
                 cx.notify();
             }
         }
@@ -4018,27 +4012,13 @@ impl MarkDocs {
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.selecting = false;
+        self.sel_anchor = None;
         self.col_drag = None;
         // 拖完才落盘：拖动过程中每帧写文件没必要
         if self.nav_resizing {
             self.nav_resizing = false;
             persist::ui_save();
         }
-    }
-
-    /// 鼠标所在的块（只看 y，x 落在正文区即可）：左侧入口按它显隐。
-    fn block_at_point(&self, p: Point<Pixels>) -> Option<usize> {
-        let bounds = self.last_bounds?;
-        if p.x < bounds.left()
-            || p.x > bounds.right()
-            || p.y < bounds.top()
-            || p.y > bounds.bottom()
-        {
-            return None;
-        }
-        let doc_y = (p.y - bounds.top() + px(self.editor.scroll as f32)).as_f32() as f64;
-        let idx = self.editor.layout.block_at(doc_y);
-        (idx < self.editor.doc.blocks.len()).then_some(idx)
     }
 
     /// 点击命中：用缓存的块高度定位块，再在块内按字符宽度定位字节。
@@ -4654,9 +4634,10 @@ fn main() {
     // 语言包：目录和示例先备好，再把上次选的语言装回去（默认中文）
     i18n::seed_example();
     let _ = i18n::set_lang(saved.lang.as_deref());
-    // kit 的图标（下拉的 chevron、对话框的叉号等）走它自己的 asset source，不挂就整块空白
+    // kit 的图标（下拉的 chevron、对话框的叉号等）走它自己的 asset source，不挂就整块空白；
+    // 我们的 `Assets` 只多挂一枚更新图标，其余照样透传给它
     application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::Assets)
         .run(|cx: &mut App| {
             // 底座对齐 DbGlass：主题、图标、默认键位、Tooltip 计时都由 gpui-kit 提供。
             // 顺序必须在第一帧之前，否则 Root 里的组件拿不到 Theme。
@@ -4810,6 +4791,7 @@ fn main() {
                         last_caret: None,
                         tw_block: None,
                         selecting: false,
+                        sel_anchor: None,
                         path: path.clone(),
                         status: start_note.clone(),
                         saved_rev: 0,
@@ -4844,8 +4826,6 @@ fn main() {
                         link_info_cache: None,
                         disk_diff_open: false,
                         asset_gc_open: false,
-                        hover_block: None,
-                        gutter_boxes: Vec::new(),
                         col_drag: None,
                         col_dbl: None,
                         fold_boxes: Vec::new(),
@@ -5182,16 +5162,6 @@ fn main() {
                             v.refind();
                             cx.notify();
                         });
-                    }
-                    // 调试入口：MARKDOCS_HOVER=<块下标> 假作鼠标停在那一段上，
-                    // 左侧「抓手 / +」只在 hover 时出现，物理鼠标进不来只能这样截图。
-                    if let Ok(spec) = std::env::var("MARKDOCS_HOVER") {
-                        if let Ok(idx) = spec.parse::<usize>() {
-                            view.update(cx, |v, cx| {
-                                v.hover_block = Some(idx);
-                                cx.notify();
-                            });
-                        }
                     }
                     // 调试入口：MARKDOCS_OUTLINE_FOLD="0,3" 预折叠大纲里的这几行
                     if let Ok(spec) = std::env::var("MARKDOCS_OUTLINE_FOLD") {
