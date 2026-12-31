@@ -126,6 +126,12 @@ pub fn phase() -> Phase {
     PHASE.lock().map(|p| p.clone()).unwrap_or(Phase::Idle)
 }
 
+/// 回到「没查过」：跳过本版、装完更新之后清场，别让标题栏的小圆点一直挂着
+pub fn reset_phase() {
+    set_phase(Phase::Idle);
+    set_progress(0, None);
+}
+
 /// 当前下载到哪儿了：`(已收字节, 总字节)`。没在下载时是 `(0, None)`。
 pub fn progress() -> (u64, Option<u64>) {
     PROGRESS.lock().map(|g| *g).unwrap_or((0, None))
@@ -180,6 +186,29 @@ pub fn source_pref() -> String {
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "auto".to_string())
+}
+
+/// 用户点过「跳过本版」的那个版本；存在 `ui.txt` 的 `skip=`，重启后仍跳过。
+///
+/// 只是「别再拿这一版来烦我」，不是黑名单：装了更新、或手动取消跳过就清掉。
+static SKIP_VERSION: Mutex<String> = Mutex::new(String::new());
+
+pub fn set_skip_version(v: Option<&str>) {
+    if let Ok(mut g) = SKIP_VERSION.lock() {
+        *g = v
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches('v')
+            .to_string();
+    }
+}
+
+pub fn skip_version() -> Option<String> {
+    SKIP_VERSION
+        .lock()
+        .ok()
+        .map(|g| g.clone())
+        .filter(|v| !v.is_empty())
 }
 
 /// 本次要依次尝试的清单地址。
@@ -786,6 +815,11 @@ fn check_and_download() -> Result<Option<(String, PathBuf)>, String> {
     if compare_versions(&remote, current_version()) != std::cmp::Ordering::Greater {
         return Ok(None);
     }
+    // 用户点过「跳过本版」：不下也不提示，安静收工；要装的话去设置里取消跳过
+    if skip_version().as_deref() == Some(remote.as_str()) {
+        netlog(&format!("v{remote} 被用户跳过"));
+        return Ok(None);
+    }
     // 摘要优先用清单内联的那份（schema 1）；老清单没有才去拉 `.sha256`
     let want = match m.digest.clone() {
         Some(d) => {
@@ -1272,5 +1306,13 @@ mod tests {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
         assert!(parse_sha_line("# 注释\n没东西\n").is_none());
+    }
+
+    #[test]
+    fn skip_version_drops_the_v_prefix() {
+        set_skip_version(Some("v0.5.1"));
+        assert_eq!(skip_version().as_deref(), Some("0.5.1"));
+        set_skip_version(None);
+        assert_eq!(skip_version(), None);
     }
 }

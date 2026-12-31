@@ -3643,6 +3643,28 @@ impl MarkDocs {
         cx.notify();
     }
 
+    /// 跳过这一版：记下版本号落盘，之后自动检查、手动检查都不再拿它来烦。
+    fn skip_version(&mut self, cx: &mut Context<Self>) {
+        let update::Phase::Ready { ver, .. } = update::phase() else {
+            self.status = Some(i18n::t("update.not_ready").to_string());
+            cx.notify();
+            return;
+        };
+        update::set_skip_version(Some(&ver));
+        update::reset_phase();
+        ui_save();
+        self.status = Some(i18n::fill(i18n::t("update.skipped"), "v", &ver));
+        cx.notify();
+    }
+
+    /// 取消跳过：清掉记下的版本号，下一次检查照常提示
+    fn unskip_version(&mut self, cx: &mut Context<Self>) {
+        update::set_skip_version(None);
+        ui_save();
+        self.status = Some(i18n::t("update.unskipped").to_string());
+        cx.notify();
+    }
+
     /// 切「启动时自动检查更新」：只改 `ui.txt` 的 `update=`，下次启动生效
     fn toggle_auto_update(&mut self, cx: &mut Context<Self>) {
         let on = !update::auto_check_enabled();
@@ -4812,6 +4834,8 @@ fn main() {
     if let Some(src) = &saved.update_source {
         update::set_source_pref(src);
     }
+    // 用户点过的「跳过本版」：重启后仍然跳过，直到他取消
+    update::set_skip_version(saved.skip_update.as_deref());
     // 「启动时自动检查更新」：老文件没这一项就当开着（默认体验优先，用户能在设置里关掉）
     update::set_auto_check(saved.auto_update.unwrap_or(true));
     // 左侧两块面板：默认都展开，之后记住用户最后一次的样子

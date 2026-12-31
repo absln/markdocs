@@ -455,15 +455,48 @@ impl SettingsWindow {
                 |app, cx| app.check_update(cx),
             ));
         if phase.is_available() {
-            actions = actions.child(about_action(
-                "md-cfg-install",
-                i18n::t("cfg.install").to_string(),
-                true,
-                true,
-                &app,
-                cx,
-                |app, cx| app.install_update(cx),
-            ));
+            actions = actions
+                .child(about_action(
+                    "md-cfg-install",
+                    i18n::t("cfg.install").to_string(),
+                    true,
+                    true,
+                    &app,
+                    cx,
+                    |app, cx| app.install_update(cx),
+                ))
+                .child(about_action(
+                    "md-cfg-skip",
+                    i18n::t("cfg.skip").to_string(),
+                    false,
+                    true,
+                    &app,
+                    cx,
+                    |app, cx| app.skip_version(cx),
+                ));
+        } else if let Some(ver) = update::skip_version() {
+            actions = actions.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(th.muted))
+                            .child(format!("v{ver}")),
+                    )
+                    .child(about_action(
+                        "md-cfg-unskip",
+                        i18n::t("cfg.unskip").to_string(),
+                        false,
+                        true,
+                        &app,
+                        cx,
+                        |app, cx| app.unskip_version(cx),
+                    )),
+            );
         }
 
         // —— 更新日志 ——

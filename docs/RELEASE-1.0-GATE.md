@@ -68,7 +68,7 @@
 | --- | --- | --- |
 | - [x] mac 进 `ci.yml` 测试矩阵：`macos-latest` 已在矩阵里，走 `MAC_PKGS=-p markdocs-core` 只测纯逻辑层，GPUI 的 ObjC 壳交给发布腿 | G2 / M | — |
 | - [x] `docs/RELEASE.md` 写死信任锚口径：新增「信任锚（G3）」一节——摘要唯一锚是不可变 GitHub Release 的 `.sha256`，CNB / jsDelivr 只做加速，镜像上的清单可以少不可以多 | G3 / S | — |
-| - [ ] 客户端更新失败显式报错（原因落状态栏 / 日志）+「跳过本版 / 稍后重试」入口 | G3 / M | 信任锚口径 |
+| - [x] 客户端更新失败显式报错（原因落状态栏 / 日志）+「跳过本版 / 稍后重试」入口：失败原因本来就走状态栏（`update.failed` 带原始错误）与 `MARKDOCS_NETLOG` 日志；这次补上「跳过本版」——在「设置 → 关于」点一下记下版本号（落 `ui.txt` 的 `skip=`），之后自动检查与手动检查都不再提示，同一处可「恢复提示」。重试就是再点「检查更新」 | G3 / M | 信任锚口径 |
 | - [ ] latency GATE 阈值分档收紧到 ≤2 倍（先收 300k 档观察 CI 两周再收其余档） | G4 / S | — |
 | - [ ] 按键到像素端到端 p50/p99 实测（复用 `MARKDOCS_LATENCY_HUD` 思路），数字进 `BENCHMARK.md` 与 README | G4 / M | — |
 | - [x] `tests/typography_bytes.rs`：盘古 / 挤压 / 禁则三种组合下按 180 / 260 / 420 三档宽度把断点与行宽写成快照，参数改动必须显式更新（`UPDATE_GOLDEN=1`） | G6 / S | — |

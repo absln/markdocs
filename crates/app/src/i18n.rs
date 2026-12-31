@@ -174,6 +174,18 @@ pub const BASE: &[(&str, &str, &str)] = &[
         "{n} unsaved tab(s) — save them before updating",
     ),
     (
+        "update.skipped",
+        "已跳过 v{v}，之后不再提示；在「设置 → 关于」可以恢复",
+        "v{v} skipped — no more prompts; undo it in Settings ▸ About",
+    ),
+    (
+        "update.unskipped",
+        "已恢复更新提示",
+        "Update prompts restored",
+    ),
+    ("cfg.skip", "跳过本版", "Skip this version"),
+    ("cfg.unskip", "恢复提示", "Unskip"),
+    (
         "update.installing",
         "正在安装更新，装完会自动重启…",
         "Installing — the app will restart itself…",

@@ -334,6 +334,8 @@ pub(crate) fn ui_parse(text: &str) -> UiPrefs {
             "lang" if !v.is_empty() => p.lang = Some(v.to_string()),
             // 更新源偏好：`auto` / `cnb` / `github`（见 `update::manifest_urls`）
             "source" if !v.is_empty() => p.update_source = Some(v.to_string()),
+            // 用户点过「跳过本版」的版本号；空值等于没跳过
+            "skip" if !v.is_empty() => p.skip_update = Some(v.to_string()),
             // 左栏开关与页签；老文件没有这两项，按「开 / 项目页」算
             "nav" => p.nav_open = Some(v == "1"),
             "navw" => {
@@ -369,6 +371,8 @@ pub(crate) struct UiPrefs {
     pub(crate) lang: Option<String>,
     /// 更新源偏好：`cnb` / `github`；`None` 或老文件里的 `auto` 都按 CNB 优先处理
     pub(crate) update_source: Option<String>,
+    /// 用户点过「跳过本版」的版本号；`None` = 没跳过
+    pub(crate) skip_update: Option<String>,
     /// 项目导航是否展开；`None` = 老文件，按展开算
     pub(crate) nav_open: Option<bool>,
     /// 项目导航宽度；`None` = 老文件，按默认 220
@@ -406,7 +410,7 @@ pub(crate) fn layout_line() -> String {
         .map(format_window_geometry)
         .unwrap_or_default();
     format!(
-        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nupdate={}\nnav={}\nnavw={:.0}\nnavpane={}\nfocus={}\ntypewriter={}\nzen={}\nheadnum={}\nwin={}\n",
+        "dark={}\nmode={}\nfont={}\nratio={:.2}\nmarkup={}\ntheme={}\nlang={}\nsource={}\nskip={}\nupdate={}\nnav={}\nnavw={:.0}\nnavpane={}\nfocus={}\ntypewriter={}\nzen={}\nheadnum={}\nwin={}\n",
         u8::from(DARK_MODE.load(Ordering::Relaxed)),
         crate::theme::mode().as_str(),
         fs(),
@@ -415,6 +419,7 @@ pub(crate) fn layout_line() -> String {
         crate::theme_file::active_name().unwrap_or_else(|| "内置".to_string()),
         crate::i18n::current(),
         crate::update::source_pref(),
+        crate::update::skip_version().unwrap_or_default(),
         u8::from(crate::update::auto_check_setting().unwrap_or(false)),
         u8::from(nav_open()),
         nav_w(),
