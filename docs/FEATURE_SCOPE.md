@@ -81,7 +81,11 @@
 | 导出 Word `.docx`（单篇 / 整书） | 已有 | `export/docx.rs`（自带 OOXML 写入，无外部依赖） |
 | 导出 PDF（单篇 / 整书） | 已有 | `export/print.rs` 生成 HTML 后调系统 Edge/Chrome headless 打印；`MARKDOCS_BROWSER` 可指定 |
 | 生成 EPUB 电子书 | 已有 | `export/epub.rs`：spine + manifest + 图片打包 + nav |
+| EPUB 出包自检（结构 / 清单 / 站内引用 / XHTML 良构） | 已有 | `export/epub_check.rs`，结果进「发布前检查」清单；不替代官方 epubcheck |
+| 打印版式：纸张、页边距、页眉页脚（`page-size` / `page-margin` / `page-header` / `page-footer`） | 已有 | `export/print.rs::page_css`，占位符 `{title}` `{chapter}` `{page}` `{pages}`；页边盒与页码走 CSS 分页特性 |
+| 封面页与目录页（各三套内置版式：`cover-style` / `toc-style`） | 已有 | `export/print.rs::cover_page` / `toc_page`，非法值回落 classic / plain |
 | 生成静态网站（目录页 + 章节页 + 图片 + 站内互链） | 已有 | `export/site.rs`，`index.html + chapters/ + assets/` |
+| 静态站站内搜索（标题 + 正文分词倒排，纯前端） | 已有 | `export/site.rs::search_index` / `SEARCH_JS`，产出 `search-index.js` + `search.js` |
 | 导出菜单按「当前文档 / 整个项目」两套 | 已有 | 当前文档 HTML/Word/PDF，整书 HTML/Word/PDF/EPUB/静态网站 |
 | 相对 `.md` 链接随产物改写 | 已有 | `export/mod.rs::MdLink`：站点/EPUB 指到对应章节页，单文件降级为纯文字，非本书章节原样保留 |
 

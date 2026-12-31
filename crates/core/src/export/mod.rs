@@ -11,6 +11,7 @@ pub mod book;
 pub mod check;
 pub(crate) mod docx;
 pub(crate) mod epub;
+pub mod epub_check;
 pub(crate) mod print;
 pub(crate) mod site;
 

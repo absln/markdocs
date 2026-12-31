@@ -16,6 +16,8 @@ pub enum IssueKind {
     MissingImage,
     BrokenWiki,
     AmbiguousWiki,
+    /// EPUB 出包自检（结构 / 清单 / 站内引用 / XHTML 良构）没过的项
+    EpubRule,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +54,7 @@ impl Issue {
                 ),
                 None => format!("重名歧义：[[{}]] 匹配到多个章节，未生成链接", self.target),
             },
+            IssueKind::EpubRule => format!("EPUB 自检：{}", self.target),
         }
     }
 }

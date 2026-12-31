@@ -32,6 +32,14 @@ impl MarkDocs {
                                     .map(|ch| root.join(&ch.source_path));
                                 out.push((i.message(), file));
                             }
+                            // 断链缺图之外，再把 EPUB 出包结构的自检结果摆在同一张清单里
+                            if !issues.iter().any(|i| {
+                                i.kind == markdocs_core::export::check::IssueKind::EmptyBook
+                            }) {
+                                for i in markdocs_core::export::epub_check::epub_selfcheck(&book) {
+                                    out.push((i.message(), None));
+                                }
+                            }
                             if out.is_empty() {
                                 out.push((i18n::t("book.ok").to_string(), None));
                             }
