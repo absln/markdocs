@@ -198,6 +198,8 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\你的.md
 
 再开一次同一份文件（解析缓存命中）**8.93 ms**，比重新解析那版的 31.33 ms 快 3.5 倍；首次打开多花约 10 ms 把块树存进缓存。这份数据来自 `examples/cachebench`（100 万字符 / 55914 块，release）。
 
+按键到像素另有 30 万字符档的**端到端**实测（内核编辑 + 可视区排版补齐，与绘制 prepaint 同一条生产路径）：打字 P50 0.008 ms / P99 ≤0.05 ms，换行拆段同表；GPU 光栅化由 vsync 定界不计入。口径与 CI 门禁阈值见 `docs/BENCHMARK.md`。
+
 发布产物：`cargo build --release` 得到单个 `target/release/markdocs-app.exe`，**14.55 MB**，没有附带的 DLL、不需要运行时，拷到别的机器双击就能开。
 
 ## 为什么能这么快

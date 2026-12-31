@@ -114,8 +114,9 @@ jobs:
             tail -n 40 test.log
             exit "$status"
           fi
-      # 延迟门禁：30 万字符档的打开 / 保存 / 导出 p50–p99 超阈值就红。
-      # 阈值留在 examples/latency.rs 的 GATE 里，比本机实测宽 3–8 倍，只拦数量级退化。
+      # 延迟门禁：30 万字符档的打开 / 保存 / 导出 / 按键 p50–p99 超阈值就红。
+      # 阈值留在 examples/latency.rs 的 GATE / KEYS_GATE 里（G4：稳态坏值 × 2；
+      # 按键档按「退化到全量重排的十分之一」设阈），2026-12-31 起收紧进观察期。
       - name: latency gate
         if: runner.os == 'Windows'
         shell: pwsh
