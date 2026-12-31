@@ -13,7 +13,67 @@ use gpui::{
     Render, TestAppContext, Window, actions, div, point, prelude::*, px,
 };
 
-actions!(markdocs_probe, [Bump]);
+actions!(markdocs_probe, [Bump, PlainMove, ShiftSelect]);
+
+/// Shift+方向键能不能落到它自己的绑定上（`shift-right` 与 `right` 同时存在时不该互相串台）
+struct ShiftProbe {
+    focus: FocusHandle,
+    plain: u32,
+    sel: u32,
+}
+
+impl Focusable for ShiftProbe {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for ShiftProbe {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .key_context("ShiftProbe")
+            .on_action(cx.listener(|v, _: &PlainMove, _, cx| {
+                v.plain += 1;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|v, _: &ShiftSelect, _, cx| {
+                v.sel += 1;
+                cx.notify();
+            }))
+    }
+}
+
+#[gpui::test]
+fn shift_arrow_reaches_its_own_binding(cx: &mut TestAppContext) {
+    cx.update(|cx: &mut App| {
+        cx.bind_keys([
+            KeyBinding::new("right", PlainMove, Some("ShiftProbe")),
+            KeyBinding::new("shift-right", ShiftSelect, Some("ShiftProbe")),
+            KeyBinding::new("shift-down", ShiftSelect, Some("ShiftProbe")),
+        ]);
+    });
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let view = ShiftProbe {
+            focus: cx.focus_handle(),
+            plain: 0,
+            sel: 0,
+        };
+        window.focus(&view.focus, cx);
+        view
+    });
+
+    vcx.simulate_keystrokes("shift-right");
+    vcx.simulate_keystrokes("shift-down");
+
+    let (plain, sel) = vcx.update(|_window, cx| {
+        let v = view.read(cx);
+        (v.plain, v.sel)
+    });
+    assert_eq!(plain, 0, "Shift+方向被当成了无修饰的方向键");
+    assert_eq!(sel, 2, "Shift+方向没有派发到扩选动作");
+}
 
 /// 一个最小的可点、可按的视图：点一下 `hit` 加一，按 `Ctrl+B` 让 `bumped` 加十。
 struct Probe {

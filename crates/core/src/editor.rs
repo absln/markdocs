@@ -515,12 +515,10 @@ impl Editor {
         b.table = inl.table;
         b.source = None;
         if let Some(byte) = mapped {
-            // 标记收走之后文本短了，光标得跟着挪到同一个字前面
+            // 标记收走之后文本短了，光标得跟着挪到同一个字前面；
+            // 选区另一端若也落在这一块，偏移同样失效了，直接放弃选区（比错位选中安全）。
+            // 文本没变（只是重新跑一遍行内解析）时不能让锚点失效，否则跨块选区一帧就没了。
             self.caret.byte = byte;
-            self.anchor = None;
-        }
-        // 选区另一端若也落在这一块，偏移同样失效了，直接放弃选区（比错位选中安全）
-        if self.anchor.map(|a| a.block) == Some(idx) {
             self.anchor = None;
         }
         self.revision += 1;
