@@ -2,38 +2,18 @@
   "schema": 1,
   "releases": [
     {
-      "version": "0.4.0",
-      "date": "2026-12-31T09:40:48Z",
+      "version": "0.5.0",
+      "date": "2026-12-31T10:13:56Z",
       "assets": [
         {
-          "name": "MarkDocs-0.4.0-linux-arm64.tar.gz",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.4.0/MarkDocs-0.4.0-linux-arm64.tar.gz",
-          "digest": "sha256:a3641dcdf381eb31321012b09886bb8d09068240122d924d70bbdbe9fe77c494"
+          "name": "MarkDocs-0.5.0-win64-arm64.zip",
+          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.5.0/MarkDocs-0.5.0-win64-arm64.zip",
+          "digest": "sha256:1e85a17692c59b64a397f59b1886d8f8375c9604446a1de5714fc31dc0172cd1"
         },
         {
-          "name": "MarkDocs-0.4.0-linux-x64.tar.gz",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.4.0/MarkDocs-0.4.0-linux-x64.tar.gz",
-          "digest": "sha256:a526e7be2674a883be0d01b8627ba9d1ff7b93219d91b46e5ba49e4adaa616cf"
-        },
-        {
-          "name": "MarkDocs-0.4.0-mac-arm64.tar.gz",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.4.0/MarkDocs-0.4.0-mac-arm64.tar.gz",
-          "digest": "sha256:1ce1a60de51d3dd1d08d14b49a29090bf689b83e18279865f90f50e20b0f2b6b"
-        },
-        {
-          "name": "MarkDocs-0.4.0-mac-x64.tar.gz",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.4.0/MarkDocs-0.4.0-mac-x64.tar.gz",
-          "digest": "sha256:5593df1eba47c868d7935105b30077278433e75b984b97dc8b55141961cabfd0"
-        },
-        {
-          "name": "MarkDocs-0.4.0-win64-arm64.zip",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.4.0/MarkDocs-0.4.0-win64-arm64.zip",
-          "digest": "sha256:5ffd8bdcb668a811d27d91f965becc34b442ffe452e857385ead226f40688170"
-        },
-        {
-          "name": "MarkDocs-0.4.0-win64.zip",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.4.0/MarkDocs-0.4.0-win64.zip",
-          "digest": "sha256:2928915e69a828ba557dd8804c69868d55b8250a0f4897b8ee0ad1f144cebd37"
+          "name": "MarkDocs-0.5.0-win64.zip",
+          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.5.0/MarkDocs-0.5.0-win64.zip",
+          "digest": "sha256:527e18ac803b4f5ac9152c9511d37e1129fce7666ad8d45348f3731b2449cb99"
         }
       ]
     }
