@@ -370,6 +370,8 @@ struct MarkDocs {
     search_cur: usize,
     /// 区分大小写（`Ctrl+Alt+C` 或查找面板的 `Aa`）
     search_case: bool,
+    search_whole_word: bool,
+    search_regex: bool,
     replace_open: bool,
     rename_open: bool,
     /// 不含 `.md`
@@ -391,6 +393,8 @@ struct MarkDocs {
     link_info_cache: Option<(String, String)>,
     /// 磁盘 / 内存对照面板是否打开
     disk_diff_open: bool,
+    /// 对照面板要显示的内容（历史版本对照与磁盘对照共用一套渲染）
+    diff_view: Option<crate::disk_diff::DiffView>,
     asset_gc_open: bool,
     col_drag: Option<ColDrag>,
     /// 上一次按下的列边界，用来认双击（GPUI 不在事件里给 click_count）
@@ -620,7 +624,7 @@ impl MarkDocs {
         self.search_hits = if self.search_query.is_empty() {
             Vec::new()
         } else {
-            self.editor.find_hits(&self.search_query, self.search_case)
+            self.editor.find_with(&self.search_query, self.find_opts())
         };
         self.search_cur = 0;
         self.jump_to_hit();
@@ -743,6 +747,35 @@ impl MarkDocs {
         cx.notify();
     }
 
+    /// 切换「整词」：只命中前后不是字母数字下划线的那些
+    fn toggle_search_whole_word(&mut self, cx: &mut Context<Self>) {
+        self.search_whole_word = !self.search_whole_word;
+        self.refind();
+        cx.notify();
+    }
+
+    /// 切换正则查找：写坏的正则在状态栏提示，不静默给空结果
+    fn toggle_search_regex(&mut self, cx: &mut Context<Self>) {
+        self.search_regex = !self.search_regex;
+        if self.search_regex
+            && !self.search_query.is_empty()
+            && !self.editor.regex_valid(&self.search_query)
+        {
+            self.status = Some("正则写错了：换回普通查找或改一下写法".to_string());
+        }
+        self.refind();
+        cx.notify();
+    }
+
+    /// 当前查找开关
+    fn find_opts(&self) -> markdocs_core::editor::FindOpts {
+        markdocs_core::editor::FindOpts {
+            case_sensitive: self.search_case,
+            whole_word: self.search_whole_word,
+            regex: self.search_regex,
+        }
+    }
+
     /// 替换当前命中，然后跳到下一个（替换后长度可能变化，重算命中列表）
     fn replace_current(&mut self) {
         let Some((block, start, end)) = self.search_hits.get(self.search_cur).copied() else {
@@ -771,7 +804,7 @@ impl MarkDocs {
         self.search_hits = if self.search_query.is_empty() {
             Vec::new()
         } else {
-            self.editor.find_hits(&self.search_query, self.search_case)
+            self.editor.find_with(&self.search_query, self.find_opts())
         };
     }
 
@@ -784,10 +817,10 @@ impl MarkDocs {
             self.apply_project_replace(window, cx);
             return;
         }
-        let n = self.editor.replace_all_with(
+        let n = self.editor.replace_all_opts(
             &self.search_query,
             &self.replace_with.clone(),
-            self.search_case,
+            self.find_opts(),
         );
         self.status = Some(if n == 0 {
             format!("没有找到 “{}”", self.search_query)
@@ -1656,6 +1689,7 @@ impl MarkDocs {
                 self.asset_gc_open = true;
             }
             menu::MenuAction::DiskDiff => {
+                self.diff_view = None;
                 self.disk_diff_open = true;
                 cx.notify();
             }
@@ -4812,6 +4846,8 @@ fn main() {
                         search_hits: Vec::new(),
                         search_cur: 0,
                         search_case: false,
+                        search_whole_word: false,
+                        search_regex: false,
                         replace_open: false,
                         replace_with: String::new(),
                         rename_open: false,
@@ -4826,6 +4862,7 @@ fn main() {
                         book_check_open: false,
                         link_info_cache: None,
                         disk_diff_open: false,
+                        diff_view: None,
                         asset_gc_open: false,
                         col_drag: None,
                         col_dbl: None,

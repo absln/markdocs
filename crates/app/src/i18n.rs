@@ -271,6 +271,11 @@ pub const BASE: &[(&str, &str, &str)] = &[
         "History preview discarded; current disk version restored",
     ),
     ("common.close", "关闭", "Close"),
+    ("diff.compare", "对照", "Compare"),
+    ("diff.disk", "磁盘", "Disk"),
+    ("diff.memory", "内存", "In memory"),
+    ("diff.snapshot", "历史版本", "Snapshot"),
+    ("diff.current", "当前", "Current"),
     ("lang.title", "代码块语言", "Code Block Language"),
     // 设置浮层
     ("set.title", "界面", "Interface"),

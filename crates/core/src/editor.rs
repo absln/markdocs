@@ -53,6 +53,41 @@ pub enum Undo {
     },
 }
 
+/// 查找/替换的三个开关
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FindOpts {
+    pub case_sensitive: bool,
+    /// 整个词才命中：前后紧邻的字符不是字母、数字或下划线
+    pub whole_word: bool,
+    pub regex: bool,
+}
+
+/// 查找不进的块：这几个块的 `text` 不是正文（图片是 URL、分隔线是符号、
+/// 定义行是记账用），搜进去只会让人莫名其妙。
+fn search_skips(kind: BlockKind) -> bool {
+    matches!(
+        kind,
+        BlockKind::Image | BlockKind::ThematicBreak | BlockKind::LinkDef | BlockKind::FootnoteDef
+    )
+}
+
+fn compile_regex(query: &str, opts: FindOpts) -> Result<Option<regex::Regex>, regex::Error> {
+    if !opts.regex {
+        return Ok(None);
+    }
+    let r = regex::RegexBuilder::new(query)
+        .case_insensitive(!opts.case_sensitive)
+        .build()?;
+    Ok(Some(r))
+}
+
+fn whole_word_at(text: &str, start: usize, end: usize) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let before = text[..start].chars().next_back();
+    let after = text[end..].chars().next();
+    !before.is_some_and(word) && !after.is_some_and(word)
+}
+
 pub struct Editor {
     pub doc: Document,
     pub caret: Caret,
@@ -1152,26 +1187,47 @@ impl Editor {
 
     /// 同上，`case_sensitive` 为真时按原文大小写匹配。
     pub fn find_hits(&self, query: &str, case_sensitive: bool) -> Vec<(usize, usize, usize)> {
-        let q = if case_sensitive {
+        self.find_with(
+            query,
+            FindOpts {
+                case_sensitive,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// 带开关的查找：大小写 / 全词 / 正则。正则写错时返回空（面板另给提示）。
+    pub fn find_with(&self, query: &str, opts: FindOpts) -> Vec<(usize, usize, usize)> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let re = match compile_regex(query, opts) {
+            Ok(r) => r,
+            Err(_) => return Vec::new(),
+        };
+        let q = if opts.case_sensitive {
             query.to_string()
         } else {
             query.to_lowercase()
         };
-        if q.is_empty() {
-            return Vec::new();
-        }
         let mut out = Vec::new();
         for (i, b) in self.doc.blocks.iter().enumerate() {
-            if matches!(
-                b.kind,
-                BlockKind::Image
-                    | BlockKind::ThematicBreak
-                    | BlockKind::LinkDef
-                    | BlockKind::FootnoteDef
-            ) {
+            if search_skips(b.kind) {
                 continue;
             }
-            let hay = if case_sensitive {
+            if let Some(re) = &re {
+                for m in re.find_iter(&b.text) {
+                    if m.start() == m.end() {
+                        continue;
+                    }
+                    if opts.whole_word && !whole_word_at(&b.text, m.start(), m.end()) {
+                        continue;
+                    }
+                    out.push((i, m.start(), m.end()));
+                }
+                continue;
+            }
+            let hay = if opts.case_sensitive {
                 b.text.clone()
             } else {
                 b.text.to_lowercase()
@@ -1184,7 +1240,10 @@ impl Editor {
                 };
                 let s = from + p;
                 let e = s + q.len();
-                if b.text.is_char_boundary(s) && b.text.is_char_boundary(e) {
+                if b.text.is_char_boundary(s)
+                    && b.text.is_char_boundary(e)
+                    && (!opts.whole_word || whole_word_at(&b.text, s, e))
+                {
                     out.push((i, s, e));
                 }
                 // 往后挪一个「字符」而不是一个字节：多字节字符上 +1 会切在码点中间
@@ -1192,6 +1251,11 @@ impl Editor {
             }
         }
         out
+    }
+
+    /// 正则能不能编译（面板用来提示「正则写错了」）
+    pub fn regex_valid(&self, query: &str) -> bool {
+        regex::Regex::new(query).is_ok()
     }
 
     /// 把 `idx` 块里 `start..end` 这段换成 `with`，不压撤销（`replace_all` 用）。
@@ -1269,17 +1333,56 @@ impl Editor {
 
     /// 与 `find_hits` 同一套匹配规则；`case_sensitive` 决定大小写。
     pub fn replace_all_with(&mut self, query: &str, with: &str, case_sensitive: bool) -> usize {
-        if self.read_only {
+        self.replace_all_opts(
+            query,
+            with,
+            FindOpts {
+                case_sensitive,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// 带开关的整篇替换。正则模式下 `with` 可写 `$1` 这类组引用。
+    pub fn replace_all_opts(&mut self, query: &str, with: &str, opts: FindOpts) -> usize {
+        if self.read_only || query.is_empty() {
             return 0;
         }
-        let hits = self.find_hits(query, case_sensitive);
-        if hits.is_empty() {
+        // 先收集「哪一段换成什么」，再倒序改：同一块里多个命中不会互相顶掉偏移
+        let mut edits: Vec<(usize, usize, usize, String)> = Vec::new();
+        if opts.regex {
+            let Ok(Some(re)) = compile_regex(query, opts) else {
+                return 0;
+            };
+            for (i, b) in self.doc.blocks.iter().enumerate() {
+                if search_skips(b.kind) {
+                    continue;
+                }
+                for caps in re.captures_iter(&b.text) {
+                    let m = caps.get(0).unwrap();
+                    if m.start() == m.end() {
+                        continue;
+                    }
+                    if opts.whole_word && !whole_word_at(&b.text, m.start(), m.end()) {
+                        continue;
+                    }
+                    let mut dst = String::new();
+                    caps.expand(with, &mut dst);
+                    edits.push((i, m.start(), m.end(), dst));
+                }
+            }
+        } else {
+            for (i, s, e) in self.find_with(query, opts) {
+                edits.push((i, s, e, with.to_string()));
+            }
+        }
+        if edits.is_empty() {
             return 0;
         }
         let before: Vec<Block> = self.doc.blocks.clone();
         let caret_before = self.caret;
-        for (idx, s, e) in hits.iter().rev() {
-            self.replace_at_raw(*idx, *s, *e, with);
+        for (idx, s, e, rep) in edits.iter().rev() {
+            self.replace_at_raw(*idx, *s, *e, rep);
         }
         self.undo_stack.push(Undo::Structure {
             start: 0,
@@ -1289,14 +1392,14 @@ impl Editor {
         });
         self.redo_stack.clear();
         self.caret = Caret {
-            block: hits[0].0,
+            block: edits[0].0,
             byte: 0,
         };
         self.anchor = None;
         for i in 0..self.doc.blocks.len() {
             self.touch(i);
         }
-        hits.len()
+        edits.len()
     }
 
     /// 把指向 `old` 的图片地址换成 `new`，返回改了几处。
@@ -3687,6 +3790,48 @@ mod tests {
         assert_eq!(e.find_hits("rust", true).len(), 1);
         assert_eq!(e.find_hits("RUST", true).len(), 1);
         assert_eq!(e.find_hits("rust", false).len(), 3);
+    }
+
+    #[test]
+    fn find_with_whole_word_and_regex() {
+        let e = Editor::from_markdown("rust rustacean Rust\n\n另一行：rust-lang\n");
+        // 全词：不吃 rustacean / rust-lang
+        let whole = e.find_with(
+            "rust",
+            FindOpts {
+                case_sensitive: false,
+                whole_word: true,
+                regex: false,
+            },
+        );
+        assert_eq!(
+            whole.len(),
+            3,
+            "rustacean 不算整词，rust-lang 的连字符算分隔：{whole:?}"
+        );
+        // 正则 + 组引用替换
+        let mut e2 = Editor::from_markdown("版本 v1.2 和 v3.4\n");
+        let n = e2.replace_all_opts(
+            r"v(\d+)\.(\d+)",
+            "$2.$1",
+            FindOpts {
+                regex: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(n, 2);
+        assert_eq!(e2.markdown().trim(), "版本 2.1 和 4.3");
+        // 写坏的正则：不命中，也不 panic
+        assert!(
+            e2.find_with(
+                "([",
+                FindOpts {
+                    regex: true,
+                    ..Default::default()
+                }
+            )
+            .is_empty()
+        );
     }
 
     #[test]

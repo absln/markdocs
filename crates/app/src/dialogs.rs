@@ -340,19 +340,46 @@ impl MarkDocs {
                     for (i, (label, snap)) in rows.iter().enumerate() {
                         let target = snap.clone();
                         let for_pick = app_for_content.downgrade();
+                        let for_diff = app_for_content.downgrade();
+                        let diff_target = snap.clone();
+                        let diff_label = label.clone();
                         list = list.child(
                             div()
                                 .id(gpui::SharedString::from(format!("md-hist-{i}")))
                                 .px_2()
                                 .py_1()
                                 .rounded(px(6.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(th().code_bg)))
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
                                         .text_base()
                                         .text_color(rgb(th().text))
                                         .child(label.clone()),
+                                )
+                                .child(
+                                    Button::new(gpui::SharedString::from(format!(
+                                        "md-hist-diff-{i}"
+                                    )))
+                                    .label(i18n::t("diff.compare"))
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            let _ = for_diff.update(cx, |app, cx| {
+                                                app.open_snapshot_diff(
+                                                    &diff_label,
+                                                    &diff_target,
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
                                 )
                                 .on_click(move |_, window, cx| {
                                     let _ = for_pick.update(cx, |app, cx| {

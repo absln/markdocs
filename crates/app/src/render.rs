@@ -2039,6 +2039,58 @@ impl Render for MarkDocs {
                                             },
                                         )),
                                 )
+                                .child(
+                                    div()
+                                        .id("md-find-word")
+                                        .occlude()
+                                        .px_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(rgb(if self.search_whole_word {
+                                            th().accent
+                                        } else {
+                                            th().code_bg
+                                        }))
+                                        .hover(|s| s.bg(rgb(th().status_sep)))
+                                        .text_xs()
+                                        .text_color(rgb(if self.search_whole_word {
+                                            th().on_accent
+                                        } else {
+                                            th().muted
+                                        }))
+                                        .child("词")
+                                        .on_click(cx.listener(
+                                            |this, _: &gpui::ClickEvent, _, cx| {
+                                                this.toggle_search_whole_word(cx);
+                                            },
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id("md-find-re")
+                                        .occlude()
+                                        .px_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(rgb(if self.search_regex {
+                                            th().accent
+                                        } else {
+                                            th().code_bg
+                                        }))
+                                        .hover(|s| s.bg(rgb(th().status_sep)))
+                                        .text_xs()
+                                        .text_color(rgb(if self.search_regex {
+                                            th().on_accent
+                                        } else {
+                                            th().muted
+                                        }))
+                                        .child(".*")
+                                        .on_click(cx.listener(
+                                            |this, _: &gpui::ClickEvent, _, cx| {
+                                                this.toggle_search_regex(cx);
+                                            },
+                                        )),
+                                )
                             })
                             .child(
                                 div()
