@@ -169,6 +169,9 @@ macOS 的 `packaging/macos/Info.plist` 不同。本地与线上因此天然同�
   `publish` 作业负责提交回默认分支。
 - 老客户端（≤0.2.2）还能从 `Cargo.toml` 的 `[workspace.package] version` 取版本，
   所以**先确认能打包，再改版本号推上去**，否则 master 一改就等于对外宣布有新版本。
+- 发版前（本地）对成书 EPUB 跑一遍官方 epubcheck：`scripts/epubcheck.ps1`。不带参数就验
+  `export_demo` 生成的样本（与出包同一份打包代码），带 `-Epub` 可验应用里导出的真实成书；
+  工具定位 `-EpubcheckJar` / `EPUBCHECK_JAR` / PATH，安装地址见脚本头注释。非零退出码＝不发货。
 ## macOS 包
 
 - runner 只能用 **`macos-15`**（Apple Silicon）和 **`macos-15-intel`**（Intel）：
