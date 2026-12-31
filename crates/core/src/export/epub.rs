@@ -273,7 +273,11 @@ fn pack_epub(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, String> {
         } else {
             CompressionMethod::Deflated
         };
-        let opts = SimpleFileOptions::default().compression_method(method);
+        // 可复现构建（golden 快照跨平台一致）：同 pack_docx，钉死 host system 与属性位。
+        let opts = SimpleFileOptions::default()
+            .compression_method(method)
+            .system(zip::System::Unix)
+            .unix_permissions(0o644);
         zip.start_file(name.as_str(), opts)
             .map_err(|e| format!("EPUB 打包失败：{e}"))?;
         zip.write_all(&data)

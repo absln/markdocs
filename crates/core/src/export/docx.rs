@@ -687,7 +687,12 @@ fn strip_wiki(raw: &str) -> String {
 fn pack_docx(entries: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, String> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, data) in entries {
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        // 可复现构建（golden 快照跨平台一致）：zip crate 默认按编译目标写 host system
+        // 与属性位（Windows=Dos+DOS 位，Unix/mac=Unix+权限位），显式钉死为 Unix+0o644。
+        let opts = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .system(zip::System::Unix)
+            .unix_permissions(0o644);
         zip.start_file(name.as_str(), opts)
             .map_err(|e| format!("DOCX 打包失败：{e}"))?;
         zip.write_all(&data)
