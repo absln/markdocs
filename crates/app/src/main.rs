@@ -4893,6 +4893,44 @@ fn main() {
                         project_words: 0,
                         project_words_at: None,
                     });
+                    // Shift+方向键扩选：在键位派发之前拦下来，用事件自带的修饰键判断，
+                    // 不依赖键位表里 `shift-*` 这类组合的匹配结果。
+                    {
+                        let v = view.clone();
+                        cx.intercept_keystrokes(move |ev, window, cx| {
+                            let k = &ev.keystroke;
+                            if !k.modifiers.shift
+                                || k.modifiers.control
+                                || k.modifiers.alt
+                                || k.modifiers.platform
+                            {
+                                return;
+                            }
+                            let step = match k.key.as_str() {
+                                "left" => -1,
+                                "right" => 1,
+                                "up" => -2,
+                                "down" => 2,
+                                _ => return,
+                            };
+                            let moved = v.update(cx, |this, cx| {
+                                if !this.focus_handle.is_focused(window) {
+                                    return false;
+                                }
+                                match step {
+                                    -1 => this.editor.move_left(true),
+                                    1 => this.editor.move_right(true),
+                                    d => this.editor.move_vertical(d / 2, true),
+                                }
+                                cx.notify();
+                                true
+                            });
+                            if moved {
+                                cx.stop_propagation();
+                            }
+                        })
+                        .detach();
+                    }
                     // 启动即探测项目根并写一次会话：只开一个文件时也要留痕，
                     // 否则「开一个文件 → 关掉 → 再双击 exe」这条最常见的路径恢复不出来
                     view.update(cx, |v, _| {

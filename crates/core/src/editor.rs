@@ -3895,6 +3895,16 @@ mod tests {
     }
 
     #[test]
+    fn shift_vertical_keeps_selection_across_blocks() {
+        let mut e = Editor::from_markdown("foo bar\n\n第二段文字\n");
+        e.set_caret(0, 3);
+        e.move_vertical(1, true);
+        let (a, h) = e.selection_range().expect("Shift+上下跨块应该有选区");
+        assert_eq!(a, Caret { block: 0, byte: 3 });
+        assert_ne!(a.block, h.block, "选区应该跨过块边界");
+    }
+
+    #[test]
     fn switching_fence_language_rewrites_the_fence_line() {
         // 只改 kind 不改原始围栏行的话，界面变了、存盘没变
         let mut e = Editor::from_markdown("```json\n{\"a\": 1}\n```\n");
