@@ -2696,6 +2696,7 @@ mod tests {
         b.images = vec![InlineImage {
             pos: "前文".len(),
             url: "a.png".into(),
+            alt: String::new(),
             size: Some((1000.0, 500.0)),
         }];
         let l = layout_block(&b, &m, &[]);
@@ -2717,6 +2718,7 @@ mod tests {
         b.images = vec![InlineImage {
             pos: "前文".len(),
             url: "a.png".into(),
+            alt: String::new(),
             size: Some((60.0, 30.0)),
         }];
         let l = layout_block(&b, &m, &[]);
@@ -2759,6 +2761,7 @@ mod tests {
         b.images = vec![InlineImage {
             pos: "前文".len(),
             url: "a.png".into(),
+            alt: String::new(),
             size: Some((600.0, 300.0)),
         }];
         let l = layout_block(&b, &m, &[]);

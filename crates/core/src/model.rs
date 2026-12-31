@@ -361,6 +361,8 @@ pub struct InlineImage {
     /// `U+FFFC` 在 `text` 中的字节位置
     pub pos: usize,
     pub url: String,
+    /// `![alt](url)` 里的 alt，写回时原样吐出
+    pub alt: String,
     /// 原始像素尺寸；None 表示宿主还没读到
     pub size: Option<(f32, f32)>,
 }
@@ -416,6 +418,8 @@ pub struct Block {
     /// 图片的原始像素尺寸 `(宽, 高)`。核心层不认识图片格式，这个值由宿主填进来；
     /// 排版只依赖它算保持比例的显示尺寸，不知道就按 2:1 估。
     pub image: Option<(f32, f32)>,
+    /// 独占一行图片的 alt 原文（`![alt](url)` 的 `alt`），写回时原样吐出
+    pub image_alt: String,
     /// 行内图片（按 `pos` 升序）
     pub images: Vec<InlineImage>,
     /// 行内公式：`U+FFFC` 在 `text` 里的字节位置 → LaTeX 源码。
@@ -455,6 +459,7 @@ impl Block {
             indent: 0,
             source: None,
             image: None,
+            image_alt: String::new(),
             images: Vec::new(),
             inline_math: Vec::new(),
             links: Vec::new(),

@@ -23,6 +23,8 @@ pub struct Inline {
     pub maths: Vec<(usize, String)>,
     /// 表格网格（只有 `BlockKind::Table` 会填）
     pub table: Option<crate::model::Table>,
+    /// 独占一行图片的 alt（只有 `BlockKind::Image` 会填，`text` 里是 URL）
+    pub image_alt: String,
 }
 
 fn push_run(runs: &mut Vec<Run>, style: Style, len: usize) {
@@ -35,10 +37,11 @@ fn push_run(runs: &mut Vec<Run>, style: Style, len: usize) {
     }
 }
 
-/// 扫描 `![alt](url)` 或 `![alt](url "title")`，返回 (URL, 消耗字节数)。
-fn scan_image(s: &str) -> Option<(String, usize)> {
+/// 扫描 `![alt](url)` 或 `![alt](url "title")`，返回 (alt, URL, 消耗字节数)。
+fn scan_image(s: &str) -> Option<(String, String, usize)> {
     debug_assert!(s.starts_with("!["));
     let close = s.find("](")?;
+    let alt = s[2..close].to_string();
     let after = &s[close + 2..];
     let end = after.find(')')?;
     let mut url = after[..end].trim();
@@ -52,7 +55,7 @@ fn scan_image(s: &str) -> Option<(String, usize)> {
     if url.is_empty() {
         return None;
     }
-    Some((url.to_string(), close + 2 + end + 1))
+    Some((alt, url.to_string(), close + 2 + end + 1))
 }
 
 /// 扫描 `[text](url)` 或 `[text](url "title")`，返回 (可见文字, URL, 消耗字节数)。
@@ -184,10 +187,11 @@ pub fn parse_with_defs(src: &str, defs: &std::collections::HashMap<String, Strin
         let rest = &src[i..];
         // 行内图片：整段吃掉，文本里换成一个对象替换字符
         if rest.starts_with("![") {
-            if let Some((url, consumed)) = scan_image(rest) {
+            if let Some((alt, url, consumed)) = scan_image(rest) {
                 images.push(InlineImage {
                     pos: text.len(),
                     url,
+                    alt,
                     size: None,
                 });
                 text.push(crate::model::OBJ_CHAR);
@@ -348,6 +352,7 @@ pub fn parse_with_defs(src: &str, defs: &std::collections::HashMap<String, Strin
         footnotes,
         maths,
         table: None,
+        image_alt: String::new(),
     }
 }
 
@@ -435,7 +440,9 @@ pub fn serialize_inline(block: &Block) -> String {
             }
             if ch == crate::model::OBJ_CHAR {
                 if let Some(img) = block.images.iter().find(|i| i.pos == p) {
-                    out.push_str("![](");
+                    out.push_str("![");
+                    out.push_str(&img.alt);
+                    out.push_str("](");
                     out.push_str(&img.url);
                     out.push(')');
                     p += ch.len_utf8();
@@ -478,10 +485,11 @@ pub fn serialize_inline(block: &Block) -> String {
     out
 }
 
-/// 解析独占一行的图片：成功返回 URL。
-pub fn parse_image_line(line: &str) -> Option<&str> {
+/// 解析独占一行的图片：成功返回 (alt, URL)。
+pub fn parse_image_line(line: &str) -> Option<(&str, &str)> {
     let rest = line.strip_prefix("![")?;
     let close = rest.find("](")?;
+    let alt = &rest[..close];
     let after = &rest[close + 2..];
     let end = after.rfind(')')?;
     if end + 1 != after.len() {
@@ -491,7 +499,7 @@ pub fn parse_image_line(line: &str) -> Option<&str> {
     if url.is_empty() {
         return None;
     }
-    Some(url)
+    Some((alt, url))
 }
 
 /// 块前缀（`# `、`- `、`> `、` ```rust `）。
@@ -615,9 +623,9 @@ pub fn serialize_block(block: &Block) -> String {
         return "---".to_string();
     }
     if block.kind == BlockKind::Image {
-        // 没编辑过的图片块走上面的 source 原样写回；走到这里说明 alt 已丢，
-        // 只能生成一个空 alt 的等价写法，路径不丢。
-        return format!("![]({})", block.text);
+        // 没编辑过的图片块走上面的 source 原样写回；走到这里按模型重新生成，
+        // alt 跟着块一起存，编辑 URL 不会把读者看的说明吃掉
+        return format!("![{}]({})", block.image_alt, block.text);
     }
     // 提示块标记行：`> [!note]`（有自定义标题就接在后面）
     if let BlockKind::Callout(k) = block.kind {
@@ -728,6 +736,7 @@ fn raw_block(line: &str) -> (BlockKind, Inline, String) {
             footnotes: Vec::new(),
             maths: Vec::new(),
             table: None,
+            image_alt: String::new(),
         },
         line.to_string(),
     )
@@ -883,6 +892,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     footnotes: Vec::new(),
                     maths: Vec::new(),
                     table: None,
+                    image_alt: String::new(),
                 };
                 // 写回时要带上收尾围栏，否则存一次文件就把代码块「打开」了
                 let mut raw = fence_raw.clone();
@@ -978,6 +988,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     footnotes: Vec::new(),
                     maths: Vec::new(),
                     table: None,
+                    image_alt: String::new(),
                 },
                 String::new(),
             ));
@@ -1050,6 +1061,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     footnotes: Vec::new(),
                     maths: Vec::new(),
                     table: None,
+                    image_alt: String::new(),
                 },
                 raw,
             ));
@@ -1081,6 +1093,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     footnotes: Vec::new(),
                     maths: Vec::new(),
                     table: None,
+                    image_alt: String::new(),
                 },
                 raw,
             ));
@@ -1098,6 +1111,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     footnotes: Vec::new(),
                     maths: Vec::new(),
                     table: None,
+                    image_alt: String::new(),
                 },
                 line.to_string(),
             ));
@@ -1105,7 +1119,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
         }
 
         // 独占一行的图片：![alt](url)
-        if let Some(url) = parse_image_line(line.trim()) {
+        if let Some((alt, url)) = parse_image_line(line.trim()) {
             out.push((
                 BlockKind::Image,
                 Inline {
@@ -1116,6 +1130,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     footnotes: Vec::new(),
                     maths: Vec::new(),
                     table: None,
+                    image_alt: alt.to_string(),
                 },
                 line.to_string(),
             ));
@@ -1145,6 +1160,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     footnotes: Vec::new(),
                     maths: Vec::new(),
                     table: Some(table),
+                    image_alt: String::new(),
                 },
                 raw,
             ));
@@ -1174,6 +1190,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     footnotes: vec![(0, 0, label)],
                     maths: Vec::new(),
                     table: None,
+                    image_alt: String::new(),
                 },
                 line.to_string(),
             ));
@@ -1190,6 +1207,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                     footnotes: Vec::new(),
                     maths: Vec::new(),
                     table: None,
+                    image_alt: String::new(),
                 },
                 line.to_string(),
             ));
@@ -1218,6 +1236,7 @@ pub fn parse_document(src: &str) -> Vec<(BlockKind, Inline, String)> {
                 footnotes: Vec::new(),
                 maths: Vec::new(),
                 table: None,
+                image_alt: String::new(),
             },
             fence_raw,
         ));
@@ -1606,6 +1625,23 @@ mod tests {
     }
 
     #[test]
+    fn image_alt_survives_round_trip() {
+        // 块级图片：编辑过 URL（source 已丢）后写回仍要带上 alt
+        let mut b = crate::model::Block::new(1, BlockKind::Image, "./images/a.png");
+        b.image_alt = "封面".to_string();
+        assert_eq!(serialize_block(&b), "![封面](./images/a.png)");
+
+        // 行内图片同理
+        let i = parse("见 ![插图](b.png) 一张");
+        assert_eq!(i.images.len(), 1);
+        assert_eq!(i.images[0].alt, "插图");
+        let mut b = crate::model::Block::new(2, BlockKind::Paragraph, i.text);
+        b.runs = i.runs;
+        b.images = i.images;
+        assert_eq!(serialize_block(&b), "见 ![插图](b.png) 一张");
+    }
+
+    #[test]
     fn unknown_reference_label_stays_literal_text() {
         let i = parse("[没有定义][nope]");
         assert!(i.links.is_empty());
@@ -1887,7 +1923,8 @@ mod tests {
         // 行内出现的图片语法不当成块级图片
         assert!(parse_image_line("正文里 ![](a.png) 不是块").is_none());
         assert!(parse_image_line("![]()").is_none());
-        assert_eq!(parse_image_line("![](a.png)"), Some("a.png"));
+        assert_eq!(parse_image_line("![](a.png)"), Some(("", "a.png")));
+        assert_eq!(parse_image_line("![封面](a.png)"), Some(("封面", "a.png")));
     }
 
     #[test]

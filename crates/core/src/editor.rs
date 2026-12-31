@@ -141,6 +141,7 @@ impl Editor {
             // 导出的 HTML 也就没有 `#fn-x` 可指（视图层自己另拷了一份，所以界面看不出来）
             b.footnotes = inl.footnotes;
             b.table = inl.table;
+            b.image_alt = inl.image_alt;
             // 围栏的语言名单独记一份：`Lang` 只有 5 档，`json`/`sql` 都会落到 Other
             b.fence_info = if matches!(kind, BlockKind::CodeFence(_)) {
                 crate::model::fence_info_of_raw(&raw)
@@ -924,6 +925,7 @@ impl Editor {
                     moved.push(crate::model::InlineImage {
                         pos: im.pos - at,
                         url: im.url.clone(),
+                        alt: im.alt.clone(),
                         size: im.size,
                     });
                     false
