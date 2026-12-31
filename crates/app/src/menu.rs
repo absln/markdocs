@@ -508,7 +508,7 @@ const fn edit_sep(shortcut: &'static str, action: MenuAction) -> Entry {
 
 const EDIT_ENTRIES: &[Entry] = &[
     edit("Ctrl+Z", MenuAction::Undo),
-    edit("Ctrl+Shift+Z", MenuAction::Redo),
+    edit("Ctrl+Y / Ctrl+Shift+Z", MenuAction::Redo),
     // 剪贴板：gpui 不管这几个键，得自己接（见 clipboard.rs）
     edit_sep("Ctrl+C", MenuAction::Copy),
     edit("Ctrl+X", MenuAction::Cut),

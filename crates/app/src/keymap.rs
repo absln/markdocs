@@ -907,9 +907,24 @@ pub(crate) fn bind_all(cx: &mut App) {
             list.push(kb);
         }
     }
+    // 写死别名：不进设置页、不受改键影响；用户把同一个键派给别的动作时让位
+    {
+        let map = overrides().lock().unwrap().clone();
+        for keys in ALIASES {
+            if map.values().any(|k| k.eq_ignore_ascii_case(keys)) {
+                continue;
+            }
+            if let Ok(kb) = KeyBinding::load(keys, Box::new(Redo), None, false, None, cx) {
+                list.push(kb);
+            }
+        }
+    }
     cx.clear_key_bindings();
     cx.bind_keys(list);
 }
+
+/// Ctrl+Y 与 Ctrl+Shift+Z 同为重做（Windows 习惯）。
+const ALIASES: &[&str] = &["ctrl-y"];
 
 #[cfg(test)]
 mod tests {
@@ -926,6 +941,17 @@ mod tests {
                 assert!(!b.label.is_empty(), "{} 没有文案键", b.id);
                 assert_ne!(i18n::t(b.label), "?", "{} 的文案键不存在", b.label);
             }
+        }
+    }
+
+    /// 别名键不能和表里的默认键相同，否则按一下会触发两个动作
+    #[test]
+    fn aliases_do_not_collide_with_defaults() {
+        for a in ALIASES {
+            assert!(
+                BINDS.iter().all(|b| !b.default.eq_ignore_ascii_case(a)),
+                "别名 {a} 与表内默认键相同"
+            );
         }
     }
 
