@@ -57,7 +57,7 @@
 | --- | --- | --- |
 | - [x] 建 `examples/fuzz_edit`：随机编辑 / 撤销 / 往返的不变量检查，挂进 `ci.yml`（CI 跑 2 万步，本机 10 万步）。落地时修出三处真缺陷：链接/图片/公式/脚注位置不随编辑维护、序列化与排版越界切片、光标越界退格。仍遗留：10 万步下会撞到「代码块语言标记丢失」，记为已知问题 | G1 / L | — |
 | - [x] `scripts/epubcheck.ps1`：发版前对成书 EPUB 跑官方 epubcheck（本地装工具，CI 可选跑）。不带 `-Epub` 时用 `export_demo`（与出包同一份 `build_bundle(Target::Epub)` 代码）生成样本 EPUB 再验；带 `-Epub` 可验应用里导出的真实成书。epubcheck 定位支持 `-EpubcheckJar` / `EPUBCHECK_JAR` / PATH（fat jar、官方解包目录、包装命令三种形态都认）；校验前把成书复制成 ASCII 文件名暂存，规避 PowerShell→Java 的代码页乱码。2026-12-31 已用官方 5.4.0 实测通过 | G5 / S | — |
-| - [x] 五种导出产物 golden 快照：`crates/core/tests/export_golden.rs` 钉住单篇 HTML / 打印页 HTML / Word / EPUB / 静态站的文件清单哈希，随 `cargo test` 跑；产物时间戳由 `SOURCE_DATE_EPOCH` 钉死，改基准用 `UPDATE_GOLDEN=1 cargo test -p markdocs-core --test export_golden` | G5 / M | — |
+| - [x] 五种导出产物 golden 快照：`crates/core/tests/export_golden.rs` 钉住单篇 HTML / 打印页 HTML / Word / EPUB / 静态站的文件清单哈希，随 `cargo test` 跑；产物时间戳由 `SOURCE_DATE_EPOCH` 钉死，zip 头的 host system 与属性位显式钉死为 Unix+0o644（2026-12-31 修：zip crate 默认按编译目标写这些字段，Windows 生成的 docx/epub 与 Linux/mac 字节不同，ubuntu/macos 腿必红）；改基准用 `UPDATE_GOLDEN=1 cargo test -p markdocs-core --test export_golden` | G5 / M | — |
 | - [x] 大纲折叠 + 拖整节搬家——节折叠落地为「标题自己带折叠态 + 被藏块不进排版」：`Editor.folded_sections` 记折起的标题，`LayoutCache.hidden` 让被藏的块高度归零，大纲面板与正文共用同一份折叠态（点任一侧箭头两边一起收 / 展，光标走进被藏的节自动展开）；代码块折叠仍是独立的 `LayoutCache.folded` + `folds.rs` 持久化。整节移动（`editor.move_section(±1)`）已在，入口走右键菜单，拖拽手势留 1.x | G8 / L | — |
 | - [x] 块上下「+」插空行、段落抓手——2026-12-31 评审决定**移出 1.0**（纯视图增强，不绑数据/性能承诺），已记入 `ROADMAP.md`，1.x 视需求做 | G8 / M | — |
 | - [x] 发 0.5.0：CHANGELOG（含「已知问题」栏目）+ 本清单状态列勾选 + tag/CI/latest.json 六资产核对。0.5.1 同口径发出（按节折叠 + 导出产物 golden 快照） | 流程 / S | 上五条 |
