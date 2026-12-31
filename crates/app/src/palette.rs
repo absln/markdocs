@@ -51,6 +51,8 @@ pub struct Palette {
     pub backlinks_open: bool,
     pub backlinks: Vec<(PathBuf, usize, String)>,
     pub backlink_cur: usize,
+    /// 未链接的提及（正文提到名字但没写成 `[[双链]]`）
+    pub mentions: Vec<(PathBuf, usize, String)>,
     /// 上次扫描复用了多少条缓存（诊断用：全复用说明一次盘都没读）
     pub reused: usize,
     /// 缓存目录覆盖（默认 `%APPDATA%\MarkDocs\index`；测试用）
@@ -136,6 +138,24 @@ impl Palette {
                 continue;
             };
             self.backlinks.push((f.path.clone(), b.line, b.text));
+        }
+    }
+
+    /// 未链接的提及：提到了本文名字却没写成双链的那些行
+    pub fn load_mentions(&mut self, doc: &Path) {
+        self.mentions.clear();
+        let Some(idx) = self.index.as_ref() else {
+            return;
+        };
+        let Some(stem) = doc.file_stem().map(|s| s.to_string_lossy().to_string()) else {
+            return;
+        };
+        let skip = idx.index_of(doc);
+        for b in idx.unlinked_mentions(&stem, skip) {
+            let Some(f) = idx.files.get(b.file) else {
+                continue;
+            };
+            self.mentions.push((f.path.clone(), b.line, b.text));
         }
     }
 

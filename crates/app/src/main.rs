@@ -1164,11 +1164,13 @@ impl MarkDocs {
             self.palette.sync_doc(&p);
         }
         self.palette.load_backlinks(&p);
+        self.palette.load_mentions(&p);
         self.palette.backlinks_open = true;
         let n = self.palette.backlinks.len();
-        self.status = Some(match n {
-            0 => "没有其他笔记引用本文".to_string(),
-            _ => format!("反链 {n} 处 · ↑↓ 选 · Enter 打开 · Esc 关闭"),
+        let m = self.palette.mentions.len();
+        self.status = Some(match (n, m) {
+            (0, 0) => "没有其他笔记引用本文".to_string(),
+            _ => format!("反链 {n} 处 · 未链接提及 {m} 处 · ↑↓ 选 · Enter 打开 · Esc 关闭"),
         });
         cx.notify();
     }

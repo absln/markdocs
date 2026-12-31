@@ -491,6 +491,51 @@ impl WorkspaceIndex {
         out
     }
 
+    /// 未链接的提及：正文里提到了这个名字，但那一行没有写成指向它的 `[[双链]]`。
+    ///
+    /// `skip` 与反链同义（当前文件自身不参与）。行内只要已经用 `[[名字]]`
+    /// 指过来就当已链接，不重复报。
+    pub fn unlinked_mentions(&self, name: &str, skip: Option<usize>) -> Vec<Backlink> {
+        let want = name.trim().trim_end_matches(".md").to_string();
+        if want.is_empty() {
+            return Vec::new();
+        }
+        let lower = want.to_lowercase();
+        let mut out: Vec<Backlink> = Vec::new();
+        for (i, f) in self.files.iter().enumerate() {
+            if Some(i) == skip {
+                continue;
+            }
+            for (ln, line) in f.text.lines().enumerate() {
+                if !line.to_lowercase().contains(&lower) {
+                    continue;
+                }
+                // 这一行已经用 `[[…]]` 指过来了就不再算「未链接」：
+                // 目标常写成 `01-旧桥` 而提及词是 `旧桥`，所以按包含关系认
+                let linked = f.wikis.iter().any(|(w_ln, target)| {
+                    if *w_ln != ln {
+                        return false;
+                    }
+                    let t = target.trim().trim_end_matches(".md").to_lowercase();
+                    !t.is_empty() && (t == lower || t.contains(&lower) || lower.contains(&t))
+                });
+                if linked {
+                    continue;
+                }
+                let mut text = line.trim_start().to_string();
+                if text.chars().count() > 80 {
+                    text = text.chars().take(80).collect::<String>() + "…";
+                }
+                out.push(Backlink {
+                    file: i,
+                    line: ln,
+                    text,
+                });
+            }
+        }
+        out
+    }
+
     /// 某个文件在索引里的下标（按路径比，用于 `backlinks(skip)`）
     pub fn index_of(&self, path: &Path) -> Option<usize> {
         self.files.iter().position(|f| f.path == path)
@@ -969,6 +1014,23 @@ mod tests {
             "不 skip 时自己也是引用者"
         );
         assert_eq!(idx.backlinks("不存在", None).len(), 0);
+    }
+
+    #[test]
+    fn unlinked_mentions_skip_lines_that_already_link() {
+        let idx = WorkspaceIndex::build(vec![
+            entry("01-旧桥.md", "# 旧桥\n"),
+            entry(
+                "02-索引.md",
+                "# 索引\n\n关于旧桥的一段闲话\n\n见 [[01-旧桥]]。\n",
+            ),
+        ]);
+        let m = idx.unlinked_mentions("旧桥", Some(0));
+        assert_eq!(m.len(), 1, "已写成双链的那行不报：{m:?}");
+        assert!(m[0].text.contains("闲话"));
+        assert_eq!(m[0].line, 1, "text 里空行被跳过，所以是第 1 行");
+        // 自己提自己不算
+        assert!(idx.unlinked_mentions("索引", Some(1)).is_empty());
     }
 
     #[test]

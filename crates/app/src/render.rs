@@ -1897,6 +1897,70 @@ impl Render for MarkDocs {
                         }));
                     panel = panel.child(row);
                 }
+                // 未链接的提及：同一个列表样式，点了直接开那份文件
+                let mentions = self.palette.mentions.clone();
+                if !mentions.is_empty() {
+                    panel = panel.child(
+                        div()
+                            .pt_2()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_sm().text_color(rgb(th().muted)).child("未链接"))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .text_color(rgb(th().text))
+                                    .child(format!("{} 处提及", mentions.len())),
+                            ),
+                    );
+                    for (i, (path, line, snip)) in mentions.into_iter().enumerate() {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        panel = panel.child(
+                            div()
+                                .id(format!("md-mention-{i}"))
+                                .flex()
+                                .flex_col()
+                                .px_2()
+                                .py_1()
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(th().code_bg)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .text_color(rgb(th().muted))
+                                                .child(name),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(th().muted))
+                                                .child(format!("第 {} 行", line + 1)),
+                                        ),
+                                )
+                                .child(div().text_xs().text_color(rgb(th().muted)).child(snip))
+                                .on_click(cx.listener(
+                                    move |this, _: &gpui::ClickEvent, window, cx| {
+                                        let p = this.palette.mentions.get(i).map(|m| m.0.clone());
+                                        if let Some(target) = p {
+                                            this.palette.backlinks_open = false;
+                                            this.open_path(&target, window, cx);
+                                        }
+                                    },
+                                )),
+                        );
+                    }
+                }
                 div()
                     .absolute()
                     .inset_0()
