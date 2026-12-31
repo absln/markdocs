@@ -122,6 +122,21 @@ git tag -a v0.1.4 -m "MarkDocs 0.1.4"
 git push origin v0.1.4
 ```
 
+**tag 必须打在已推送的主线提交上**（0.4.0、0.5.0 两版都栽过：本地一条没同步 master 的旧线打了 tag，
+同一批提交在两条线上各一份，tag 长在死线上）。纪律只有两条：
+
+- 打 tag 前先 `git pull --rebase origin master`，确认 `git log --oneline -1` 就是刚推上去的发布提交；
+- 发版收尾核对一次全量 tag 都在主线上，长了分叉立刻重指（重指只改指针，
+  GitHub Release 资产与客户端都不受影响）：
+
+```powershell
+git fetch origin --tags
+git tag --list "v*" | ForEach-Object {
+  git merge-base --is-ancestor $_ origin/master
+  if ($LASTEXITCODE -ne 0) { Write-Host "不在主线上: $_" }
+}
+```
+
 `release.yml` 收到 `v*` tag 后：六条腿各编各的包并上传 artifact，三段 `publish` 依次把已产出
 的资产发到 GitHub Release、同步到 CNB Release、提交清单回默认分支。
 本地不再需要（也没有）出包脚本，要本地产物就直接 `cargo build --release` 手动打包。
