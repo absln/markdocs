@@ -410,7 +410,20 @@ pub fn serialize_inline(block: &Block) -> String {
         if end <= acc {
             continue;
         }
-        out.push_str(&r.style.open_markers());
+        // code run 的内容里出现字面反引号：单反引号 span 表示不了它，硬写会把
+        // 标记和字面字符叠在一起（行首凑够三个就是围栏头，重析整段被吞）。
+        // 降级为正文写出（反引号转义），宁丢样式不丢字。
+        // 脏数据的 acc/end 可能落在字符中间，用 get 探测、切不动就按原样写。
+        let degraded = r.style.code && text.get(acc..end).is_some_and(|seg| seg.contains('`'));
+        let mstyle = if degraded {
+            Style {
+                code: false,
+                ..r.style
+            }
+        } else {
+            r.style
+        };
+        out.push_str(&mstyle.open_markers());
         let mut p = acc;
         while p < end {
             for l in &block.links {
@@ -471,8 +484,8 @@ pub fn serialize_inline(block: &Block) -> String {
             }
             // 字面反引号转义：正文里的 ` 若原样写出，重解析会把它当成 code span 的
             // 开头（成对时）或围栏头的一部分（行首凑够三个时），整段语义漂移。
-            // code run 内容里的 ` 属脏数据，原样保留（转义在 span 内反而是字面量）。
-            if ch == '`' && !r.style.code {
+            // 普通字符一律转义；被降级的 code run 也按正文转义。
+            if ch == '`' && (!r.style.code || degraded) {
                 out.push_str("\\`");
             } else {
                 out.push(ch);
@@ -498,7 +511,7 @@ pub fn serialize_inline(block: &Block) -> String {
                 }
             }
         }
-        out.push_str(&r.style.close_markers());
+        out.push_str(&mstyle.close_markers());
         acc = end;
     }
     out

@@ -179,65 +179,11 @@ fn main() {
         // 每 500 步验一次：序列化 → 重新解析 → 再序列化。
         // 空行（表格、分隔线前后那种）与占位符行会被规范化，属于设计内的折叠；
         // 这里守的是**正文一个字都不能变**：三轮的用户可见行必须完全一致。
-        if std::env::var("FUZZ_SNAP").is_ok() && (22490..=23000).contains(&step) {
-            let fences: Vec<String> = ed
-                .doc
-                .blocks
-                .iter()
-                .enumerate()
-                .filter(|(_, b)| matches!(b.kind, BlockKind::CodeFence(_)))
-                .map(|(i, b)| {
-                    format!(
-                        "block#{i} kind={:?} text={:?} fence_info={:?} raw_head={:?}",
-                        b.kind,
-                        b.text,
-                        b.fence_info,
-                        b.source.as_deref().map(|s| &s[..s.len().min(30)])
-                    )
-                })
-                .collect();
-            eprintln!("== step {step} op {op}\n{}", fences.join("\n"));
-        }
         if step % 500 == 0 {
             let t1 = ed.document_text();
             let t2 = Editor::from_markdown(&t1).document_text();
             let t3 = Editor::from_markdown(&t2).document_text();
             if strip(&t1) != strip(&t2) {
-                for li in 3080..3090.min(t1.lines().count()) {
-                    eprintln!("t1 行{li}: {:?}", t1.lines().nth(li));
-                }
-                for (li, line) in t2.lines().enumerate() {
-                    if line.contains("```") {
-                        eprintln!("t2 行{li}: {line:?}");
-                    }
-                }
-                for (i, b) in ed.doc.blocks.iter().enumerate() {
-                    if b.text.contains("码`abc-")
-                        || b.text.contains("```")
-                        || b.fence_info.is_some()
-                    {
-                        eprintln!(
-                            "块#{i} kind={:?} fence_info={:?} src={:?} text={:?}",
-                            b.kind,
-                            b.fence_info,
-                            b.source.as_deref().map(|s| &s[..s.len().min(50)]),
-                            b.text
-                        );
-                    }
-                }
-                {
-                    let rd = Editor::from_markdown(&t1);
-                    for (i, b) in rd.doc.blocks.iter().enumerate() {
-                        if b.text.contains("码`abc-") || b.fence_info.is_some() {
-                            eprintln!(
-                                "重析块#{i} kind={:?} fence_info={:?} text_head={:?}",
-                                b.kind,
-                                b.fence_info,
-                                &b.text[..b.text.len().min(60)]
-                            );
-                        }
-                    }
-                }
                 fail("重新解析后正文变了", step, &strip(&t1), &strip(&t2));
             }
             if strip(&t2) != strip(&t3) {

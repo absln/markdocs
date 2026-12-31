@@ -3386,19 +3386,19 @@ fn restyle_range(block: &mut Block, from: usize, to: usize, style: Style) {
         let o_start = pos.max(from);
         let o_end = r_end.min(to);
         if o_start > pos {
-            runs.push(Run {
+            runs.push(crate::model::Run {
                 len: o_start - pos,
                 style: r.style,
             });
         }
         if o_end > o_start {
-            runs.push(Run {
+            runs.push(crate::model::Run {
                 len: o_end - o_start,
                 style,
             });
         }
         if r_end > o_end {
-            runs.push(Run {
+            runs.push(crate::model::Run {
                 len: r_end - o_end,
                 style: r.style,
             });
@@ -3471,6 +3471,27 @@ mod tests {
         let out = e.markdown(); // 修复前：text[1..] 非边界切片 panic
         for ch in "中文链接尾".chars() {
             assert!(out.contains(ch), "每个字都得活下来，缺了 {ch}：{out}");
+        }
+    }
+
+    /// 正文里的字面反引号必须能原样活过「保存 → 重开」：序列化转义成 `` \` ``，
+    /// 解析侧还原。修复前 `` \`x\` `` 重析被当成 code span，反引号凭空消失；
+    /// code span 里打 ` 会与标记叠出 ```` ``` ````，行首凑够三个整段被吞进代码块。
+    #[test]
+    fn literal_backticks_survive_save_and_reopen() {
+        let src = "前`码`后\n\n正文里的反引号\n";
+        let mut e = Editor::from_markdown(src);
+        // 在 code span 内（码 后面）插入字面 `` \`x\` ``：旧路径会叠出 ``` 开头的行
+        e.set_caret(0, 7);
+        e.insert_text("`x`");
+        let t1 = e.markdown();
+        let t2 = Editor::from_markdown(&t1).markdown();
+        let t3 = Editor::from_markdown(&t2).markdown();
+        assert_eq!(t1, t2, "一次往返不许变：{t1:?} → {t2:?}");
+        assert_eq!(t2, t3, "二次往返不许变");
+        // 反引号字符都还在
+        for (name, t) in [("t1", &t1), ("t2", &t2)] {
+            assert!(t.matches('`').count() >= 2, "{name} 反引号丢了：{t:?}");
         }
     }
 
