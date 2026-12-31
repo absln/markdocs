@@ -2,6 +2,10 @@
 
 版本号跟着 `Cargo.toml` 走，按 [SemVer](https://semver.org/lang/zh-CN/)：`0.x` 阶段认为「已能日常使用」才发 `1.0`。
 
+## 0.3.28（2026-12-31）
+
+- **重做键**：重做改为 Ctrl + Y，和撤销的 Ctrl + Z 成对；Ctrl + Shift + Z 仍然可用。
+
 ## 0.3.27（2026-12-31）
 
 - **重做键**：Ctrl + Y 现在也能重做，和原来的 Ctrl + Shift + Z 一样。

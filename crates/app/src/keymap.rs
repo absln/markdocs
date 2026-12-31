@@ -122,14 +122,9 @@ pub(crate) const BINDS: &[Bind] = &[
     b("undo", "cfg.sc.edit", "menu.undo", "ctrl-z", true, || {
         Box::new(Undo) as Box<dyn Action>
     }),
-    b(
-        "redo",
-        "cfg.sc.edit",
-        "menu.redo",
-        "ctrl-shift-z",
-        true,
-        || Box::new(Redo) as Box<dyn Action>,
-    ),
+    b("redo", "cfg.sc.edit", "menu.redo", "ctrl-y", true, || {
+        Box::new(Redo) as Box<dyn Action>
+    }),
     b("find", "cfg.sc.edit", "menu.find", "ctrl-f", true, || {
         Box::new(Find) as Box<dyn Action>
     }),
@@ -923,8 +918,8 @@ pub(crate) fn bind_all(cx: &mut App) {
     cx.bind_keys(list);
 }
 
-/// Ctrl+Y 与 Ctrl+Shift+Z 同为重做（Windows 习惯）。
-const ALIASES: &[&str] = &["ctrl-y"];
+/// 重做的固定别名键，不进设置页、不占默认键的位置。
+const ALIASES: &[&str] = &["ctrl-shift-z"];
 
 #[cfg(test)]
 mod tests {
