@@ -2,18 +2,18 @@
   "schema": 1,
   "releases": [
     {
-      "version": "0.5.0",
-      "date": "2026-12-31T14:12:27Z",
+      "version": "0.4.0",
+      "date": "2026-12-31T14:15:34Z",
       "assets": [
         {
-          "name": "MarkDocs-0.5.0-win64-arm64.zip",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.5.0/MarkDocs-0.5.0-win64-arm64.zip",
-          "digest": "sha256:f3006608f3414e8661c37d79a98dda98ef896a71d04df0a0b66999b503a13821"
+          "name": "MarkDocs-0.4.0-win64-arm64.zip",
+          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.4.0/MarkDocs-0.4.0-win64-arm64.zip",
+          "digest": "sha256:27d705682d9457710d35ab732cb662cf42f3d27a3cdc36767fbef774ea7e4bf5"
         },
         {
-          "name": "MarkDocs-0.5.0-win64.zip",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.5.0/MarkDocs-0.5.0-win64.zip",
-          "digest": "sha256:d08fb0ee8f28ef1ee8b8edee4670dbf03725f32be8c4cf39f8b8f667cee14415"
+          "name": "MarkDocs-0.4.0-win64.zip",
+          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.4.0/MarkDocs-0.4.0-win64.zip",
+          "digest": "sha256:c512e783ed5a97de05f9021aed99e132f3f9eee8378e61d66c31f1dedb1fdf58"
         }
       ]
     }
