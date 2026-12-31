@@ -20,7 +20,7 @@ crates/core/          编辑器内核库（可单测、可基准，20 万行级�
   editor.rs           光标、选区、输入、撤销、IME 组合
   cache.rs            解析缓存：路径 + 大小 + mtime → 块树（进程内 LRU，最多 8 份）
   math.rs             行间公式：LaTeX 子集解析 + TeX 盒子模型排版
-  mermaid.rs          Mermaid flowchart 子集：解析 + 分层布局（不跑外部渲染器）
+  mermaid/            Mermaid 九种图：解析 + 分层布局（不跑外部渲染器）
   import.rs           Word(.docx) / PDF / HTML → Markdown
   index.rs            项目索引、快速打开、双链解析、反链、改名保引用
   project.rs          project.md 项目根、图片按项目根解析
@@ -339,9 +339,9 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\你的.md
   光标进公式块就退回显示 LaTeX 源码（和其他块「光标处语法显形」一致），移开又变回公式；模型里 `text` 只存剥掉 `$$` 的源码，没编辑过的块写回一字节不差。
 - **行内公式 `$…$`**：和行内图片同一套做法——`text` 里落一个 `U+FFFC`，源码进旁表 `Block.inline_math`，所以偏移量、光标、选区、撤销都不需要第二套坐标；序列化时把对象字符还原成 `$源码$`。
   排版时 `math::parse` + `math::layout` 拿到宽高，当作一个「不可拆的对象」参与行宽累计：放得下就跟文字同 baseline 挤在一行，放不下先断行；行高按公式的 asc+desc 涨（上限 2.4 倍行高，避免一个 `\frac` 把整段撑开）。
-  识别规则刻意保守：`$$` 拒（那是块级）、`$ ` 开头拒、`x$ ` 结尾拒、跨行拒、空内容拒、`\` 转义跳过——所以「花了 $5 元」「$x` 这种误判不会发生（单测 `inline_math_rejects_lookalikes`）；带态维护另有一份 `inline_math_roundtrips_and_follows_edits` 管「打一个字公式右移、删掉区间就丢弃」。导出 HTML 时不渲染成图，原样吐回 `$…$` 交给页面自己挂 MathJax。
-- **Mermaid 流程图**：` ```mermaid ` 代码块不再是代码——有把握解析就画成图，解析不了（`sequenceDiagram`、写坏了）就照原样当代码块显示，**绝不吞内容**。
-  同样不跑外部进程：`crates/core/src/mermaid.rs` 自己解析 + 自己布局。解析器认得 `graph/flowchart TD|TB|BT|LR|RL`、四种节点形状（`[]` 矩形、`()` 圆角、`{}` 菱形、`(())` 圆，外加 `>]` 尖角）、六种边（`-->` / `---` / `-.->` / `-.-` / `==>` / `===`）、边标签（`-->|文字|` 与 `A -- 文字 --> B`）、`<br/>` 换行；`subgraph` / `classDef` / `style` / `click` 这些装饰语句直接跳过。
+  识别规则刻意保守：`$$` 拒（那是块级）、`$ ` 开头拒、`x$ ` 结尾拒、跨行拒、空内容拒、`\` 转义跳过——所以「花了 $5 元」「$x` 这种误判不会发生（单测 `inline_math_rejects_lookalikes`）；带态维护另有一份 `inline_math_roundtrips_and_follows_edits` 管「打一个字公式右移、删掉区间就丢弃」。导出 HTML 时原样吐回 `$…$`——导出页内置的 KaTeX 只配了 `\(...\)` / `\[...\]` 分隔符，所以行内 `$` 在导出页里仍是原文（行间公式不受影响）。
+- **Mermaid 图**：` ```mermaid ` 代码块不再是代码——有把握解析就画成图，写坏了就照原样当代码块显示，**绝不吞内容**。
+  同样不跑外部进程：`crates/core/src/mermaid/` 自己解析 + 自己布局，认得 `graph/flowchart`、时序图、类图、状态图（v1/v2）、ER 图、甘特、思维导图、旅程、饼图九种。flowchart 支持四种节点形状（`[]` 矩形、`()` 圆角、`{}` 菱形、`(())` 圆，外加 `>]` 尖角）、六种边（`-->` / `---` / `-.->` / `-.-` / `==>` / `===`）、边标签（`-->|文字|` 与 `A -- 文字 --> B`）、`<br/>` 换行，`subgraph` 分组画成虚线框；`classDef` / `style` / `click` / `linkStyle` 这类装饰语句仍直接跳过。
   布局是「最长路径分层 + 层内居中」：每条边的目标层 = 源层 + 1（取最大，环形图靠迭代上限收敛），层沿主轴累加、层内沿副轴排开；`BT` / `RL` 靠**层序反转**实现，不镜像坐标（镜像会把字也翻过去）。边走正交折线：出口 → 半空 → 入口，**中间层挡着别的节点时自动绕到那一摞的上边或下边**（否则线会穿框、标签会压在别人的字上），标签贴在「离目标最近的那段长线」中间。
   视图层只搬东西：闭合形/折线交给 `PathBuilder`（`stroke` 描边、箭头三角 `fill`），文字按基线 `shape_line`。踩到的坑：`window.paint_path` 只能在 paint 阶段调用（在 prepaint 里调会 panic「this method can only be called during paint」），所以 `Path` 先在 prepaint 里 build 好、存进 `PrepaintState.paths`，paint 时按「底色 → 线 → 文字」的顺序刷。
   画成图的块**不再画代码块头部条**（那条「mermaid · 6 行」压在图上，看着像渲染失败），光标进去退回源码时才出现，和普通代码块一样能换语言、能折叠。
@@ -371,10 +371,10 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\你的.md
 - 输入法组合串只加宽度、不参与折行：拼音长到超过版心时会向右溢出（正常拼音很短，没为此再拆一层断行逻辑）；候选窗位置用的是上一帧 `prepaint` 记下的光标矩形，所以窗口刚滚动完、还没重绘的那一瞬间会偏一帧。
 - 导入只做「结构保真」：docx 不读 `w:styles.xml` 的样式继承（默认字体/字号）、不转页眉页脚/批注/文本框/OMML 公式/脚注，中文编号（`一、`/`（1）`）一律写成 `1. 2.`，表格单元格里不做行内样式；PDF 只有文本层，标题一律 `##`、表格拍平成一行行文字、粗斜体丢失；HTML 不跑 CSS（`display:none` 的内容也会被转出来，`<span style>` 里的粗斜体认不出来）。
 - 代码块着色是词法级：多行字符串、宏、泛型嵌套这类上下文相关的东西不保证正确。
-- 公式只认上面列的 LaTeX 子集：`\begin{aligned}` 之类的环境、`\hat{}`/`\bar{}`/`\vec{}` 重音都不支持，`\left(`/`\right)` 也不会自动长高（只当普通括号）；导出 HTML 时公式写成 `<div class="math">\[…\]</div>`，需要在页面里自己挂 MathJax/KaTeX 才会渲染。
+- 公式只认上面列的 LaTeX 子集：`\begin{aligned}`/`cases`/矩阵等多行环境、`\hat{}`/`\bar{}`/`\vec{}` 重音、`\left(…\right)` 随内容自动伸缩都已支持，子集之外的命令不保证渲染；导出 HTML 时行间公式写成 `<div class="math">\[…\]</div>`，页面已内置 KaTeX（走 CDN，没网时退化成原文）直接渲染；行内公式仍原样吐回 `$…$`，导出页 KaTeX 只认 `\(...\)` 分隔符，行内 `$` 不渲染。
 - 解析缓存只在**当前进程内**有效（不做磁盘序列化）：重启后第一次打开同一份文件仍然是完整解析。块树字段多，落盘格式的维护成本比它省下的时间贵，而且那时系统文件缓存已经热了。
 - 图片逐帧解码没有做后台线程：解码仍在本帧的 `prepaint` 里完成，只是每帧限量一张。所以「一屏 30 张大图」全部出齐要 30 帧（约半秒），期间位置留着占位框而不是空白跳版。
-- Mermaid 只做 flowchart：`sequenceDiagram` / `classDiagram` / `gantt` / `pie` / `stateDiagram` 都不认（会退回显示源码），`subgraph` 分组、`classDef` 配色、点击跳转也不支持；图宽超过版心不缩放（会溢出），不导出到 HTML（导出时仍按代码块写 `<pre>`）。
+- Mermaid 已支持 flowchart / 时序 / 类图 / 状态图（v1/v2）/ ER / 甘特 / 思维导图 / 旅程 / 饼图九种，`subgraph` 分组画虚线框；`classDef` / `style` / `click` 等装饰语句仍跳过（配色与点击跳转不生效）；图宽超过版心不缩放（会溢出）。导出 HTML 时交给页面内置的 mermaid 前端脚本画图；EPUB 包内没有脚本，仍按代码块输出源码。
 - `Ctrl+S` 的物理按键路径没在本机做过自动化验证（Windows 前台锁定，脚本抢不到焦点），但按键映射与"序列化 → 写盘"这条链路已由 `examples/roundtrip` 覆盖。
 - 中文排版微调只压**收尾类**标点（`，。、；：！？）》」`）：开引号/开括号要压左侧，那需要移动字形本身而不是改推进宽度，暂不做；标点挤压在行末也照压（行末半格空白没人看得见，所以没做特例）。
 - 文件关联的最后一公里在系统那边：`.md` 若已有 `UserChoice`（本机是 Typora），`--register` 只能把我们写进「打开方式」列表并给出提示，真要顶掉得用户自己 `--take-over` 或在设置里改——那个键带系统哈希，第三方写会被判篡改。
@@ -388,6 +388,5 @@ $env:MARKDOCS_CARET="2:25"; .\target\debug\markdocs-app.exe .\你的.md
 
 ## 路线图
 
-还没做的事见 [ROADMAP.md](ROADMAP.md)：先把设置窗表单、对话框体系、外围组件迁到 gpui-kit，
-再补 IME 收尾、窗口几何持久化、Mermaid 新图种与导出增强。功能现状（已有 / 待开发）以
+还没做的事见 [ROADMAP.md](ROADMAP.md)（第五～八节按优先级排）。功能现状（已有 / 待开发）以
 [docs/FEATURE_SCOPE.md](docs/FEATURE_SCOPE.md) 为准。
