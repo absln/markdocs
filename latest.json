@@ -3,8 +3,18 @@
   "releases": [
     {
       "version": "0.4.0",
-      "date": "2026-12-31T09:06:01Z",
+      "date": "2026-12-31T09:08:08Z",
       "assets": [
+        {
+          "name": "MarkDocs-0.4.0-linux-arm64.tar.gz",
+          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.4.0/MarkDocs-0.4.0-linux-arm64.tar.gz",
+          "digest": "sha256:a3641dcdf381eb31321012b09886bb8d09068240122d924d70bbdbe9fe77c494"
+        },
+        {
+          "name": "MarkDocs-0.4.0-linux-x64.tar.gz",
+          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.4.0/MarkDocs-0.4.0-linux-x64.tar.gz",
+          "digest": "sha256:a526e7be2674a883be0d01b8627ba9d1ff7b93219d91b46e5ba49e4adaa616cf"
+        },
         {
           "name": "MarkDocs-0.4.0-win64-arm64.zip",
           "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.4.0/MarkDocs-0.4.0-win64-arm64.zip",
