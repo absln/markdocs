@@ -731,11 +731,7 @@ impl Render for MarkDocs {
                             .on_drag_move::<TabDrag>(cx.listener(
                                 move |this, e: &gpui::DragMoveEvent<TabDrag>, _w, cx| {
                                     let mid = e.bounds.origin.x + e.bounds.size.width / 2.0;
-                                    let at = if e.event.position.x < mid {
-                                        i
-                                    } else {
-                                        i + 1
-                                    };
+                                    let at = if e.event.position.x < mid { i } else { i + 1 };
                                     if this.tab_drop_hint != Some(at) {
                                         this.tab_drop_hint = Some(at);
                                         cx.notify();

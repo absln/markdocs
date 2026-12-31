@@ -2927,7 +2927,12 @@ impl MarkDocs {
     }
 
     /// 打开前先看当前文档脏不脏：脏了先问「存 / 丢 / 取消」，不脏就直接开。
-    fn request_open(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn request_open(
+        &mut self,
+        path: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.is_dirty() {
             self.open_path(&path, window, cx);
             return;
@@ -2950,10 +2955,7 @@ impl MarkDocs {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        i18n::fill_vars(
-            i18n::t("openconfirm.body"),
-            &[("from", &from), ("to", &to)],
-        )
+        i18n::fill_vars(i18n::t("openconfirm.body"), &[("from", &from), ("to", &to)])
     }
 
     /// 存完再打开目标文件
