@@ -117,6 +117,8 @@ actions!(
         Outdent,
         LineStart,
         LineEnd,
+        DocStart,
+        DocEnd,
         ToggleOutline,
         OutlineFilter,
         ToggleTheme,
@@ -359,6 +361,13 @@ struct MarkDocs {
     /// 相对路径图片的基准目录（文档所在目录）
     base_dir: Option<std::path::PathBuf>,
     pending_close: bool,
+    /// 有未保存改动时打开别的文件：先弹确认，选中路径暂存在这里
+    open_confirm: bool,
+    pending_open: Option<std::path::PathBuf>,
+    /// 关窗确认里转的另存为：存完直接关窗，别再让用户点一次
+    close_after_save_as: bool,
+    /// 拖标签时插入位置落在第几个标签前面（画那条竖线用）
+    tab_drop_hint: Option<usize>,
     /// 挂在 `Root` 对话框栈上的模态框，`dialogs.rs` 每帧对齐
     opened_dialog: Option<dialogs::DialogKind>,
     /// 确认流程走完置位，第二次 `should_close` 直接放行
@@ -1013,6 +1022,20 @@ impl MarkDocs {
     fn line_end(&mut self, _: &LineEnd, _: &mut Window, cx: &mut Context<Self>) {
         self.editor.move_line_end(false);
         self.editor.reveal_caret();
+        cx.notify();
+    }
+
+    /// Ctrl+Home / Ctrl+End：整篇开头结尾。末尾那��在大文档下可能还没排，
+    /// 先把它补出来，总高度才是真值，滚到底才不会停在半路。
+    fn doc_start(&mut self, _: &DocStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.move_doc_edge(false, false);
+        self.editor.reveal_caret();
+        cx.notify();
+    }
+
+    fn doc_end(&mut self, _: &DocEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.move_doc_edge(true, false);
+        self.editor.reveal_doc_end();
         cx.notify();
     }
 
@@ -2847,8 +2870,26 @@ impl MarkDocs {
                 Err(_) => return,
             };
             if let Some(path) = picked {
+                this.update_in(cx, |v, window, cx| {
+                    let saved = v.save_to(path);
+                    if saved && v.close_after_save_as {
+                        v.close_after_save_as = false;
+                        if v.save_background_tabs() {
+                            v.force_close = true;
+                            persist::remember_window(window);
+                            persist::ui_save();
+                            window.remove_window();
+                            return;
+                        }
+                    }
+                    v.close_after_save_as = false;
+                    cx.notify();
+                })
+                .ok();
+            } else {
+                // 用户在另存为里取消了：别再挂着「存完就关」
                 this.update_in(cx, |v, _, cx| {
-                    v.save_to(path);
+                    v.close_after_save_as = false;
                     cx.notify();
                 })
                 .ok();
@@ -2859,11 +2900,6 @@ impl MarkDocs {
 
     /// Ctrl+O：换成另一个文件。脏文档先走一遍确认，避免手滑丢改动。
     fn open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_dirty() {
-            self.status = Some("有未保存改动：先 Ctrl+S 或关窗时选择放弃再打开".to_string());
-            cx.notify();
-            return;
-        }
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -2884,15 +2920,100 @@ impl MarkDocs {
                 }
                 Err(_) => return,
             };
-            this.update_in(cx, |v, window, cx| v.open_path(&picked, window, cx))
+            this.update_in(cx, |v, window, cx| v.request_open(picked, window, cx))
                 .ok();
         })
         .detach();
     }
 
+    /// 打开前先看当前文档脏不脏：脏了先问「存 / 丢 / 取消」，不脏就直接开。
+    fn request_open(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_dirty() {
+            self.open_path(&path, window, cx);
+            return;
+        }
+        self.pending_open = Some(path);
+        self.open_confirm = true;
+        cx.notify();
+    }
+
+    fn open_confirm_message(&self) -> String {
+        let from = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| i18n::t("doc.untitled").to_string());
+        let to = self
+            .pending_open
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        i18n::fill_vars(
+            i18n::t("openconfirm.body"),
+            &[("from", &from), ("to", &to)],
+        )
+    }
+
+    /// 存完再打开目标文件
+    pub(crate) fn open_confirm_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            // 没有路径就存不了，退回上一步让用户自己另存为
+            self.open_confirm_cancel(window, cx);
+            self.status = Some("当前文档还没保存过，先另存为再打开别的文件".to_string());
+            return;
+        };
+        if !self.save_to(path) {
+            self.open_confirm = false;
+            cx.notify();
+            return;
+        }
+        if !self.save_background_tabs() {
+            self.open_confirm = false;
+            cx.notify();
+            return;
+        }
+        self.open_confirm_take_and_open(window, cx);
+    }
+
+    pub(crate) fn open_confirm_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_confirm = false;
+        let Some(target) = self.pending_open.take() else {
+            cx.notify();
+            return;
+        };
+        self.open_path_inner(&target, true, window, cx);
+    }
+
+    pub(crate) fn open_confirm_cancel(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_confirm = false;
+        self.pending_open = None;
+        cx.notify();
+    }
+
+    fn open_confirm_take_and_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_confirm = false;
+        let Some(target) = self.pending_open.take() else {
+            cx.notify();
+            return;
+        };
+        self.open_path_inner(&target, true, window, cx);
+    }
+
     /// 真正把某个路径读进编辑器。打开文件、最近列表、拖拽三条入口共用这一段。
     fn open_path(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_dirty() {
+        self.open_path_inner(path, false, window, cx)
+    }
+
+    fn open_path_inner(
+        &mut self,
+        path: &std::path::Path,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !force && self.is_dirty() {
             self.status = Some("有未保存改动：先 Ctrl+S 或关窗时选择放弃再打开".to_string());
             self.show_recent = false;
             cx.notify();
@@ -3021,10 +3142,12 @@ impl MarkDocs {
             // 别的标签还是脏的就别急着另存为，先把它们写掉
             if self.save_background_tabs() {
                 self.pending_close = false;
+                self.close_after_save_as = true;
                 self.save_as(&SaveAs, window, cx);
                 return;
             }
             self.pending_close = false;
+            self.close_after_save_as = false;
             cx.notify();
             return;
         };
@@ -3359,6 +3482,20 @@ impl MarkDocs {
     }
 
     /// 把一个标签从 from 挪到 to（拖拽重排用）
+    /// 拖标签落下：有竖线就按竖线的位置插，没有就按落到的那个标签算。
+    /// `at` 是「插在第几个标签之前」，换成移除源标签之后的下标再交给 `move_tab`。
+    fn drop_tab(&mut self, from: usize, at: Option<usize>, cx: &mut Context<Self>) {
+        self.tab_drop_hint = None;
+        let n = self.tabs.len();
+        if from >= n {
+            return;
+        }
+        let at = at.unwrap_or(from).min(n);
+        let to = if at > from { at - 1 } else { at };
+        self.move_tab(from, to.min(n.saturating_sub(1)), cx);
+        cx.notify();
+    }
+
     fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
             return;
@@ -4839,6 +4976,10 @@ fn main() {
                         base_dir: base_dir.clone(),
                         disk_text: path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()),
                         pending_close: std::env::var_os("MARKDOCS_CLOSE_PROMPT").is_some(),
+                        open_confirm: false,
+                        pending_open: None,
+                        close_after_save_as: false,
+                        tab_drop_hint: None,
                         opened_dialog: None,
                         force_close: false,
                         search_open: false,

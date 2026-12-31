@@ -1744,6 +1744,28 @@ impl Editor {
         };
     }
 
+    /// 整篇开头 / 结尾。大文档末尾那块可能还没排，调用方负责把它补出来再滚。
+    pub fn move_doc_edge(&mut self, end: bool, extend: bool) {
+        self.set_anchor(extend);
+        self.goal_x = None;
+        if end {
+            let last = self.doc.blocks.len().saturating_sub(1);
+            self.caret = Caret {
+                block: last,
+                byte: self.doc.blocks.get(last).map(|b| b.text.len()).unwrap_or(0),
+            };
+        } else {
+            self.caret = Caret { block: 0, byte: 0 };
+        }
+    }
+
+    /// 先把末尾那块的排版补出来（大文档懒排版下总高度才算准），再滚到光标
+    pub fn reveal_doc_end(&mut self) {
+        let last = self.doc.blocks.len().saturating_sub(1);
+        self.ensure_laid_out(last);
+        self.reveal_caret();
+    }
+
     pub fn selection_range(&self) -> Option<(Caret, Caret)> {
         let a = self.anchor?;
         let b = self.caret;

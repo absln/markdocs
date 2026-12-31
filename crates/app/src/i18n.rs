@@ -231,6 +231,15 @@ pub const BASE: &[(&str, &str, &str)] = &[
     ("close.cancel", "取消", "Cancel"),
     ("close.discard", "不保存", "Don't Save"),
     ("close.save", "保存并关闭", "Save & Close"),
+    // 打开另一个文件前的确认
+    ("openconfirm.title", "当前文档还没保存", "Unsaved Changes"),
+    (
+        "openconfirm.body",
+        "{from} 还没保存，打开 {to} 会丢掉刚才的修改。",
+        "{from} has unsaved changes. Opening {to} will discard them.",
+    ),
+    ("openconfirm.discard", "不保存并打开", "Don't Save & Open"),
+    ("openconfirm.save", "保存并打开", "Save & Open"),
     // 改名 / 最近打开 / 代码块语言三个对话框
     ("rename.ok", "重命名", "Rename"),
     ("rename.cancelled", "已取消改名", "Rename cancelled"),

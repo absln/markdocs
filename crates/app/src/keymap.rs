@@ -605,6 +605,12 @@ pub(crate) const BINDS: &[Bind] = &[
     b("line_end", "cfg.sc.edit", "", "end", false, || {
         Box::new(LineEnd) as Box<dyn Action>
     }),
+    b("doc_start", "cfg.sc.edit", "", "ctrl-home", false, || {
+        Box::new(DocStart) as Box<dyn Action>
+    }),
+    b("doc_end", "cfg.sc.edit", "", "ctrl-end", false, || {
+        Box::new(DocEnd) as Box<dyn Action>
+    }),
 ];
 
 /// 用户改过的键：动作 id → 键串。没有条目就是默认值。

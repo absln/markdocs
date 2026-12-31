@@ -88,6 +88,17 @@ pub(crate) struct TabDrag {
     pub(crate) name: String,
 }
 
+/// 拖拽标签时的插入位置指示线：一条和标签等高的竖条
+pub(crate) fn drop_marker(i: usize) -> impl IntoElement {
+    div()
+        .id(("md-tab-drop", i))
+        .flex_none()
+        .w(gpui::px(3.0))
+        .h(gpui::px(16.0))
+        .rounded_sm()
+        .bg(rgb(th().accent))
+}
+
 /// 拖拽时跟着鼠标的那块小预览
 pub(crate) struct TabGhost {
     pub(crate) name: String,

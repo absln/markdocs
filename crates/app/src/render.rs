@@ -337,6 +337,8 @@ impl Render for MarkDocs {
             .on_action(cx.listener(Self::outdent))
             .on_action(cx.listener(Self::line_start))
             .on_action(cx.listener(Self::line_end))
+            .on_action(cx.listener(Self::doc_start))
+            .on_action(cx.listener(Self::doc_end))
             .on_action(cx.listener(Self::toggle_outline))
             .on_action(cx.listener(Self::outline_filter_start))
             .on_action(cx.listener(Self::toggle_theme))
@@ -595,6 +597,12 @@ impl Render for MarkDocs {
                 div().w(px(0.0)).h(px(0.0)).into_any_element()
             } else {
                 let entries = self.tab_entries();
+                // 拖标签时那条插入竖线：拖拽已经结束就自然不画（不用另外清状态）
+                let hint = if cx.has_active_drag() {
+                    self.tab_drop_hint
+                } else {
+                    None
+                };
                 // 标签从正文的左边界排起：有导航时让开导航宽度，没有时只留一个小边距
                 let tab_left = if self.nav_visible() {
                     crate::persist::nav_w() + 8.0
@@ -615,6 +623,11 @@ impl Render for MarkDocs {
                     .pt_1p5()
                     .bg(rgb(th().outline_bg))
                     .overflow_hidden()
+                    // 拖到标签右侧空白处就是「放到末尾」
+                    .on_drop(cx.listener(|this, d: &TabDrag, _w, cx| {
+                        let at = this.tab_drop_hint;
+                        this.drop_tab(d.from, at, cx);
+                    }))
                     // 同标题栏：这里也要盖掉正文的 27px 行距，标签片才跟 FastCompare 一样高
                     .line_height(px(16.0))
                     // 滚轮（上下或左右都算）在标签之间循环切换
@@ -639,6 +652,9 @@ impl Render for MarkDocs {
                     }));
                 for (i, (name, dirty)) in entries.into_iter().enumerate() {
                     let active = i == self.active_tab;
+                    if hint == Some(i) {
+                        strip = strip.child(crate::tab::drop_marker(i));
+                    }
                     strip = strip.child(
                         div()
                             .id(format!("md-tab-{i}"))
@@ -711,8 +727,24 @@ impl Render for MarkDocs {
                                     cx.new(|_| TabGhost { name: n })
                                 },
                             )
+                            // 拖到自己身上时按左右半区分「插在前面 / 后面」，给一条竖线
+                            .on_drag_move::<TabDrag>(cx.listener(
+                                move |this, e: &gpui::DragMoveEvent<TabDrag>, _w, cx| {
+                                    let mid = e.bounds.origin.x + e.bounds.size.width / 2.0;
+                                    let at = if e.event.position.x < mid {
+                                        i
+                                    } else {
+                                        i + 1
+                                    };
+                                    if this.tab_drop_hint != Some(at) {
+                                        this.tab_drop_hint = Some(at);
+                                        cx.notify();
+                                    }
+                                },
+                            ))
                             .on_drop(cx.listener(move |this, d: &TabDrag, _window, cx| {
-                                this.move_tab(d.from, i, cx);
+                                let at = this.tab_drop_hint.or(Some(i));
+                                this.drop_tab(d.from, at, cx);
                             }))
                             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
                                 this.switch_tab(i);
@@ -731,6 +763,9 @@ impl Render for MarkDocs {
                                 },
                             )),
                     );
+                }
+                if hint == Some(self.tabs.len()) {
+                    strip = strip.child(crate::tab::drop_marker(self.tabs.len()));
                 }
                 strip = strip.child(
                     div()

@@ -41,6 +41,8 @@ pub(crate) enum DialogKind {
     DiskDiff,
     /// 未引用图片回收。
     AssetGc,
+    /// 打开另一个文件前的确认：当前文档有未保存改动。
+    OpenConfirm,
 }
 
 impl MarkDocs {
@@ -56,6 +58,8 @@ impl MarkDocs {
         // 关窗确认优先级最高：它在的时候别的面板一律不弹（和手绘时代的 `!pending_close` 一致）
         let desired = if self.pending_close {
             Some(DialogKind::UnsavedClose)
+        } else if self.open_confirm {
+            Some(DialogKind::OpenConfirm)
         } else if self.rename_open {
             Some(DialogKind::Rename)
         } else if self.export_panel_open {
@@ -83,6 +87,7 @@ impl MarkDocs {
         window.close_all_dialogs(cx);
         match desired {
             Some(DialogKind::UnsavedClose) => self.open_unsaved_close_dialog(window, cx),
+            Some(DialogKind::OpenConfirm) => self.open_open_confirm_dialog(window, cx),
             Some(DialogKind::Rename) => self.open_rename_dialog(window, cx),
             Some(DialogKind::Recent) => self.open_recent_dialog(window, cx),
             Some(DialogKind::Lang) => self.open_lang_dialog(window, cx),
@@ -151,6 +156,63 @@ impl MarkDocs {
                 // X 按钮、Esc、点遮罩都算「取消」：回到编辑，什么都不改
                 .on_close(move |_, window, cx| {
                     let _ = for_close.update(cx, |app, cx| app.close_cancel(window, cx));
+                })
+        });
+    }
+
+    /// 打开文件的确认层：当前文档还有未保存改动，先存 / 直接丢 / 取消。
+    fn open_open_confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let app = cx.entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let message = app.update(cx, |app, _| app.open_confirm_message());
+            let for_cancel = app.downgrade();
+            let for_discard = app.downgrade();
+            let for_save = app.downgrade();
+            let for_close = app.downgrade();
+            dialog
+                .entrance(DIALOG_ENTRANCE)
+                .title(i18n::t("openconfirm.title").to_string())
+                .centered()
+                .w(px(440.0))
+                .content(move |content, _window, _cx| content.child(message.clone()))
+                .footer(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .child(
+                            Button::new("md-open-cancel")
+                                .label(i18n::t("close.cancel"))
+                                .on_click(move |_, window, cx| {
+                                    let _ = for_cancel
+                                        .update(cx, |app, cx| app.open_confirm_cancel(window, cx));
+                                }),
+                        )
+                        .child(
+                            Button::new("md-open-discard")
+                                .danger()
+                                .label(i18n::t("openconfirm.discard"))
+                                .on_click(move |_, window, cx| {
+                                    let _ = for_discard
+                                        .update(cx, |app, cx| app.open_confirm_discard(window, cx));
+                                }),
+                        )
+                        .child(
+                            Button::new("md-open-save")
+                                .primary()
+                                .label(i18n::t("openconfirm.save"))
+                                .on_click(move |_, window, cx| {
+                                    let _ = for_save
+                                        .update(cx, |app, cx| app.open_confirm_save(window, cx));
+                                }),
+                        ),
+                )
+                .button_props(DialogButtonProps::default().show_cancel(false))
+                .on_close(move |_, window, cx| {
+                    let _ = for_close.update(cx, |app, cx| app.open_confirm_cancel(window, cx));
                 })
         });
     }
