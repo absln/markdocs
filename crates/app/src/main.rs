@@ -422,8 +422,6 @@ struct MarkDocs {
     /// 打字期间字符不进文档
     outline_filter_on: bool,
     outline_scroll_rows: f32,
-    /// 大纲里被折叠的标题行（索引按 outline_rows 的行号）
-    outline_folded: std::collections::HashSet<usize>,
     recent: Vec<std::path::PathBuf>,
     show_recent: bool,
     /// 句柄指向 gpui-kit 的 `Root`，`SettingsWindow` 在它里面
@@ -3965,11 +3963,30 @@ impl MarkDocs {
         }
     }
 
-    /// 折叠/展开一块代码块。光标在块里时不让折（字会打进看不见的地方），
-    /// 和 `Editor::set_caret` 的自动展开是同一个理由。
+    /// 折叠/展开一个块。代码块折自己，标题折整节。光标在块里时不让折
+    /// （字会打进看不见的地方），和 `Editor::set_caret` 的自动展开是同一个理由。
     fn toggle_fold_at(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if self.editor.caret.block == idx && !self.editor.is_folded(idx) {
+        let is_heading = matches!(
+            self.editor.doc.blocks.get(idx).map(|b| &b.kind),
+            Some(markdocs_core::model::BlockKind::Heading(_))
+        );
+        let folded_now = if is_heading {
+            self.editor.is_section_folded(idx)
+        } else {
+            self.editor.is_folded(idx)
+        };
+        if !is_heading && self.editor.caret.block == idx && !folded_now {
             self.status = Some("光标在这个块里，先移开再折叠".to_string());
+            cx.notify();
+            return;
+        }
+        if is_heading {
+            let on = self.editor.toggle_section_fold(idx).unwrap_or(false);
+            self.status = Some(if on {
+                "已折叠本节".to_string()
+            } else {
+                "已展开本节".to_string()
+            });
             cx.notify();
             return;
         }
@@ -5021,7 +5038,6 @@ fn main() {
                             .unwrap_or_default(),
                         outline_filter_on: false,
                         outline_scroll_rows: 0.0,
-                        outline_folded: std::collections::HashSet::new(),
                         recent: recent_load(),
                         // 不带文件启动就进一张空白文档：Typora 之类编辑器的默认行为，
                         // 打开旧稿走 `Ctrl+Shift+R`（不再一启动就把浮层糊在正文上）。
@@ -5384,12 +5400,15 @@ fn main() {
                             cx.notify();
                         });
                     }
-                    // 调试入口：MARKDOCS_OUTLINE_FOLD="0,3" 预折叠大纲里的这几行
+                    // 调试入口：MARKDOCS_OUTLINE_FOLD="0,3" 预折叠大纲里的这几行所在节
                     if let Ok(spec) = std::env::var("MARKDOCS_OUTLINE_FOLD") {
                         view.update(cx, |v, cx| {
+                            let rows = v.outline_rows();
                             for s in spec.split(',') {
                                 if let Ok(i) = s.trim().parse::<usize>() {
-                                    v.outline_folded.insert(i);
+                                    if let Some((idx, _, _)) = rows.get(i) {
+                                        v.editor.toggle_section_fold(*idx);
+                                    }
                                 }
                             }
                             cx.notify();

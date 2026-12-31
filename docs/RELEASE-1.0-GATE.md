@@ -10,7 +10,7 @@
 | # | 门槛 | 硬标准 | 当前状态 | 差距动作 |
 | --- | --- | --- | --- | --- |
 | G1 | 数据安全契约 | 随机编辑 property test 进 CI 且零违例；自动保存→历史→草稿→外部冲突四链路 UI 回归全覆盖 | 单测覆盖逻辑层，UI 层按 `UI_REGRESSION.md` 手测；property test 未建 | 建 `examples/fuzz_edit`：对 demo 文档做 10 万次随机编辑/撤销/保存，断言往返零字节丢失与结构不变 |
-| G2 | 平台矩阵 | 六平台资产齐全（win64/win64-arm64/linux-x64/linux-arm64/mac-x64/mac-arm64）；CI 至少 ubuntu+windows 全绿 **且 mac 加进测试矩阵或书面豁免** | 发布六资产已有；CI 矩阵只有 ubuntu+windows（macOS 未测，注释写「发布也不出 mac 包」但实际出了） | mac 进 `ci.yml` 矩阵跑 `cargo test`（纯逻辑层应无障碍），或把 release 的 mac 资产与 CI 的豁免口径对齐 |
+| G2 | 平台矩阵 | 六平台资产齐全（win64/win64-arm64/linux-x64/linux-arm64/mac-x64/mac-arm64）；CI 至少 ubuntu+windows 全绿 **且 mac 加进测试矩阵或书面豁免** | 发布六资产已有；2026-12-31 起 mac 进 `ci.yml` 矩阵跑纯逻辑层（`MAC_PKGS`），GPUI 壳由发布腿验证 | ~~mac 进 `ci.yml` 矩阵~~ 已修，待 CI 首跑确认绿 |
 | G3 | 发布信任锚 | `latest.json` 的 digest 以**不可变的 GitHub Release 资产**为唯一信任锚，镜像（CNB/Gitee）只做加速；客户端校验失败明确报错并保留旧版 | digest 与资产同源生成，清单源被替换则摘要一起换 | `RELEASE.md` 写明锚点口径；客户端更新失败时给出原因与「跳过本版」入口 |
 | G4 | 性能契约可复现 | README 公开的数字全部来自 `docs/BENCHMARK.md` 同口径脚本；latency 门禁阈值从「比本机宽 3–8 倍」收紧到 **≤2 倍** | 同口径基准已有、CI 有 gate（300k 档、阈值过宽） | 逐档收紧 GATE 阈值并观察 CI 稳定性；按键到像素端到端 p50/p99 补实测数字并公开 |
 | G5 | 导出验证 | EPUB 内置自检全过 **且** 发版前脚本跑一遍官方 epubcheck；五种导出产物有 golden 快照校验 | 内置自检已进「发布前检查」（0.4.0）；epubcheck 外部脚本未建、golden 未建 | `scripts/` 加 `epubcheck.ps1`（本地装过即可，CI 可选）；五种导出各留一份产物哈希快照 |
@@ -57,9 +57,9 @@
 | --- | --- | --- |
 | - [x] 建 `examples/fuzz_edit`：随机编辑 / 撤销 / 往返的不变量检查，挂进 `ci.yml`（CI 跑 2 万步，本机 10 万步）。落地时修出三处真缺陷：链接/图片/公式/脚注位置不随编辑维护、序列化与排版越界切片、光标越界退格。仍遗留：10 万步下会撞到「代码块语言标记丢失」，记为已知问题 | G1 / L | — |
 | - [ ] `scripts/epubcheck.ps1`：发版前对成书 EPUB 跑官方 epubcheck（本地装工具，CI 可选跑） | G5 / S | — |
-| - [ ] 五种导出产物 golden 快照：各留一份基准产物哈希，导出逻辑改动必须显式更新 | G5 / M | — |
-| - [ ] 大纲折叠 + 拖整节搬家（折叠走渲染分支、拖动按标题区间搬块，core 可单测） | G8 / L | — |
-| - [ ] 块上下「+」插空行、段落抓手；若决定不做则此条改为「移出 1.0，写进 ROADMAP」二选一收口 | G8 / M | — |
+| - [x] 五种导出产物 golden 快照：`crates/core/tests/export_golden.rs` 钉住单篇 HTML / 打印页 HTML / Word / EPUB / 静态站的文件清单哈希，随 `cargo test` 跑；产物时间戳由 `SOURCE_DATE_EPOCH` 钉死，改基准用 `UPDATE_GOLDEN=1 cargo test -p markdocs-core --test export_golden` | G5 / M | — |
+| - [x] 大纲折叠 + 拖整节搬家——节折叠落地为「标题自己带折叠态 + 被藏块不进排版」：`Editor.folded_sections` 记折起的标题，`LayoutCache.hidden` 让被藏的块高度归零，大纲面板与正文共用同一份折叠态（点任一侧箭头两边一起收 / 展，光标走进被藏的节自动展开）；代码块折叠仍是独立的 `LayoutCache.folded` + `folds.rs` 持久化。整节移动（`editor.move_section(±1)`）已在，入口走右键菜单，拖拽手势留 1.x | G8 / L | — |
+| - [x] 块上下「+」插空行、段落抓手——2026-12-31 评审决定**移出 1.0**（纯视图增强，不绑数据/性能承诺），已记入 `ROADMAP.md`，1.x 视需求做 | G8 / M | — |
 | - [ ] 发 0.5.0：CHANGELOG（含「已知问题」栏目）+ 本清单状态列勾选 + tag/CI/latest.json 六资产核对 | 流程 / S | 上五条 |
 
 ### M2 —— 0.5.x：平台与可复现性收口（1–2 周，可与 M1 验证期并行）

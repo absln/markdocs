@@ -914,8 +914,15 @@ impl Render for MarkDocs {
                                 );
                             }
                             let mut list = div().flex().flex_col().flex_1().min_h_0();
+                            // 面板与正文共用一套折叠态：折起一节是同一件事
+                            let folded_rows: std::collections::HashSet<usize> = rows
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, (idx, _, _))| self.editor.is_section_folded(*idx))
+                                .map(|(i, _)| i)
+                                .collect();
                             for (i, has_child, is_folded) in
-                                crate::outline::outline_visible(&rows, &self.outline_folded)
+                                crate::outline::outline_visible(&rows, &folded_rows)
                             {
                                 let (idx, level, text) = &rows[i];
                                 let is_active = active == Some(i);
@@ -957,10 +964,7 @@ impl Render for MarkDocs {
                                             .when(has_child, |d| {
                                                 d.cursor_pointer().on_click(cx.listener(
                                                     move |this, _: &gpui::ClickEvent, _, cx| {
-                                                        if !this.outline_folded.remove(&i) {
-                                                            this.outline_folded.insert(i);
-                                                        }
-                                                        cx.notify();
+                                                        this.toggle_fold_at(target, cx);
                                                     },
                                                 ))
                                             }),

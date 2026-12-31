@@ -1617,6 +1617,8 @@ pub struct LayoutCache {
     cache: Vec<Option<Arc<ParaLayout>>>,
     /// 折叠起来的块（按 `Block.id`，不是下标——编辑会让下标漂，id 不会）
     folded: std::collections::HashSet<u64>,
+    /// 被所属标题折叠藏起来的块（同上，按 `Block.id`）：不排版、高度 0、不绘制
+    hidden: std::collections::HashSet<u64>,
     /// 用户在界面上拖出来的表格列宽（按 `Block.id`，同样不跟下标走）。
     /// 只在会话内有效：不写 `.md`，也不写任何 sidecar。
     col_w: std::collections::HashMap<u64, Vec<f32>>,
@@ -1640,6 +1642,7 @@ impl LayoutCache {
             fenwick: Fenwick::default(),
             cache: Vec::new(),
             folded: std::collections::HashSet::new(),
+            hidden: std::collections::HashSet::new(),
             col_w: std::collections::HashMap::new(),
             layout_ops: 0,
             pending: Vec::new(),
@@ -1839,9 +1842,20 @@ impl LayoutCache {
         self.fenwick = fenwick;
     }
 
-    /// 算一块的排版（折叠的代码块只算头部）
+    /// 算一块的排版（折叠的代码块只算头部；被节折叠藏起来的块高度为 0）
     fn build(&self, block: &Block, ghost: &[(usize, String)]) -> ParaLayout {
-        if ghost.is_empty() && self.folded.contains(&block.id) {
+        if ghost.is_empty() && self.hidden.contains(&block.id) {
+            ParaLayout {
+                lines: Vec::new(),
+                height: 0.0,
+                width: 0.0,
+                ghost_width: 0.0,
+                table: None,
+                header: 0.0,
+                math: None,
+                diagram: None,
+            }
+        } else if ghost.is_empty() && self.folded.contains(&block.id) {
             layout_block_folded(block, &self.metrics)
         } else {
             layout_block_cols(
@@ -1852,6 +1866,27 @@ impl LayoutCache {
                 self.col_w.get(&block.id).map(|v| v.as_slice()),
             )
         }
+    }
+
+    /// 节折叠：把一批块从版面上藏起来（高度归 0）。返回是否真的变了。
+    pub fn set_hidden(&mut self, ids: std::collections::HashSet<u64>, blocks: &[Block]) -> bool {
+        if self.hidden == ids {
+            return false;
+        }
+        self.hidden = ids;
+        for (i, b) in blocks.iter().enumerate() {
+            let should_hide = self.hidden.contains(&b.id);
+            let is_zero = self.heights.get(i).copied().unwrap_or(-1.0) == 0.0;
+            if should_hide != is_zero {
+                self.invalidate(i);
+                self.relayout(i, b);
+            }
+        }
+        true
+    }
+
+    pub fn is_hidden(&self, id: u64) -> bool {
+        self.hidden.contains(&id)
     }
 
     /// 记下用户拖出来的列宽并立刻重排这一块（别的块不动）。
@@ -1989,6 +2024,11 @@ impl LayoutCache {
         // 视口上方的块首行也要画（部分可见）
         let mut y = self.y_of(idx);
         while idx < blocks.len() && y < scroll + viewport {
+            if self.hidden.contains(&blocks[idx].id) {
+                idx += 1;
+                y = self.y_of(idx);
+                continue;
+            }
             if self.stale || self.cache.get(idx).map(|c| c.is_none()).unwrap_or(true) {
                 self.relayout(idx, &blocks[idx]);
             }

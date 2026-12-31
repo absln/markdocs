@@ -120,6 +120,9 @@ pub struct Editor {
     /// 副光标 / 副选区：同一次能改多处（Ctrl+点击加光标、Ctrl+D 逐个选中同词）。
     /// 每项 `(anchor, caret)`，主选区仍由 `caret` + `anchor` 表示。
     pub extra: Vec<(Caret, Caret)>,
+    /// 折叠起来的标题（按 `Block.id`）：它到下一个同级或更高级标题之间的块在版面上藏起来。
+    /// 用 id 不用下标，编辑挪动下标时折叠仍落在原来那一节上。
+    pub folded_sections: Vec<u64>,
 }
 
 impl Editor {
@@ -142,6 +145,7 @@ impl Editor {
             source_mode: false,
             read_only: false,
             extra: Vec::new(),
+            folded_sections: Vec::new(),
         };
         let n = e.doc.blocks.len();
         e.layout.sync_len(n);
@@ -578,6 +582,8 @@ impl Editor {
         {
             self.layout.unfold(block, &self.doc.blocks);
         }
+        // 走到被折着的那一节里也一样：先展开，再落光标
+        self.unfold_around(block);
         self.caret = Caret { block, byte };
         self.anchor = None;
         self.goal_x = None;
@@ -610,6 +616,89 @@ impl Editor {
             .get(idx)
             .map(|b| self.layout.is_folded(b.id))
             .unwrap_or(false)
+    }
+
+    /// 节折叠：把这一节（标题到下一个同级/更高级标题之前）收起来或展开。
+    /// 只对标题有效，返回折叠后的状态。
+    pub fn toggle_section_fold(&mut self, idx: usize) -> Option<bool> {
+        let id = match self.doc.blocks.get(idx) {
+            Some(b) if matches!(b.kind, BlockKind::Heading(_)) => b.id,
+            _ => return None,
+        };
+        let on = match self.folded_sections.iter().position(|x| *x == id) {
+            Some(p) => {
+                self.folded_sections.remove(p);
+                false
+            }
+            None => {
+                self.folded_sections.push(id);
+                true
+            }
+        };
+        self.sync_section_folds();
+        Some(on)
+    }
+
+    /// 这一节现在收着没有（跟着隐藏区间的头算）
+    pub fn is_section_folded(&self, idx: usize) -> bool {
+        self.doc
+            .blocks
+            .get(idx)
+            .map(|b| self.folded_sections.contains(&b.id))
+            .unwrap_or(false)
+    }
+
+    /// 按当前折着的标题重算隐藏集：从标题往后数，遇到同级或更高级标题就停。
+    pub fn sync_section_folds(&mut self) {
+        if self.folded_sections.is_empty() {
+            self.layout.set_hidden(Default::default(), &self.doc.blocks);
+            return;
+        }
+        let blocks = &self.doc.blocks;
+        let mut hidden = std::collections::HashSet::new();
+        for (i, b) in blocks.iter().enumerate() {
+            let BlockKind::Heading(level) = b.kind else {
+                continue;
+            };
+            if !self.folded_sections.contains(&b.id) {
+                continue;
+            }
+            for n in &blocks[i + 1..] {
+                if matches!(n.kind, BlockKind::Heading(l) if l <= level) {
+                    break;
+                }
+                hidden.insert(n.id);
+            }
+        }
+        self.layout.set_hidden(hidden, blocks);
+    }
+
+    /// 光标要走进去的块若正被折着，先把那一节展开——不然字会打进看不见的地方。
+    fn unfold_around(&mut self, idx: usize) {
+        if self.folded_sections.is_empty() {
+            return;
+        }
+        let Some(target) = self.doc.blocks.get(idx) else {
+            return;
+        };
+        if !self.layout.is_hidden(target.id) {
+            return;
+        }
+        let id = target.id;
+        self.folded_sections.retain(|head| {
+            let Some(hi) = self.doc.blocks.iter().position(|b| b.id == *head) else {
+                return false;
+            };
+            let BlockKind::Heading(level) = self.doc.blocks[hi].kind else {
+                return false;
+            };
+            let covered = self.doc.blocks[hi + 1..]
+                .iter()
+                .take_while(|n| !matches!(n.kind, BlockKind::Heading(l) if l <= level))
+                .any(|n| n.id == id);
+            !covered
+        });
+        self.sync_section_folds();
     }
 
     /// 换代码块语言：改 `kind` + `fence_info` + 原始围栏行，然后重排并标记改动。
@@ -3272,6 +3361,68 @@ fn snap_at(s: &str, mut i: usize) -> usize {
 mod tests {
     use super::*;
 
+    // ===== 0.5.0 数据安全修复的回归（fuzz_edit 抓出的三类缺陷）=====
+
+    /// 脚注引用是旁表：0.5.0 之前插入/删除文本不挪 footnotes，序列化时
+    /// `[^标签]` 落在旧字节位，标记与正文错位。修复后 `shift_inline_after_*`
+    /// 统一接管 images / inline_math / links / footnotes 四张表。
+    #[test]
+    fn footnote_refs_follow_edits_around_them() {
+        let src = "正文[^1]和结尾\n\n[^1]: 注\n";
+        let mut e = Editor::from_markdown(src);
+        e.set_caret(0, 0);
+        e.insert_text("前缀");
+        let out = e.markdown();
+        assert!(
+            out.contains("前缀正文[^1]和结尾"),
+            "插入后脚注标记应跟着正文右移：{out}"
+        );
+        // 删掉脚注前面的字：引用整体左移，标记仍贴回原位
+        e.set_caret(0, 0);
+        e.backspace();
+        e.backspace();
+        let out = e.markdown();
+        assert!(out.contains("文[^1]和结尾"), "删除后标记应左移：{out}");
+    }
+
+    /// 撤销 / 合并块之后光标可能停在旧字节位（超出文本长度）。
+    /// 修复前下一次插入直接越界 panic；修复后 `heal_caret_block` 先夹回字符边界。
+    #[test]
+    fn out_of_range_caret_heals_instead_of_panicking() {
+        let mut e = Editor::from_markdown("ab\n");
+        e.set_caret(0, 10); // 模拟撤销后残留的越界光标（set_caret 不夹取字节）
+        e.insert_text("X"); // 修复前：insert_str 越界 panic
+        assert_eq!(e.doc.blocks[0].text, "abX");
+        e.backspace();
+        assert_eq!(e.doc.blocks[0].text, "ab");
+    }
+
+    /// 旧版本写出的脏数据（runs 边界落在多字节字符中间）不许让序列化崩掉：
+    /// 修复前 `text[p..].chars().unwrap()` 在非边界字节 panic；修复后跳过坏字节继续写。
+    #[test]
+    fn serialize_survives_runs_pointing_mid_char() {
+        let src = "中文链接尾\n";
+        let mut e = Editor::from_markdown(src);
+        {
+            let b = &mut e.doc.blocks[0];
+            b.touch(); // 强制走模型序列化，而不是原样吐 source
+            b.runs = vec![
+                crate::model::Run {
+                    len: 1,
+                    style: crate::model::Style::default(),
+                },
+                crate::model::Run {
+                    len: 14,
+                    style: crate::model::Style::default(),
+                },
+            ];
+        }
+        let out = e.markdown(); // 修复前：text[1..] 非边界切片 panic
+        for ch in "中文链接尾".chars() {
+            assert!(out.contains(ch), "每个字都得活下来，缺了 {ch}：{out}");
+        }
+    }
+
     #[test]
     fn read_only_refuses_every_edit_but_keeps_the_caret_moving() {
         let src = "# 标题\n\n正文一段\n\n- 列表\n";
@@ -4645,4 +4796,39 @@ mod tests {
         let texts: Vec<String> = e.doc.blocks.iter().map(|b| b.text.clone()).collect();
         assert_eq!(texts, vec!["头a", "", "b"]);
     }
+}
+
+#[test]
+fn section_fold_hides_children_until_caret_walks_in() {
+    let src = "# 一\n\n正文一\n\n## 一节\n\n正文二\n\n# 二\n\n正文三\n";
+    let mut ed = Editor::from_markdown(src);
+    let full = ed.layout.total_height();
+    let hidden_idx = (0..ed.doc.blocks.len())
+        .find(|&i| ed.doc.blocks[i].text.contains("正文二"))
+        .unwrap();
+
+    assert_eq!(ed.toggle_section_fold(0), Some(true));
+    assert!(ed.is_section_folded(0));
+    assert!(ed.layout.is_hidden(ed.doc.blocks[hidden_idx].id));
+    assert!(ed.layout.total_height() < full, "藏起来的块不该占高度");
+
+    // 光标走进去就地展开，高度回到原样
+    ed.set_caret(hidden_idx, 0);
+    assert!(!ed.is_section_folded(0));
+    assert!((ed.layout.total_height() - full).abs() < 0.01);
+}
+
+#[test]
+fn section_fold_stops_at_same_level_heading() {
+    let src = "# 一\n\n正文一\n\n# 二\n\n正文二\n";
+    let mut ed = Editor::from_markdown(src);
+    let second = (0..ed.doc.blocks.len())
+        .find(|&i| ed.doc.blocks[i].text.contains("正文二"))
+        .unwrap();
+    ed.toggle_section_fold(0);
+    assert!(!ed.layout.is_hidden(ed.doc.blocks[0].id), "标题自己留着");
+    assert!(
+        !ed.layout.is_hidden(ed.doc.blocks[second].id),
+        "同级标题之后不归它管"
+    );
 }

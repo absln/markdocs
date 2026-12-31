@@ -115,6 +115,8 @@ struct BlockRef {
     header: f32,
     /// 这块是不是折叠着的代码块（折叠时 `lines` 为空，只画头部）
     folded: bool,
+    /// 这一节（标题）是不是收着的——只影响标题左边那个小三角
+    section_folded: bool,
     /// 代码块围栏的语言原文（` ```rust ` → `rust`），写回和标签都用它
     fence_info: Option<String>,
     /// 行间公式的排版盒子（不在编辑态时有值，此时 `lines` 为空）
@@ -481,6 +483,7 @@ impl Element for DocElement {
                     header: layout.header,
                     folded: matches!(block.kind, BlockKind::CodeFence(_))
                         && layout.lines.is_empty(),
+                    section_folded: v.editor.folded_sections.contains(&block.id),
                     fence_info: block.fence_info.clone(),
                     math: layout.math.clone(),
                     diagram: layout.diagram.clone(),
@@ -633,7 +636,30 @@ impl Element for DocElement {
         let col_right = bounds.right() - plan_content_left(bounds);
         // 提示块的范围：标记行之后的连续引用行都算它的一部分（竖条同色）
         let mut callout_cur: Option<markdocs_core::model::CalloutKind> = None;
-        for br in &plan.blocks {
+        // 每个标题下面还有没有东西（直到同级或更高级标题为止）：有才画折叠三角
+        let mut has_child = vec![false; plan.blocks.len()];
+        {
+            let mut open: Vec<(u8, usize)> = Vec::new();
+            for (i, br) in plan.blocks.iter().enumerate() {
+                match br.kind {
+                    BlockKind::Heading(level) => {
+                        open.retain(|(lv, _)| *lv < level);
+                        open.push((level, i));
+                    }
+                    _ => {
+                        // 空段落不算内容，否则每个标题后面跟个空行都会长出三角
+                        if br.text.trim().is_empty() && matches!(br.kind, BlockKind::Paragraph) {
+                            continue;
+                        }
+                        for (_, j) in open.drain(..) {
+                            has_child[j] = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (bi, br) in plan.blocks.iter().enumerate() {
             match br.kind {
                 BlockKind::Callout(k) => callout_cur = Some(k),
                 BlockKind::Quote => {}
@@ -734,6 +760,34 @@ impl Element for DocElement {
                         ),
                     ));
                 }
+            }
+
+            // 标题左侧的小三角：点它把整节收起来 / 展开
+            if matches!(br.kind, BlockKind::Heading(_)) && has_child[bi] {
+                let chev = if br.section_folded { "▸" } else { "▾" };
+                let chev_px = px((fs() * 0.7).max(9.0));
+                let chev_line = window.text_system().shape_line(
+                    SharedString::from(chev),
+                    chev_px,
+                    &[TextRun {
+                        len: chev.len(),
+                        font: base_font.clone(),
+                        color: rgb(th().muted).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                );
+                let h = chev_px.as_f32() * 1.3;
+                let x = content_x - px(6.0) - chev_line.width();
+                let y = bounds.top() + px(br.top);
+                let w = chev_line.width();
+                cells.push((y, x, chev_line, h));
+                fold_boxes.push((
+                    br.idx,
+                    Bounds::new(point(x - px(3.0), y), size(w + px(8.0), px(h))),
+                ));
             }
 
             // 表格：二维网格自己画（表头底色 + 网格线 + 每格文本），不参与文本行。
@@ -2052,6 +2106,7 @@ mod tests {
             lh: 29.75,
             header: 0.0,
             folded: false,
+            section_folded: false,
             fence_info: None,
             math: None,
             diagram: None,
@@ -2118,6 +2173,7 @@ mod tests {
             lh: 29.75,
             header: 0.0,
             folded: false,
+            section_folded: false,
             fence_info: None,
             math: None,
             diagram: None,

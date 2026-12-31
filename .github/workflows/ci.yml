@@ -20,6 +20,7 @@ env:
   EXE: target/release/markdocs-app.exe
   MIN_MB: '5'
   LINUX_PKGS: '-p markdocs-core -p markdocs-app'   # Linux 腿连 GUI 壳一起编（缺 wayland/xkb 依赖时早红，别等发版才炸）
+  MAC_PKGS: '-p markdocs-core'                     # mac 腿只测纯逻辑层（G2）：GPUI 的 ObjC 壳由发布腿构建验证
   # ==========================
 
 jobs:
@@ -29,8 +30,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS 的 GPUI 壳还要 Objective-C 那套依赖，发布也不出 mac 包，先不收进矩阵
-        os: [ubuntu-latest, windows-latest]
+        # macOS 发了 mac 包（release.yml 的 mac runner），却不进测试矩阵是 G2 的口径矛盾——
+        # 现在收进来：GPUI 壳要 Objective-C 依赖，CI 只跑纯逻辑层（MAC_PKGS），壳交给发布腿。
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       # 工具链版本只在 rust-toolchain.toml 里写（三仓同一版），这里现读现装。
@@ -84,7 +86,7 @@ jobs:
         run: |
           set +e
           set +o pipefail
-          if [ "$RUNNER_OS" = "Windows" ]; then pkgs="--workspace"; else pkgs="$LINUX_PKGS"; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then pkgs="--workspace"; elif [ "$RUNNER_OS" = "macOS" ]; then pkgs="$MAC_PKGS"; else pkgs="$LINUX_PKGS"; fi
           cargo clippy $pkgs --all-targets --message-format=short -- -D warnings > clippy.log 2>&1
           status=$?
           echo "clippy 退出码 $status，日志 $(wc -l < clippy.log) 行"
@@ -101,7 +103,7 @@ jobs:
         run: |
           set +e
           set +o pipefail
-          if [ "$RUNNER_OS" = "Windows" ]; then pkgs="--workspace"; else pkgs="$LINUX_PKGS"; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then pkgs="--workspace"; elif [ "$RUNNER_OS" = "macOS" ]; then pkgs="$MAC_PKGS"; else pkgs="$LINUX_PKGS"; fi
           cargo test $pkgs > test.log 2>&1
           status=$?
           echo "test 退出码 $status"
