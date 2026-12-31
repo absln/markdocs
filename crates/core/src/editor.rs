@@ -794,6 +794,22 @@ impl Editor {
         let block = &mut self.doc.blocks[idx];
         block.text.insert_str(at, s);
         block.insert_run_at(at, style, s.len());
+        // code span 里打字面反引号：模型表示不了「code 内容里还有 `」（序列化的标记
+        // 会和字面字符叠在一起，行首凑够三个就成围栏头）。从反引号起断开样式，
+        // 与「` 结束 code span」的直觉一致；序列化侧会把它转义成 `\``。
+        if style.code {
+            if let Some(cut) = s.find('`') {
+                restyle_range(
+                    block,
+                    at + cut,
+                    at + s.len(),
+                    Style {
+                        code: false,
+                        ..style
+                    },
+                );
+            }
+        }
         block.shift_inline_after_insert(at, s.len());
         block.touch();
         self.caret = Caret {
@@ -3356,6 +3372,41 @@ fn snap_at(s: &str, mut i: usize) -> usize {
         i -= 1;
     }
     i
+}
+
+/// 把块内 `[from, to)` 的样式改成 `style`，区间外的 runs 原样保留。
+fn restyle_range(block: &mut Block, from: usize, to: usize, style: Style) {
+    if to <= from {
+        return;
+    }
+    let mut runs = Vec::with_capacity(block.runs.len() + 2);
+    let mut pos = 0usize;
+    for r in block.runs.drain(..) {
+        let r_end = pos + r.len;
+        let o_start = pos.max(from);
+        let o_end = r_end.min(to);
+        if o_start > pos {
+            runs.push(Run {
+                len: o_start - pos,
+                style: r.style,
+            });
+        }
+        if o_end > o_start {
+            runs.push(Run {
+                len: o_end - o_start,
+                style,
+            });
+        }
+        if r_end > o_end {
+            runs.push(Run {
+                len: r_end - o_end,
+                style: r.style,
+            });
+        }
+        pos = r_end;
+    }
+    runs.retain(|r| r.len > 0);
+    block.runs = runs;
 }
 #[cfg(test)]
 mod tests {

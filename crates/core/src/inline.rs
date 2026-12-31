@@ -301,6 +301,13 @@ pub fn parse_with_defs(src: &str, defs: &std::collections::HashMap<String, Strin
                 continue;
             }
         }
+        // 转义的反引号：`\`` 是字面字符，不当 code span 开头（与序列化的转义配套）
+        if rest.starts_with("\\`") {
+            text.push('`');
+            push_run(&mut runs, style, 1);
+            i += 2;
+            continue;
+        }
         // 代码片段整体吃掉，内部不解析
         if rest.starts_with('`') && !style.code {
             if let Some(end) = rest[1..].find('`') {
@@ -462,7 +469,14 @@ pub fn serialize_inline(block: &Block) -> String {
                     continue;
                 }
             }
-            out.push(ch);
+            // 字面反引号转义：正文里的 ` 若原样写出，重解析会把它当成 code span 的
+            // 开头（成对时）或围栏头的一部分（行首凑够三个时），整段语义漂移。
+            // code run 内容里的 ` 属脏数据，原样保留（转义在 span 内反而是字面量）。
+            if ch == '`' && !r.style.code {
+                out.push_str("\\`");
+            } else {
+                out.push(ch);
+            }
             p += ch.len_utf8();
             for l in &block.links {
                 if l.end == p {
