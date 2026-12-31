@@ -118,6 +118,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: cargo run -q -p markdocs-core --release --example latency -- --gate
+      # 数据安全契约：随机编辑后往返序列化 / 重新解析，正文不许变、不许崩。
+      # 2 万步够覆盖手势组合，再往上（10 万步）本机跑，CI 不占那么久。
+      - name: fuzz edit
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: cargo run -q -p markdocs-core --release --example fuzz_edit -- --steps 20000
       # 依赖安全核查：只做「报告」不阻断合并（continue-on-error），免得一条上游 advisory
       # 把所有人的 PR 卡死；发现高危再人工升级并补回归。
       - name: audit

@@ -513,12 +513,10 @@ impl Block {
         self.source = None;
     }
 
-    /// 在 `at` 处插入了 `n` 字节的文本：之后的图片位置整体右移。
-    ///
-    /// 行内图片在模型里只是一个 `U+FFFC` 字符，位置不会自己跟着文本走，
-    /// 少了这一步「在图片前面打字」就会让图片的字节位置失效、序列化时退化成裸字符。
-    pub fn shift_images_after_insert(&mut self, at: usize, n: usize) {
-        if self.images.is_empty() || n == 0 {
+    /// 在 `at` 处插入 `n` 字节：图片、行内公式、链接、脚注这些「文本里只占一个占位/区间、
+    /// 位置记在旁表里」的对象一起右移。少维护一张表，序列化时就会按失效的字节位置切片。
+    pub fn shift_inline_after_insert(&mut self, at: usize, n: usize) {
+        if n == 0 {
             return;
         }
         for im in &mut self.images {
@@ -526,51 +524,10 @@ impl Block {
                 im.pos += n;
             }
         }
-    }
-
-    /// 删除了 `from..to`：落在区间里的图片一起删掉，之后的图片左移。
-    pub fn shift_images_after_remove(&mut self, from: usize, to: usize) {
-        if self.images.is_empty() || to <= from {
-            return;
-        }
-        self.images.retain(|im| !(im.pos >= from && im.pos < to));
-        for im in &mut self.images {
-            if im.pos >= to {
-                im.pos -= to - from;
-            }
-        }
-    }
-
-    /// 插入文本时行内公式表跟着挪（和图片同一套规则：就是个占位字符）
-    pub fn shift_math_after_insert(&mut self, at: usize, n: usize) {
-        if self.inline_math.is_empty() || n == 0 {
-            return;
-        }
         for (pos, _) in &mut self.inline_math {
             if *pos >= at {
                 *pos += n;
             }
-        }
-    }
-
-    /// 删除区间时：落在区间里的公式一并丢掉，后面的左移。
-    pub fn shift_math_after_remove(&mut self, from: usize, to: usize) {
-        if self.inline_math.is_empty() || to <= from {
-            return;
-        }
-        self.inline_math
-            .retain(|(pos, _)| !(*pos >= from && *pos < to));
-        for (pos, _) in &mut self.inline_math {
-            if *pos >= to {
-                *pos -= to - from;
-            }
-        }
-    }
-
-    /// 插入文本时的链接区间维护：插在链接前面整体右移，插在链接内部则把链接撑长。
-    pub fn shift_links_after_insert(&mut self, at: usize, n: usize) {
-        if self.links.is_empty() || n == 0 {
-            return;
         }
         for l in &mut self.links {
             if at <= l.start {
@@ -580,14 +537,35 @@ impl Block {
                 l.end += n;
             }
         }
+        for (start, end, _) in &mut self.footnotes {
+            if at <= *start {
+                *start += n;
+                *end += n;
+            } else if at < *end {
+                *end += n;
+            }
+        }
     }
 
-    /// 删除区间时的链接区间维护：整体删掉的链接丢弃，被切到的收缩或截断。
-    pub fn shift_links_after_remove(&mut self, from: usize, to: usize) {
-        if self.links.is_empty() || to <= from {
+    /// 删掉 `from..to`：落在区间里的对象跟着消失，跨过边界的收缩，后面的左移。
+    pub fn shift_inline_after_remove(&mut self, from: usize, to: usize) {
+        if to <= from {
             return;
         }
         let d = to - from;
+        self.images.retain(|im| !(im.pos >= from && im.pos < to));
+        for im in &mut self.images {
+            if im.pos >= to {
+                im.pos -= d;
+            }
+        }
+        self.inline_math
+            .retain(|(pos, _)| !(*pos >= from && *pos < to));
+        for (pos, _) in &mut self.inline_math {
+            if *pos >= to {
+                *pos -= d;
+            }
+        }
         for l in &mut self.links {
             if l.end <= from {
                 continue;
@@ -597,13 +575,29 @@ impl Block {
                 l.end -= d;
                 continue;
             }
-            // 有交集：把被删掉的部分从区间里扣掉
             let new_start = if l.start >= from { from } else { l.start };
             let new_end = if l.end >= to { l.end - d } else { from };
             l.start = new_start;
             l.end = new_end;
         }
         self.links.retain(|l| l.end > l.start);
+        for (start, end, _) in &mut self.footnotes {
+            if *end <= from {
+                continue;
+            }
+            if *start >= to {
+                *start -= d;
+                *end -= d;
+                continue;
+            }
+            let new_start = if *start >= from { from } else { *start };
+            let new_end = if *end >= to { *end - d } else { from };
+            *start = new_start;
+            *end = new_end;
+        }
+        // `(0, 0, 标签)` 是定义块里的标签备忘、不是引用，不能当空区间丢掉
+        self.footnotes
+            .retain(|(start, end, _)| *end > *start || (*start == 0 && *end == 0));
     }
 
     pub fn len(&self) -> usize {

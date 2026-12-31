@@ -686,7 +686,8 @@ impl ParaLayout {
             if byte >= l.end {
                 break;
             }
-            byte = match block.text[byte..].chars().next() {
+            // 行的字节区间可能比当前文本长（排版结果还没跟着改动手势刷新），越界就停在本行末端
+            byte = match block.text.get(byte..).and_then(|s| s.chars().next()) {
                 Some(c) => byte + c.len_utf8(),
                 None => break,
             };

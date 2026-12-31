@@ -630,6 +630,47 @@ impl Editor {
         self.layout.relayout(idx, &b);
     }
 
+    /// 文本被撤销、块被合并之后，光标与旁表可能还停在旧字节位上。
+    /// 编辑手势进来先按光标所在块自愈一次：越界的项夹到字符边界内，runs 与文本对齐。
+    /// 只处理光标块——大文档逐块扫一遍代价太高，而越界也只会在正在编辑的块上出现。
+    fn heal_caret_block(&mut self) {
+        if self.doc.blocks.is_empty() {
+            self.doc.push(BlockKind::Paragraph, "");
+        }
+        let idx = self.caret.block.min(self.doc.blocks.len() - 1);
+        let len = self.doc.blocks[idx].text.len();
+        let byte = snap_at(&self.doc.blocks[idx].text, self.caret.byte);
+        self.caret = Caret { block: idx, byte };
+        let b = &mut self.doc.blocks[idx];
+        for im in &mut b.images {
+            im.pos = snap_at(&b.text, im.pos);
+        }
+        for m in &mut b.inline_math {
+            m.0 = snap_at(&b.text, m.0);
+        }
+        for l in &mut b.links {
+            l.start = snap_at(&b.text, l.start);
+            l.end = snap_at(&b.text, l.end);
+        }
+        b.links.retain(|l| l.end > l.start);
+        for f in &mut b.footnotes {
+            // (0, 0, 标签) 是定义块的标签备忘，不是引用
+            if f.1 > f.0 {
+                f.0 = snap_at(&b.text, f.0);
+                f.1 = snap_at(&b.text, f.1);
+            }
+        }
+        let total: usize = b.runs.iter().map(|r| r.len).sum();
+        if total != len {
+            let style = b.runs.first().map(|r| r.style).unwrap_or_default();
+            b.runs = if len == 0 {
+                Vec::new()
+            } else {
+                vec![crate::model::Run { len, style }]
+            };
+        }
+    }
+
     /// 在光标处插入文本。样式继承左邻字符（在加粗里打字保持加粗）。
     pub fn insert_text(&mut self, s: &str) {
         if self.read_only {
@@ -638,6 +679,7 @@ impl Editor {
         if s.is_empty() {
             return;
         }
+        self.heal_caret_block();
         // 多光标：每处都插入同样的文本
         if self.edit_all_selections(s) {
             return;
@@ -663,9 +705,7 @@ impl Editor {
         let block = &mut self.doc.blocks[idx];
         block.text.insert_str(at, s);
         block.insert_run_at(at, style, s.len());
-        block.shift_images_after_insert(at, s.len());
-        block.shift_math_after_insert(at, s.len());
-        block.shift_links_after_insert(at, s.len());
+        block.shift_inline_after_insert(at, s.len());
         block.touch();
         self.caret = Caret {
             block: idx,
@@ -713,6 +753,8 @@ impl Editor {
             self.delete_selection();
             return;
         }
+        // 块被合并、文本被撤销回短内容时，光标与旁表可能还停在旧字节位上
+        self.heal_caret_block();
         let idx = self.caret.block;
         // 提示块标记行首退格：退回普通引用（先退成 `> `，再退才拆掉引用）
         if self.caret.byte == 0 {
@@ -731,9 +773,7 @@ impl Editor {
             let to = self.caret.byte;
             let block = &mut self.doc.blocks[idx];
             block.text.replace_range(from..to, "");
-            block.shift_images_after_remove(from, to);
-            block.shift_math_after_remove(from, to);
-            block.shift_links_after_remove(from, to);
+            block.shift_inline_after_remove(from, to);
             let mut runs = block.slice_runs(0, from);
             runs.extend(block.slice_runs(to, before.text.len()));
             block.runs = runs;
@@ -829,6 +869,7 @@ impl Editor {
             return;
         }
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.heal_caret_block();
         let kind = self.doc.blocks.get(self.caret.block).map(|b| b.kind);
         if self.source_mode
             || matches!(kind, Some(BlockKind::Table) | Some(BlockKind::CodeFence(_)))
@@ -885,6 +926,7 @@ impl Editor {
     }
 
     fn enter_inner(&mut self, force_paragraph: bool) {
+        self.heal_caret_block();
         // 整篇源码模式：这里是原文，不是块。回车先看当前这一行是什么，
         // 该续列表就续 `- `、该续引用就续 `> `，别让人每次手动敲前缀。
         if self.source_mode {
@@ -1274,14 +1316,10 @@ impl Editor {
         let head = block.slice_runs(0, start);
         let tail = block.slice_runs(end, total);
         let block = &mut self.doc.blocks[idx];
-        block.shift_images_after_remove(start, end);
-        block.shift_math_after_remove(start, end);
-        block.shift_links_after_remove(start, end);
+        block.shift_inline_after_remove(start, end);
         block.text.replace_range(start..end, with);
         if !with.is_empty() {
-            block.shift_images_after_insert(start, with.len());
-            block.shift_math_after_insert(start, with.len());
-            block.shift_links_after_insert(start, with.len());
+            block.shift_inline_after_insert(start, with.len());
         }
         let mut runs = head;
         if !with.is_empty() {
@@ -1694,9 +1732,7 @@ impl Editor {
         let mut runs = block.slice_runs(0, 0);
         runs.extend(block.slice_runs(n, before.text.len()));
         block.runs = runs;
-        block.shift_images_after_remove(0, n);
-        block.shift_math_after_remove(0, n);
-        block.shift_links_after_remove(0, n);
+        block.shift_inline_after_remove(0, n);
         block.normalize_runs();
         block.touch();
         self.caret.byte = self.caret.byte.saturating_sub(n);
@@ -1974,9 +2010,7 @@ impl Editor {
             let caret_before = self.caret;
             let block = &mut self.doc.blocks[from.block];
             block.text.replace_range(from.byte..to.byte, "");
-            block.shift_images_after_remove(from.byte, to.byte);
-            block.shift_math_after_remove(from.byte, to.byte);
-            block.shift_links_after_remove(from.byte, to.byte);
+            block.shift_inline_after_remove(from.byte, to.byte);
             let mut runs = block.slice_runs(0, from.byte);
             runs.extend(block.slice_runs(to.byte, before.text.len()));
             block.runs = runs;
@@ -3204,9 +3238,7 @@ impl Editor {
         let before = self.doc.blocks[idx].clone();
         let block = &mut self.doc.blocks[idx];
         block.text.replace_range(start..end, "");
-        block.shift_images_after_remove(start, end);
-        block.shift_math_after_remove(start, end);
-        block.shift_links_after_remove(start, end);
+        block.shift_inline_after_remove(start, end);
         let mut runs = block.slice_runs(0, start);
         runs.extend(block.slice_runs(end, before.text.len()));
         block.runs = runs;
@@ -3228,6 +3260,14 @@ impl Editor {
     }
 }
 
+/// 把字节下标夹到 `s` 的合法字符边界内（越界取末尾）
+fn snap_at(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
 #[cfg(test)]
 mod tests {
     use super::*;

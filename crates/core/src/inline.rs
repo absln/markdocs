@@ -424,7 +424,12 @@ pub fn serialize_inline(block: &Block) -> String {
                     }
                 }
             }
-            let ch = text[p..].chars().next().unwrap();
+            // 旁表（链接 / 图片 / 脚注）的位置若被编辑操作挪到字符中间，按字节跳到下一个边界，
+            // 宁可少写一个标记也不能让整次导出崩在这里。
+            let Some(ch) = text.get(p..).and_then(|s| s.chars().next()) else {
+                p += 1;
+                continue;
+            };
             // 脚注引用：上标字符换回 `[^标签]`，整段跳过。
             // 定义块里那条 `(0, 0, 标签)` 是标签备忘、不是引用（end == start），跳过它。
             if let Some((_, end, label)) = block
