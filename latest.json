@@ -2,38 +2,18 @@
   "schema": 1,
   "releases": [
     {
-      "version": "0.3.27",
-      "date": "2026-12-31T07:44:55Z",
+      "version": "0.3.28",
+      "date": "2026-12-31T07:49:28Z",
       "assets": [
         {
-          "name": "MarkDocs-0.3.27-linux-arm64.tar.gz",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.3.27/MarkDocs-0.3.27-linux-arm64.tar.gz",
-          "digest": "sha256:7cab47e92e9befbc5f4d04bbe2aa3974b8abf271d4694f5980ebf3be65095769"
+          "name": "MarkDocs-0.3.28-win64-arm64.zip",
+          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.3.28/MarkDocs-0.3.28-win64-arm64.zip",
+          "digest": "sha256:f1de6caa0fa7640ed1aae2d3e01ecfe7efe25663126f0052381ae7a4c8290322"
         },
         {
-          "name": "MarkDocs-0.3.27-linux-x64.tar.gz",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.3.27/MarkDocs-0.3.27-linux-x64.tar.gz",
-          "digest": "sha256:bdf6604b008e17460cf4e532660158dcd84cef0e07d77a4cbcbc2fa03971635c"
-        },
-        {
-          "name": "MarkDocs-0.3.27-mac-arm64.tar.gz",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.3.27/MarkDocs-0.3.27-mac-arm64.tar.gz",
-          "digest": "sha256:4a409d477f2784e149113f96703f247cd0aa29e9b89085e3e59049349a5f3264"
-        },
-        {
-          "name": "MarkDocs-0.3.27-mac-x64.tar.gz",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.3.27/MarkDocs-0.3.27-mac-x64.tar.gz",
-          "digest": "sha256:7d83aa2a61945d8f48f81ddcda651b68b8fd71f98239d7d73e6b18040b0a85d7"
-        },
-        {
-          "name": "MarkDocs-0.3.27-win64-arm64.zip",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.3.27/MarkDocs-0.3.27-win64-arm64.zip",
-          "digest": "sha256:a7ef4f361d18cd8bc97ff772e2926da2675d4db49b715bcea40c855e20cf0c24"
-        },
-        {
-          "name": "MarkDocs-0.3.27-win64.zip",
-          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.3.27/MarkDocs-0.3.27-win64.zip",
-          "digest": "sha256:152822a402e45d07aef077977d76ca7d355de6a336cd64a3fa062bda7ca3b3e3"
+          "name": "MarkDocs-0.3.28-win64.zip",
+          "url": "https://cnb.cool/absln/markdocs/-/releases/download/v0.3.28/MarkDocs-0.3.28-win64.zip",
+          "digest": "sha256:8e038ed0abc221a12e6bc74d03573cbaa94c2199dfafe9a500a89a6f681570b6"
         }
       ]
     }
