@@ -60,18 +60,18 @@
 | - [x] 五种导出产物 golden 快照：`crates/core/tests/export_golden.rs` 钉住单篇 HTML / 打印页 HTML / Word / EPUB / 静态站的文件清单哈希，随 `cargo test` 跑；产物时间戳由 `SOURCE_DATE_EPOCH` 钉死，改基准用 `UPDATE_GOLDEN=1 cargo test -p markdocs-core --test export_golden` | G5 / M | — |
 | - [x] 大纲折叠 + 拖整节搬家——节折叠落地为「标题自己带折叠态 + 被藏块不进排版」：`Editor.folded_sections` 记折起的标题，`LayoutCache.hidden` 让被藏的块高度归零，大纲面板与正文共用同一份折叠态（点任一侧箭头两边一起收 / 展，光标走进被藏的节自动展开）；代码块折叠仍是独立的 `LayoutCache.folded` + `folds.rs` 持久化。整节移动（`editor.move_section(±1)`）已在，入口走右键菜单，拖拽手势留 1.x | G8 / L | — |
 | - [x] 块上下「+」插空行、段落抓手——2026-12-31 评审决定**移出 1.0**（纯视图增强，不绑数据/性能承诺），已记入 `ROADMAP.md`，1.x 视需求做 | G8 / M | — |
-| - [ ] 发 0.5.0：CHANGELOG（含「已知问题」栏目）+ 本清单状态列勾选 + tag/CI/latest.json 六资产核对 | 流程 / S | 上五条 |
+| - [x] 发 0.5.0：CHANGELOG（含「已知问题」栏目）+ 本清单状态列勾选 + tag/CI/latest.json 六资产核对。0.5.1 同口径发出（按节折叠 + 导出产物 golden 快照） | 流程 / S | 上五条 |
 
 ### M2 —— 0.5.x：平台与可复现性收口（1–2 周，可与 M1 验证期并行）
 
 | 待办 | 门槛 / 量 | 前置 |
 | --- | --- | --- |
-| - [ ] mac 进 `ci.yml` 测试矩阵（至少纯逻辑层 `cargo test`）；若不可行，发布说明书面豁免并与「出 mac 包」口径对齐 | G2 / M | — |
-| - [ ] `docs/RELEASE.md` 写死信任锚口径：digest 以不可变 GitHub Release 为唯一锚，CNB / Gitee 镜像只做加速 | G3 / S | — |
+| - [x] mac 进 `ci.yml` 测试矩阵：`macos-latest` 已在矩阵里，走 `MAC_PKGS=-p markdocs-core` 只测纯逻辑层，GPUI 的 ObjC 壳交给发布腿 | G2 / M | — |
+| - [x] `docs/RELEASE.md` 写死信任锚口径：新增「信任锚（G3）」一节——摘要唯一锚是不可变 GitHub Release 的 `.sha256`，CNB / jsDelivr 只做加速，镜像上的清单可以少不可以多 | G3 / S | — |
 | - [ ] 客户端更新失败显式报错（原因落状态栏 / 日志）+「跳过本版 / 稍后重试」入口 | G3 / M | 信任锚口径 |
 | - [ ] latency GATE 阈值分档收紧到 ≤2 倍（先收 300k 档观察 CI 两周再收其余档） | G4 / S | — |
 | - [ ] 按键到像素端到端 p50/p99 实测（复用 `MARKDOCS_LATENCY_HUD` 思路），数字进 `BENCHMARK.md` 与 README | G4 / M | — |
-| - [ ] `tests/typography_bytes.rs`：盘古 / 挤压 / 禁则三组开关下排版前后逐字节对比，参数改动显式更新快照 | G6 / S | — |
+| - [x] `tests/typography_bytes.rs`：盘古 / 挤压 / 禁则三种组合下按 180 / 260 / 420 三档宽度把断点与行宽写成快照，参数改动必须显式更新（`UPDATE_GOLDEN=1`） | G6 / S | — |
 
 ### M3 —— 冻结期：试用与稳定观察（≥3 周）
 

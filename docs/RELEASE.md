@@ -96,6 +96,19 @@ You need to enable exactly one backend feature: `gtk3`, `gtk4` or `xdg-portal` f
 只列本次版本的资产（`make-manifest.mjs` 会按 `-<version>-` 过滤，dist 里留着的历史包不会混进来）。
 客户端装之前核对 `digest`，所以换 CDN、走镜像都不影响安全性。
 
+## 信任锚（G3）
+
+**摘要的唯一锚是不可变的 GitHub Release，镜像只做加速。**
+
+- 一个版本的「正版字节」由 `https://github.com/absln/<repo>/releases/download/v<ver>/<asset>.sha256`
+  定义：只在打 tag 的流水线里写一次，之后不改，账号受控，是唯一可追责的锚。
+- CNB / Gitee / jsDelivr / 任何 CDN 只负责让同样的字节更快到手。它们自报的版本与摘要都不作数：
+  镜像滞后 → 只是慢一步；镜像被篡改 → 摘要对不上，拒绝安装并保持旧版本。
+- 所以镜像上的清单可以「少」（落后版本），不可以「多」（出现锚上没有的版本）；客户端遇到
+  GitHub 侧查不到的版本，按「无更新」处理，不追任何一个镜像独有的版本。
+- 现状与目标口径之间的差距记在 `docs/RELEASE-1.0-GATE.md` 的 M2 待办里（下载前以 GitHub 侧
+  digest 为准、失败显式报错）。这条是口径的上限，不是已完成的现状，别写着就松掉。
+
 三款应用的解析都在各自 `crates/*-app/src/update.rs`，都吃这份 schema 1；
 MarkDocs 还额外兼容 0.2.2 及更早发的那种扁平 `{version,url,sha256_url}`，老用户不会卡住。
 

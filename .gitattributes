@@ -1,0 +1,2 @@
+# 快照基准按字节比：不做行尾转换，否则 Windows 检出成 CRLF、测试直接红
+crates/core/tests/**/*.txt -text

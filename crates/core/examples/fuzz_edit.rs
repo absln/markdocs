@@ -203,8 +203,19 @@ fn main() {
             let t2 = Editor::from_markdown(&t1).document_text();
             let t3 = Editor::from_markdown(&t2).document_text();
             if strip(&t1) != strip(&t2) {
+                for li in 3080..3090.min(t1.lines().count()) {
+                    eprintln!("t1 行{li}: {:?}", t1.lines().nth(li));
+                }
+                for (li, line) in t2.lines().enumerate() {
+                    if line.contains("```") {
+                        eprintln!("t2 行{li}: {line:?}");
+                    }
+                }
                 for (i, b) in ed.doc.blocks.iter().enumerate() {
-                    if b.text.contains("```") || b.fence_info.is_some() {
+                    if b.text.contains("码`abc-")
+                        || b.text.contains("```")
+                        || b.fence_info.is_some()
+                    {
                         eprintln!(
                             "块#{i} kind={:?} fence_info={:?} src={:?} text={:?}",
                             b.kind,
@@ -212,6 +223,19 @@ fn main() {
                             b.source.as_deref().map(|s| &s[..s.len().min(50)]),
                             b.text
                         );
+                    }
+                }
+                {
+                    let rd = Editor::from_markdown(&t1);
+                    for (i, b) in rd.doc.blocks.iter().enumerate() {
+                        if b.text.contains("码`abc-") || b.fence_info.is_some() {
+                            eprintln!(
+                                "重析块#{i} kind={:?} fence_info={:?} text_head={:?}",
+                                b.kind,
+                                b.fence_info,
+                                &b.text[..b.text.len().min(60)]
+                            );
+                        }
                     }
                 }
                 fail("重新解析后正文变了", step, &strip(&t1), &strip(&t2));
